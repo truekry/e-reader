@@ -9,9 +9,8 @@ touched.
 The isolated profile binds Search/Bookmark to single keys (F/B) because posted
 window messages cannot carry Ctrl reliably and secondary-click context menus
 are not reliably reachable through posted mouse messages. Both shortcuts use the
-same application actions as the reading-area context menu; the context menu
-itself is covered by `right_click_menu_and_double_click_enter_edit` in
-src/shelf/chapter.rs.
+same application actions as the reading-area context menu; the context menu and
+text selection are covered by headless tests in src/shelf/chapter.rs.
 """
 
 import base64
@@ -187,10 +186,14 @@ def geometry(elements, tr):
 
     separators = [e for e in elements if e["type"] == "ControlType.Separator"]
     assert len(separators) == 1, f"sidebar separator missing: {separators}"
+    # 0.7 exposes the reader as ControlType.Document (Role::Document);
+    # 0.6 reported ControlType.Button, so accept both with the same bounds.
     surfaces = [
         e
         for e in elements
-        if e["type"] == "ControlType.Button" and e["w"] >= 300 and e["h"] >= 200
+        if e["type"] in ("ControlType.Button", "ControlType.Document")
+        and e["w"] >= 300
+        and e["h"] >= 200
     ]
     assert len(surfaces) == 1, f"reader surface not unique: {surfaces}"
     return {

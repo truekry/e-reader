@@ -7,7 +7,7 @@ use crate::platform::shortcuts::first_binding_label;
 use crate::platform::{I18n, Palette};
 use crate::tts::{Command as SpeechCommand, Playback, SpeechUi};
 
-use super::widgets::{glyph_button, icon_button, lerp_color, nav_button, with_alpha, Icon};
+use super::widgets::{icon_button, lerp_color, nav_button, with_alpha, Icon};
 use super::ChromeState;
 
 pub(crate) struct HeaderOutcome {
@@ -278,12 +278,13 @@ pub(crate) fn show_header(
                     }
 
                     let settings_tip = i18n.tr("header.settings_tooltip");
-                    let settings = glyph_button(
+                    let settings = icon_button(
                         ui,
                         palette,
-                        &i18n.tr("header.settings"),
+                        Icon::Gear,
                         &settings_tip,
                         &settings_tip,
+                        true,
                         vec2(32.0, 32.0),
                     );
                     if settings.clicked() {

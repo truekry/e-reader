@@ -329,10 +329,11 @@ Required behaviour:
   `index.title`; truncate with ellipsis at available width, e.g. LayoutJob
   with wrap max width/overflow or char budget from measured width); right:
   previous/next chapter symbol buttons (tooltips with shortcuts; only when
-  reading), `Aa` button, plus a small spinner when `state.busy`. TOC toggle
-  only rendered if `index.has_toc()`. Labels: use keys `header.open` (+
-  tooltip), `header.contents`/`header.contents_tooltip`, `header.settings`
-  ("Aa", tooltip), `header.prev_chapter`/`header.next_chapter` +
+  reading), gear settings icon, plus a small spinner when `state.busy`. TOC
+  toggle only rendered if `index.has_toc()`. Labels: use keys `header.open` (+
+  tooltip), `header.contents`/`header.contents_tooltip`,
+  `header.settings_tooltip` (gear icon, tooltip and accessible name),
+  `header.prev_chapter`/`header.next_chapter` +
   `_tooltip`. Symbol buttons must have visible text/symbols and accessible
   names/tooltips (e.g. "☰" + label "Contents" or button text "☰ Contents";
   "‹"/"›" for chapters with tooltips; keep it readable at narrow widths: e.g.
@@ -595,8 +596,8 @@ Then:
 
 All keys currently in `assets/i18n/en.json` must exist in en/de/fr/es:
 `app.name`, `start.*` (`open_button`, `drop_hint`, `drop_active`), `header.*`
-(`open`, `open_tooltip`, `contents`, `contents_tooltip`, `settings`,
-`settings_tooltip`, `prev_chapter`, `prev_chapter_tooltip`, `next_chapter`,
+(`open`, `open_tooltip`, `contents`, `contents_tooltip`, `settings_tooltip`,
+`prev_chapter`, `prev_chapter_tooltip`, `next_chapter`,
 `next_chapter_tooltip`, `busy`), `toc.*` (`title`, `close`, `expand`,
 `collapse`, `resize`, `empty`), `settings.*` (`title`, `close`, `appearance`,
 `theme`, `theme.system`, `theme.light`, `theme.dark`, `language`,
@@ -611,8 +612,28 @@ All keys currently in `assets/i18n/en.json` must exist in en/de/fr/es:
 `{path}`, `xml` `{detail}`, `limit_exceeded` `{limit}`, `unsupported_drm`,
 `invalid_image` `{path}`, `settings_save`, `unknown` `{detail}`), `reader.*`
 (`prev_chapter`, `next_chapter`, `end_of_book`, `image_unavailable`,
-`chapter_loading`), `notice.*` (`anchor_missing`, `position_reset`,
+`chapter_loading`, `copy`), `notice.*` (`anchor_missing`, `position_reset`,
 `read_only_storage`, `dismiss`, `retry`).
+
+## 0.7.0 notes (current)
+
+- **Chapter editing:** The editor opens via right-click → Edit chapter, not by
+  double-clicking book text (double-click selects a word; bookmark
+  double-click still jumps). The label is `edit_chapter` in the localized `T`
+  strings in `src/shelf.rs` (DE/EN/FR/ES); edits affect only the book text.
+- **Selection/copy:** Drag selects across lines and paragraphs; double-click
+  selects a word, triple-click a paragraph. With a selection the context menu
+  offers `reader.copy` (Kopieren/Copy/Copier/Copiar, in all four catalogs);
+  right-clicking inside a selection keeps it and Search/Bookmarks remain.
+  Choosing Copy or pressing Ctrl+C copies the same plain text (paragraph breaks
+  kept, visual line wraps omitted). Esc clears the selection.
+- **Settings:** A gear icon (`Icon::Gear`) replaces the former `Aa` buttons in
+  the book header and narrow shelf view, with tooltips and accessible names in
+  DE/EN/FR/ES (`header.settings_tooltip`; shelf `settings`); the
+  `header.settings` key is removed.
+- **Preview limit:** `PREVIEW_TEST_MAX_CHARS = 120` in `src/ui/speech.rs` caps
+  the test sentence at 120 Unicode scalar values, including paste; umlauts
+  count as one character.
 
 ## Coordination rules during parallel work
 

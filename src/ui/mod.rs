@@ -10,7 +10,7 @@ mod sidebar;
 mod speech;
 mod views;
 pub(crate) use views::load_app_icon;
-mod widgets;
+pub(crate) mod widgets;
 
 #[cfg(test)]
 mod tests;
@@ -168,7 +168,7 @@ impl Chrome {
 
     /// Open the settings page. Call before [`Chrome::show`] or
     /// [`Chrome::show_settings_only`] in the same frame. Used by the
-    /// library/shelf "Aa" button and by the coordinator's settings shortcut.
+    /// library/shelf settings button and by the coordinator's settings shortcut.
     pub fn open_settings(&mut self) {
         self.settings_open = true;
         self.settings_tab = settings::SettingsTab::default();
@@ -247,7 +247,7 @@ impl Chrome {
             actions.push(Action::OpenPath(path));
         }
 
-        // Settings opened before this frame (shortcut, shelf "Aa", ...) replace
+        // Settings opened before this frame (shortcut, shelf gear, ...) replace
         // the whole view; nothing below is drawn and the reader is not called.
         if self.settings_open
             && !self.speech_info_open

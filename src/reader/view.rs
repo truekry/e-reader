@@ -607,11 +607,19 @@ impl SmoothScroll {
 
 /// Stateful reading surface.
 pub struct ReaderView {
+    /// Selected text range as `((first_block, start), (last_block, end))` in
+    /// plain-text character offsets.
+    pub(crate) selection: Option<((usize, usize), (usize, usize))>,
+    /// Text anchor captured while a primary drag is held, so scrolling during
+    /// the drag keeps the selection start on the original text.
+    drag_anchor: Option<(usize, usize)>,
     /// Active search hit as `(block, start, end)` in plain-text character
     /// offsets; highlighted in addition to the spoken sentence.
     pub(crate) search_hit: Option<(usize, usize, usize)>,
     /// Screen rect of the visible highlighted search hit lines this frame.
     pub(crate) search_rect: Option<Rect>,
+    /// Screen origin of the reading column used to map pointer positions.
+    article_origin: Pos2,
     loaded: bool,
     book_id: String,
     chapter_path: String,
@@ -643,8 +651,11 @@ impl Default for ReaderView {
 impl ReaderView {
     pub fn new() -> Self {
         Self {
+            selection: None,
+            drag_anchor: None,
             search_hit: None,
             search_rect: None,
+            article_origin: Pos2::ZERO,
             loaded: false,
             book_id: String::new(),
             chapter_path: String::new(),
@@ -668,6 +679,81 @@ impl ReaderView {
 
     pub(crate) fn parsed(&self) -> &ParsedChapter {
         &self.parsed
+    }
+
+    pub(crate) fn cursor_at(&self, pos: Pos2) -> Option<(usize, usize)> {
+        let p = pos - self.article_origin;
+        let blocks = &self.layout.as_ref()?.blocks;
+        let idx = blocks.partition_point(|b| b.end_y() < p.y);
+        let i = (idx..blocks.len())
+            .find(|&i| blocks[i].text_len > 0)
+            .or_else(|| blocks.iter().rposition(|b| b.text_len > 0))?;
+        let b = &blocks[i];
+        let cursor = b
+            .galley
+            .as_ref()?
+            .cursor_from_pos(p - egui::vec2(b.text_x, b.y + b.text_y));
+        Some((i, cursor.index.0.min(b.text_len)))
+    }
+
+    pub(crate) fn select(&mut self, response: &egui::Response) {
+        use unicode_segmentation::UnicodeSegmentation;
+        if !response.ctx.input(|i| i.pointer.primary_down()) {
+            self.drag_anchor = None;
+        }
+        let Some(pos) = response.interact_pointer_pos() else {
+            return;
+        };
+        let Some((i, offset)) = self.cursor_at(pos) else {
+            return;
+        };
+        if self.drag_anchor.is_none() && response.is_pointer_button_down_on() {
+            self.drag_anchor = Some((i, offset));
+        }
+        let text = &self.parsed.blocks[i].plain_text;
+        if response.triple_clicked() {
+            self.selection = Some(((i, 0), (i, text.chars().count())));
+            self.drag_anchor = None;
+        } else if response.double_clicked() {
+            let mut start = 0;
+            for word in text.split_word_bounds() {
+                let end = start + word.chars().count();
+                if offset < end || (offset == end && word.chars().any(char::is_alphanumeric)) {
+                    self.selection = Some(((i, start), (i, end)));
+                    break;
+                }
+                start = end;
+            }
+            self.drag_anchor = None;
+        } else if response.dragged_by(egui::PointerButton::Primary) {
+            let from = self.drag_anchor.unwrap_or_else(|| {
+                response
+                    .ctx
+                    .input(|i| i.pointer.press_origin())
+                    .and_then(|p| self.cursor_at(p))
+                    .unwrap_or((i, offset))
+            });
+            let to = (i, offset);
+            self.selection = (from != to).then_some((from.min(to), from.max(to)));
+        } else if response.clicked() {
+            self.selection = None;
+            self.drag_anchor = None;
+        }
+    }
+
+    pub(crate) fn selected_text(&self) -> Option<String> {
+        let ((first, start), (last, end)) = self.selection?;
+        let mut parts = Vec::new();
+        for i in first..=last {
+            let text = &self.parsed.blocks.get(i)?.plain_text;
+            let lo = if i == first { start } else { 0 };
+            let hi = if i == last { end } else { usize::MAX };
+            let part: String = text.chars().skip(lo).take(hi.saturating_sub(lo)).collect();
+            if !part.is_empty() {
+                parts.push(part);
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 
     /// Jump to `(block, char_offset)` (search hits, bookmarks, ...). A manual
@@ -694,8 +780,11 @@ impl ReaderView {
     }
 
     pub fn clear(&mut self) {
+        self.selection = None;
+        self.drag_anchor = None;
         self.search_hit = None;
         self.search_rect = None;
+        self.article_origin = Pos2::ZERO;
         self.loaded = false;
         self.book_id.clear();
         self.chapter_path.clear();
@@ -738,8 +827,11 @@ impl ReaderView {
         self.chapter_path = chapter_path.to_owned();
         self.parsed = parsed;
         self.loaded = true;
+        self.selection = None;
+        self.drag_anchor = None;
         self.search_hit = None;
         self.search_rect = None;
+        self.article_origin = Pos2::ZERO;
 
         // Free textures and payloads of the previous chapter.
         self.images.clear();
@@ -1248,6 +1340,7 @@ impl ReaderView {
                 let content_top = ui.max_rect().top();
                 let col_left = ui.max_rect().left()
                     + ((ui.max_rect().width() - layout.col_width) * 0.5).max(0.0);
+                self.article_origin = Pos2::new(col_left, content_top);
 
                 ui.set_height(layout.total_height.max(1.0));
 
@@ -1324,6 +1417,16 @@ impl ReaderView {
                             }
                         }
                     }
+                    if let Some(((first, lo), (last, hi))) = self.selection {
+                        if (first..=last).contains(&bi) {
+                            let lo = if bi == first { lo } else { 0 };
+                            let hi = if bi == last { hi } else { block.text_len };
+                            for rect in block_sentence_rects(block, lo, hi, view_top, view_bottom) {
+                                let rect = rect.translate(Vec2::new(col_left, content_top));
+                                painter.rect_filled(rect, 2.0, palette.accent.gamma_multiply(0.32));
+                            }
+                        }
+                    }
                     // Active search hit: temporary highlight in addition to
                     // the spoken sentence highlight above.
                     if let Some((lo, hi)) = search_hit
@@ -1357,10 +1460,13 @@ impl ReaderView {
                                 hit.span_index,
                                 hit.row_index,
                             ));
-                            let response = ui.interact(rect, id, Sense::click());
+                            let response = ui.interact(rect, id, Sense::hover());
                             // External links are display-only: no action.
                             if let LinkTarget::Internal(target) = &hit.target {
-                                if response.clicked() && out.link_clicked.is_none() {
+                                if ui.rect_contains_pointer(rect)
+                                    && ui.input(|i| i.pointer.primary_clicked())
+                                    && out.link_clicked.is_none()
+                                {
                                     out.link_clicked = Some(target.clone());
                                 }
                                 response.on_hover_cursor(CursorIcon::PointingHand);
@@ -2472,6 +2578,347 @@ mod tests {
         let (out, _) = rig2.show(Vec::new());
         assert!(!out.position_reset);
         assert_eq!(rig2.view.visible_anchor().unwrap().0, 1);
+    }
+
+    // ------------------------------------------------------------------
+    // Text selection
+    // ------------------------------------------------------------------
+
+    fn text_point(view: &ReaderView, block: usize, offset: usize, right: bool) -> Pos2 {
+        let b = &view.layout.as_ref().expect("layout").blocks[block];
+        let galley = b.galley.as_ref().expect("text galley");
+        let mut start = 0usize;
+        let mut last = b.y + b.text_y;
+        for row in &galley.rows {
+            let glyphs = row.glyphs.len();
+            let count = glyphs + usize::from(row.ends_with_newline);
+            let y = b.y + b.text_y + row.pos.y + row.size.y * 0.5;
+            last = y;
+            if offset < start + glyphs {
+                let glyph = &row.glyphs[offset - start];
+                let x = if right {
+                    glyph.pos.x + glyph.advance_width - 1.0
+                } else {
+                    glyph.pos.x + 1.0
+                };
+                return view.article_origin + egui::vec2(b.text_x + row.pos.x + x, y);
+            }
+            start += count;
+        }
+        view.article_origin + egui::vec2(b.text_x + 1.0, last)
+    }
+
+    #[test]
+    fn long_chapter_drag_selection_keeps_anchor_without_link_or_scroll() {
+        let mut body = String::new();
+        for i in 0..30 {
+            body.push_str(&format!(
+                "<p>Absatz {i:02} mit <a href='#end'>Link {i:02}</a> und Öl.</p>"
+            ));
+        }
+        body.push_str("<p id='end'>Ende.</p>");
+        let mut r = Rig::synthetic(&body, StartPosition::ChapterStart);
+        r.width = 600.0;
+        r.height = 300.0;
+        let i18n = crate::platform::I18n::load(LanguagePref::En, crate::model::Language::En);
+        let mut draw = |events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(r.width, r.height),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ReaderOutput::default();
+            let mut full = r.ctx.run_ui(input, |ui| {
+                crate::shelf::chapter::gesture(ui, &i18n, &mut r.view, &mut vec![]);
+                out = r
+                    .view
+                    .show(ui, &r.prefs, &r.palette, &r.texts, false, false, true);
+            });
+            full.textures_delta.clear();
+            let link_start = r
+                .view
+                .layout
+                .as_ref()
+                .and_then(|l| l.blocks[0].links.first().map(|s| s.start))
+                .unwrap_or(0);
+            let max_scroll = r
+                .view
+                .layout
+                .as_ref()
+                .map(|l| (l.total_height - r.height).max(0.0))
+                .unwrap_or(0.0);
+            (
+                out.link_clicked,
+                r.view.selected_text(),
+                r.view.selection,
+                r.view.scroll,
+                max_scroll,
+                text_point(&r.view, 0, 0, false),
+                text_point(&r.view, 0, link_start, false),
+                text_point(&r.view, 2, 5, true),
+            )
+        };
+        let (_, _, _, scroll0, max_scroll, p_start, p_link, p_end) = draw(vec![]);
+        assert!(
+            max_scroll > 500.0,
+            "chapter must be scrollable: {max_scroll}"
+        );
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+
+        // Forward drag across paragraphs.
+        draw(vec![Event::PointerMoved(p_start)]);
+        draw(vec![button(p_start, true)]);
+        draw(vec![Event::PointerMoved(p_end)]);
+        let (link, selected, forward_sel, scroll, ..) = draw(vec![button(p_end, false)]);
+        assert_eq!(link, None, "dragging must not open a link");
+        assert_eq!(scroll, scroll0, "dragging must not scroll the reading area");
+        let selected = selected.expect("forward selection");
+        assert!(selected.starts_with("Absatz 00"), "{selected:?}");
+        assert!(selected.contains("\n\nAbsatz 01"), "{selected:?}");
+        assert!(selected.contains("Link 01"), "{selected:?}");
+        assert_eq!(forward_sel.unwrap().0, (0, 0));
+
+        // Reverse drag selects the same range without scrolling.
+        draw(vec![Event::PointerMoved(p_end)]);
+        draw(vec![button(p_end, true)]);
+        draw(vec![Event::PointerMoved(p_start)]);
+        let (link, reverse_text, reverse_sel, scroll, ..) = draw(vec![button(p_start, false)]);
+        assert_eq!(link, None);
+        assert_eq!(scroll, scroll0);
+        assert_eq!(reverse_sel, forward_sel);
+        assert_eq!(reverse_text.as_deref(), Some(selected.as_str()));
+
+        // Drag that begins on a link selects text and releases inside it
+        // without opening the link or moving the scroll area.
+        let p_link_end = p_link + egui::vec2(20.0, 0.0);
+        draw(vec![Event::PointerMoved(p_link)]);
+        draw(vec![button(p_link, true)]);
+        draw(vec![Event::PointerMoved(p_link_end)]);
+        let (link, link_text, _, scroll, ..) = draw(vec![button(p_link_end, false)]);
+        assert_eq!(link, None, "drag from a link must not open it");
+        assert_eq!(scroll, scroll0);
+        let link_text = link_text
+            .expect("drag from a link selects text")
+            .trim()
+            .to_owned();
+        assert!(
+            !link_text.is_empty() && "Link 00".starts_with(&link_text),
+            "link text must be selectable: {link_text:?}"
+        );
+
+        // Scrolling while the primary button stays held keeps the selection
+        // start on the original text, not on whatever is at that screen spot.
+        draw(vec![Event::PointerMoved(p_start)]);
+        draw(vec![button(p_start, true)]);
+        let (_, _, _, scroll_before, ..) = draw(vec![]);
+        draw(vec![wheel_event(-80.0)]);
+        for _ in 0..30 {
+            draw(vec![]);
+        }
+        draw(vec![Event::PointerMoved(p_end)]);
+        let (_, selected, anchor_after, scroll_after, ..) = draw(vec![button(p_end, false)]);
+        assert!(
+            scroll_after > scroll_before + 10.0,
+            "wheel must scroll during the drag: {scroll_before} -> {scroll_after}"
+        );
+        let anchor_after = anchor_after.expect("selection after scroll");
+        assert_eq!(
+            anchor_after.0,
+            (0, 0),
+            "selection start must stay on the original text: {anchor_after:?}"
+        );
+        assert!(
+            selected
+                .as_deref()
+                .is_some_and(|text| text.starts_with("Absatz 00")),
+            "{selected:?}"
+        );
+    }
+
+    #[test]
+    fn selection_uses_text_offsets_and_resets_on_clear_and_chapter_switch() {
+        let body = "<p>Das Öl <a href='#x'>ist</a></p><p>grün heute.</p>";
+        let mut r = Rig::synthetic(body, StartPosition::ChapterStart);
+        r.plain();
+        r.view.selection = Some(((0, 4), (1, 4)));
+        assert_eq!(r.view.selected_text().as_deref(), Some("Öl ist\n\ngrün"));
+        assert!(
+            r.view.parsed.blocks[0].plain_text.len()
+                > r.view.parsed.blocks[0].plain_text.chars().count(),
+            "umlauts use multiple bytes but one character offset"
+        );
+        r.view.drag_anchor = Some((0, 4));
+        r.view.clear();
+        assert_eq!(r.view.selected_text(), None);
+        assert_eq!(r.view.selection, None);
+        assert_eq!(r.view.drag_anchor, None);
+
+        let mut r = Rig::synthetic(body, StartPosition::ChapterStart);
+        r.plain();
+        r.view.selection = Some(((0, 0), (1, 3)));
+        r.view.drag_anchor = Some((0, 0));
+        assert_eq!(r.view.selected_text().as_deref(), Some("Das Öl ist\n\ngrü"));
+        let parsed = r.view.parsed.clone();
+        r.view.set_chapter(
+            "test-book",
+            "OEBPS/text/ch.xhtml",
+            parsed,
+            ImagePayload::new(),
+            StartPosition::ChapterStart,
+        );
+        assert_eq!(r.view.selected_text(), None);
+        assert_eq!(r.view.selection, None);
+        assert_eq!(r.view.drag_anchor, None);
+    }
+
+    #[test]
+    fn pointer_selection_copies_across_link_and_paragraph_then_selects_word() {
+        let mut r = Rig::synthetic(
+            "<p>Blau <a href='#end'>Öl</a></p><p id='end'>grün heute.</p>",
+            StartPosition::ChapterStart,
+        );
+        let i18n = crate::platform::I18n::load(LanguagePref::En, crate::model::Language::En);
+        let mut draw = |events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900., 540.))),
+                events,
+                ..Default::default()
+            };
+            let mut output = r.ctx.run_ui(input, |ui| {
+                crate::shelf::chapter::gesture(ui, &i18n, &mut r.view, &mut vec![]);
+                r.view
+                    .show(ui, &r.prefs, &r.palette, &r.texts, false, false, true);
+            });
+            output.textures_delta.clear();
+            let point = |index: usize, x: f32| {
+                let b = &r.view.layout.as_ref().unwrap().blocks[index];
+                r.view.article_origin + egui::vec2(b.text_x + x, b.y + b.text_y + b.height * 0.5)
+            };
+            (
+                point(0, 0.),
+                point(1, 270.),
+                r.view.selected_text(),
+                output.platform_output.commands,
+            )
+        };
+        let (start, end, _, _) = draw(vec![]);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        draw(vec![Event::PointerMoved(start)]);
+        draw(vec![button(start, true)]);
+        draw(vec![Event::PointerMoved(end)]);
+        draw(vec![button(end, false)]);
+        let (_, _, text, commands) = draw(vec![Event::Copy]);
+        assert_eq!(text.as_deref(), Some("Blau Öl\n\ngrün heute."));
+        assert!(commands
+            .iter()
+            .any(|c| matches!(c, egui::OutputCommand::CopyText(t) if Some(t) == text.as_ref())));
+        let p = start + egui::vec2(10., 0.);
+        draw(vec![Event::PointerMoved(p)]);
+        for expected in [None, Some("Blau"), Some("Blau Öl")] {
+            draw(vec![button(p, true)]);
+            assert_eq!(draw(vec![button(p, false)]).2.as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn selection_copy_keeps_paragraph_breaks_not_screen_wraps_and_triple_click_selects_paragraph() {
+        let first = "Eins zwei drei vier fünf sechs sieben acht neun zehn elf zwölf.";
+        let second = "Zweiter Absatz mit Öl und Licht.";
+        let body = format!("<p>{first}</p><p>{second}</p>");
+        let mut r = Rig::synthetic(&body, StartPosition::ChapterStart);
+        r.width = 360.0;
+        r.height = 500.0;
+        let i18n = crate::platform::I18n::load(LanguagePref::En, crate::model::Language::En);
+        let mut draw = |events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    egui::vec2(r.width, r.height),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = r.ctx.run_ui(input, |ui| {
+                crate::shelf::chapter::gesture(ui, &i18n, &mut r.view, &mut vec![]);
+                r.view
+                    .show(ui, &r.prefs, &r.palette, &r.texts, false, false, true);
+            });
+            output.textures_delta.clear();
+            let layout = r.view.layout.as_ref().unwrap();
+            let point = |index: usize, top: bool, right: bool| {
+                let b = &layout.blocks[index];
+                let galley = b.galley.as_ref().unwrap();
+                let y = if top { 1.0 } else { galley.size().y - 1.0 };
+                let x = if right { b.width } else { 0.0 };
+                r.view.article_origin + egui::vec2(b.text_x + x, b.y + b.text_y + y)
+            };
+            let rows = layout.blocks[0].galley.as_ref().unwrap().rows.len();
+            let points = (
+                point(0, true, false),
+                point(0, false, true),
+                point(1, true, false),
+                point(1, false, true),
+            );
+            (points, rows, r.view.selected_text(), r.view.selection)
+        };
+        let ((start0, end0, start1, end1), rows, _, _) = draw(vec![]);
+        assert!(rows > 1, "first paragraph must wrap across screen rows");
+        let button = |pos, button, pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+
+        draw(vec![Event::PointerMoved(start0)]);
+        draw(vec![button(start0, PointerButton::Primary, true)]);
+        draw(vec![Event::PointerMoved(end0)]);
+        draw(vec![button(end0, PointerButton::Primary, false)]);
+        assert_eq!(draw(vec![]).2.as_deref(), Some(first));
+
+        draw(vec![Event::PointerMoved(start0)]);
+        draw(vec![button(start0, PointerButton::Primary, true)]);
+        draw(vec![Event::PointerMoved(end1)]);
+        draw(vec![button(end1, PointerButton::Primary, false)]);
+        let selected = draw(vec![]).2.expect("multi-paragraph selection");
+        assert_eq!(selected, format!("{first}\n\n{second}"));
+        assert_eq!(selected.matches("\n\n").count(), 1);
+        assert!(!selected.replace("\n\n", " ").contains('\n'));
+
+        let p = start1 + egui::vec2(20.0, 10.0);
+        draw(vec![Event::PointerMoved(p)]);
+        for expected in [None, Some("Zweiter"), Some(second)] {
+            draw(vec![button(p, PointerButton::Primary, true)]);
+            assert_eq!(
+                draw(vec![button(p, PointerButton::Primary, false)])
+                    .2
+                    .as_deref(),
+                expected
+            );
+        }
+        let selected_before = draw(vec![]).3;
+        assert_eq!(selected_before, Some(((1, 0), (1, second.chars().count()))));
+        for pressed in [true, false] {
+            draw(vec![button(p, PointerButton::Secondary, pressed)]);
+        }
+        assert_eq!(
+            draw(vec![]).3,
+            selected_before,
+            "right-click inside the selection keeps it"
+        );
     }
 
     // ------------------------------------------------------------------

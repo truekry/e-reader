@@ -39,16 +39,18 @@ jobs:
         run: |
           # Testfilter je Zwischenversion (0.6-0.10, 1.0.0-alpha); ab 1.0.0-rc oder stabil >= 1.0 volle Suite.
           $targetFilters = @(
-            'ui::sidebar',
-            'ui::shortcuts',
-            'ui::search',
-            'ui::tests::sidebar_tabs_share',
-            'ui::tests::wide_settings_pair',
-            'ui::tests::narrow_voice_and_dictionary',
             'app::tests::reader_tools',
-            'app::speech',
-            'reader::view::tests::mark',
-            'reader::view::tests::search_seek'
+            'app::tests::edit_while_reading',
+            'reader::view::tests::search_seek',
+            'reader::view::tests::internal_link_click',
+            'selection',
+            'copy',
+            'shelf::chapter',
+            'ui::tests::speech_preview_test_sentence_limits_input_to_120_chars',
+            'gear',
+            'compact_shelf_settings',
+            'platform::i18n',
+            'four_catalogs_produce_distinct_interface_languages'
           )
           $line = Get-Content -Path Cargo.toml | Where-Object { $_ -match '^version\s*=' } | Select-Object -First 1
           if ($line -notmatch '^version\s*=\s*"([^"]+)"\s*$') { throw 'Cannot read package version from Cargo.toml' }
@@ -59,7 +61,7 @@ jobs:
           $targeted = ($version -match '^0\.(6|7|8|9|10)\.') -or ($version -match '^1\.0\.0-alpha')
           if ($targeted) {
             Write-Host "Targeted tests for $version"
-            & cargo test --locked --lib -- @targetFilters
+            & cargo test --locked --lib --test i18n_settings -- @targetFilters
           } else {
             Write-Host "Full test suite for $version"
             & cargo test --locked

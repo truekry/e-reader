@@ -189,6 +189,15 @@ fn four_catalogs_produce_distinct_interface_languages() {
         "each language has its own open-button label: {open_labels:?}"
     );
 
+    for (pref, expected) in [
+        (LanguagePref::En, "Copy"),
+        (LanguagePref::De, "Kopieren"),
+        (LanguagePref::Fr, "Copier"),
+        (LanguagePref::Es, "Copiar"),
+    ] {
+        assert_eq!(I18n::load(pref, Language::En).tr("reader.copy"), expected);
+    }
+
     // System preference follows the given system language; manual choice overrides it.
     let system_fr = I18n::load(LanguagePref::System, Language::Fr);
     assert_eq!(system_fr.language(), Language::Fr);

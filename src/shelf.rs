@@ -18,6 +18,7 @@ use egui::{
 use crate::library::Entry;
 pub(crate) mod chapter;
 use crate::model::{Language, COVER_WIDTH_DEFAULT, COVER_WIDTH_MAX, COVER_WIDTH_MIN};
+use crate::ui::widgets::{paint_icon, Icon};
 
 /// Actions offered by the shelf context menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1023,11 +1024,17 @@ fn header(
                 });
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .button(if narrow { "Aa" } else { t.settings })
-                .on_hover_text(t.settings)
-                .clicked()
-            {
+            let settings = if narrow {
+                let resp = ui
+                    .add(egui::Button::new("").min_size(vec2(32.0, 32.0)))
+                    .on_hover_text(t.settings);
+                resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, t.settings));
+                paint_icon(ui.painter(), resp.rect, Icon::Gear, v.text_color());
+                resp
+            } else {
+                ui.button(t.settings).on_hover_text(t.settings)
+            };
+            if settings.clicked() {
                 *cmd = Some(Command::Settings);
             }
             if entries.is_empty() {
@@ -2694,6 +2701,29 @@ mod tests {
         out
     }
 
+    fn run_shelf_frame(
+        ctx: &egui::Context,
+        shelf: &mut Shelf,
+        entries: &[Entry],
+        lang: Language,
+        cover: &mut f32,
+        width: f32,
+        events: Vec<egui::Event>,
+    ) -> (Option<Command>, Option<egui::accesskit::TreeUpdate>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = None;
+        let output = ctx.run_ui(input, |ui| {
+            out = shelf.show(ui, entries, lang, false, *cover);
+        });
+        let update = output.platform_output.accesskit_update.clone();
+        output.drop_without_applying_deltas();
+        (out, update)
+    }
+
     fn press_events(
         pos: egui::Pos2,
         button: egui::PointerButton,
@@ -3091,5 +3121,82 @@ mod tests {
         )
         .is_none());
         assert!(shelf.covers.is_empty());
+    }
+
+    #[test]
+    fn compact_shelf_settings_button_is_accessible_in_every_language() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut shelf = Shelf::default();
+        let mut cover = COVER_WIDTH_DEFAULT;
+        let entries = vec![entry("a", "Starlight", "Ada", 1200, 100, 0)];
+        let ppp = ctx.pixels_per_point() as f64;
+        let button_rect = |update: &Option<egui::accesskit::TreeUpdate>, label: &str| -> Rect {
+            let update = update.as_ref().expect("accesskit update");
+            let found: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                })
+                .collect();
+            assert_eq!(found.len(), 1, "settings button {label:?}");
+            let bounds = found[0].1.bounds().expect("settings button bounds");
+            Rect::from_min_max(
+                egui::pos2((bounds.x0 / ppp) as f32, (bounds.y0 / ppp) as f32),
+                egui::pos2((bounds.x1 / ppp) as f32, (bounds.y1 / ppp) as f32),
+            )
+        };
+        for (lang, label) in [
+            (Language::En, "Settings"),
+            (Language::De, "Einstellungen"),
+            (Language::Fr, "Paramètres"),
+            (Language::Es, "Ajustes"),
+        ] {
+            let (cmd, update) =
+                run_shelf_frame(&ctx, &mut shelf, &entries, lang, &mut cover, 480.0, vec![]);
+            assert!(cmd.is_none());
+            let rect = button_rect(&update, label);
+            assert!((rect.width() - 32.0).abs() < 0.5);
+            assert!((rect.height() - 32.0).abs() < 0.5);
+
+            let (pressed, _) = run_shelf_frame(
+                &ctx,
+                &mut shelf,
+                &entries,
+                lang,
+                &mut cover,
+                480.0,
+                press_events(rect.center(), egui::PointerButton::Primary, true),
+            );
+            assert!(pressed.is_none());
+            let (released, _) = run_shelf_frame(
+                &ctx,
+                &mut shelf,
+                &entries,
+                lang,
+                &mut cover,
+                480.0,
+                press_events(rect.center(), egui::PointerButton::Primary, false),
+            );
+            assert!(
+                matches!(released, Some(Command::Settings)),
+                "{lang:?}: compact shelf gear opens settings"
+            );
+        }
+
+        // Wide shelf keeps its visible text label.
+        let (cmd, update) = run_shelf_frame(
+            &ctx,
+            &mut shelf,
+            &entries,
+            Language::En,
+            &mut cover,
+            800.0,
+            vec![],
+        );
+        assert!(cmd.is_none());
+        let rect = button_rect(&update, "Settings");
+        assert!(rect.width() > 60.0, "wide shelf uses the text button");
     }
 }

@@ -381,7 +381,7 @@ fn node_center(node: &AkNode) -> Pos2 {
     node.rect.expect("node has bounds").center()
 }
 
-/// The header's settings button (`Aa`); the settings window title uses the
+/// The header's gear settings button; the settings window title uses the
 /// same text once the window is open, so restrict to the header strip.
 fn header_settings_button(list: &[AkNode]) -> AkNode {
     let found: Vec<&AkNode> = list
@@ -833,6 +833,69 @@ fn header_navigation_buttons_and_settings_entry() {
         r.actions
     );
     assert!(r.actions.is_empty());
+}
+
+#[test]
+fn header_settings_button_is_a_painted_gear_in_every_language() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    let labels = [
+        (Language::De, "Leseeinstellungen"),
+        (Language::En, "Reading settings"),
+        (Language::Fr, "Paramètres de lecture"),
+        (Language::Es, "Ajustes de lectura"),
+    ];
+    fn gear_marks(shapes: &[egui::epaint::ClippedShape], rect: Rect) -> (usize, usize) {
+        fn walk(shape: &Shape, rect: Rect, circles: &mut usize, segments: &mut usize) {
+            match shape {
+                Shape::Circle(circle) if rect.contains(circle.center) => *circles += 1,
+                Shape::LineSegment { points, .. } if points.iter().all(|p| rect.contains(*p)) => {
+                    *segments += 1;
+                }
+                Shape::Vec(inner) => {
+                    for shape in inner {
+                        walk(shape, rect, circles, segments);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (mut circles, mut segments) = (0, 0);
+        for clipped in shapes {
+            walk(&clipped.shape, rect, &mut circles, &mut segments);
+        }
+        (circles, segments)
+    }
+
+    for (language, label) in labels {
+        let mut h = Harness::new(1000.0, 720.0);
+        h.i18n = I18n::load(LanguagePref::System, language);
+        let r = h.warm(&scene, 3);
+        let list = nodes(&r.ak, r.ppp);
+        let settings = only_button(&list, label).clone();
+        let rect = settings.rect.expect("settings button bounds");
+        assert!((rect.width() - 32.0).abs() < 0.5);
+        assert!((rect.height() - 32.0).abs() < 0.5);
+        assert!(
+            !text_shapes(&r.shapes)
+                .iter()
+                .any(|t| t.text == "Aa" && t.rect.intersects(rect)),
+            "{language:?}: header must not draw the old Aa glyph"
+        );
+        if language == Language::En {
+            let (circles, segments) = gear_marks(&r.shapes, rect);
+            assert!(
+                circles >= 2 && segments >= 8,
+                "settings button must paint a gear ({circles} circles, {segments} segments)"
+            );
+        }
+        let r = h.click(&scene, rect.center());
+        assert!(
+            h.chrome.settings_open(),
+            "{language:?}: gear opens the settings window"
+        );
+        assert!(r.actions.is_empty());
+    }
 }
 
 #[test]
@@ -1588,7 +1651,7 @@ fn open_settings_opens_window_and_settings_only_draw_works_for_shelf() {
     assert!(!open);
     assert!(actions.is_empty());
 
-    // Shelf clicked "Aa": Chrome::open_settings + show_settings_only.
+    // Shelf clicked its settings button: Chrome::open_settings + show_settings_only.
     // A new egui window may need a sizing frame before it paints its title.
     let mut out = ctx.run_ui(
         RawInput {
@@ -2932,4 +2995,44 @@ fn ctrl_key_events(key: Key) -> Vec<Event> {
             },
         },
     ]
+}
+
+#[test]
+fn speech_preview_test_sentence_limits_input_to_120_chars() {
+    let book = sample_book();
+    let index = &book.index;
+    let mut h = Harness::new(1100.0, 920.0);
+    h.prefs.sidebar_open = false;
+    let scene = Scene::reading(index, 0);
+    let _ = h.warm(&scene, 3);
+    h.chrome.open_settings();
+    let _ = h.warm(&scene, 2);
+    let _ = click_settings_tab(&mut h, &scene, "Read aloud");
+    let r = h.frame(Vec::new(), &scene);
+    let inputs = text_inputs(&nodes(&r.ak, r.ppp));
+    assert_eq!(inputs.len(), 1, "only the test sentence is a text input");
+    let _ = h.click(&scene, inputs[0].rect.unwrap().center());
+
+    // Paste 100 umlauts (each one character) and type 20 more up to the limit.
+    let pasted = "Ü".repeat(100);
+    h.frame(vec![Event::Paste(pasted.clone())], &scene);
+    assert_eq!(h.chrome.dictionary_test, pasted);
+    let typed = "ä".repeat(20);
+    h.frame(vec![Event::Text(typed.clone())], &scene);
+    assert_eq!(h.chrome.dictionary_test, format!("{pasted}{typed}"));
+    assert_eq!(h.chrome.dictionary_test.chars().count(), 120);
+
+    // Further typing and pasting beyond the limit is ignored.
+    h.frame(vec![Event::Text("z".into())], &scene);
+    h.frame(vec![Event::Paste("ö".repeat(10))], &scene);
+    assert_eq!(h.chrome.dictionary_test, format!("{pasted}{typed}"));
+
+    // Pasting more than the limit into an empty field keeps the first 120 chars.
+    h.chrome.dictionary_test.clear();
+    let r = h.frame(Vec::new(), &scene);
+    let inputs = text_inputs(&nodes(&r.ak, r.ppp));
+    let _ = h.click(&scene, inputs[0].rect.unwrap().center());
+    h.frame(vec![Event::Paste("ü".repeat(130))], &scene);
+    assert_eq!(h.chrome.dictionary_test, "ü".repeat(120));
+    assert_eq!(h.chrome.dictionary_test.chars().count(), 120);
 }

@@ -31,6 +31,8 @@ const RULE_CARD_INSET: f32 = 22.0;
 const DICTIONARY_TWO_COLUMN_MIN: f32 = 2.0 * (RULE_WIDE_MIN + RULE_CARD_INSET) + DICTIONARY_GAP;
 /// Egui memory key for the preview's natural content height.
 const PREVIEW_HEIGHT_KEY: &str = "speech-preview-natural-height";
+/// Maximum length of the preview test sentence in Unicode scalar values.
+const PREVIEW_TEST_MAX_CHARS: usize = 120;
 
 /// Read-aloud controls: voice and preview side by side with equal height
 /// (stacked on narrow windows), dictionary below in one or two columns.
@@ -696,7 +698,11 @@ fn preview_panel(
         let test_label = ui.label(&test_label_text);
         let width = ui.available_width();
         // Starts empty and shows no placeholder example.
-        let edit = ui.add(TextEdit::singleline(test).desired_width(width));
+        let edit = ui.add(
+            TextEdit::singleline(test)
+                .char_limit(PREVIEW_TEST_MAX_CHARS)
+                .desired_width(width),
+        );
         edit.labelled_by(test_label.id);
         ui.add_space(6.0);
         let book_line = i18n.tr_args(

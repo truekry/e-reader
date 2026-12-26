@@ -14,16 +14,37 @@ pub(crate) fn document_id() -> Id {
 pub(crate) fn gesture(
     ui: &mut Ui,
     i18n: &crate::platform::I18n,
+    reader: &mut crate::reader::ReaderView,
     actions: &mut Vec<crate::model::Action>,
 ) -> bool {
     use crate::model::Action;
     let mut area = ui.available_rect_before_wrap();
     area.max.x -= ui.spacing().scroll.bar_width + 5.;
-    let response = ui.interact(area, document_id(), Sense::click());
+    let response = ui.interact(area, document_id(), Sense::click_and_drag());
     let label = strings(i18n.language()).edit_chapter;
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    let mut edit = response.double_clicked();
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Document, true, reader.visible_text(160))
+    });
+    reader.select(&response);
+    let mut edit = false;
+    let mut copy = !ui.ctx().text_edit_focused()
+        && ui.input(|i| {
+            i.events.iter().any(|event| match event {
+                egui::Event::Copy => true,
+                egui::Event::Key {
+                    key: egui::Key::C,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => (modifiers.command || modifiers.ctrl) && !modifiers.alt && !modifiers.shift,
+                _ => false,
+            })
+        });
     response.context_menu(|ui| {
+        if reader.selection.is_some() && ui.button(i18n.tr("reader.copy")).clicked() {
+            copy = true;
+            ui.close();
+        }
         for (key, action) in [
             ("search.open", Action::Search),
             ("bookmark.add", Action::Bookmark),
@@ -39,6 +60,11 @@ pub(crate) fn gesture(
             ui.close();
         }
     });
+    if copy {
+        if let Some(text) = reader.selected_text() {
+            ui.ctx().copy_text(text);
+        }
+    }
     edit
 }
 
@@ -269,13 +295,18 @@ mod tests {
         ]
     }
 
-    fn render(ctx: &Context, events: Vec<Event>) -> (bool, Vec<(String, Rect)>) {
+    fn render(
+        ctx: &Context,
+        reader: &mut crate::reader::ReaderView,
+        actions: &mut Vec<crate::model::Action>,
+        events: Vec<Event>,
+    ) -> (bool, Vec<(String, Rect)>, Vec<egui::OutputCommand>) {
         let mut edit = false;
         let full = ctx.run_ui(input(events), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 let i18n =
                     crate::platform::I18n::load(crate::model::LanguagePref::En, Language::En);
-                edit |= gesture(ui, &i18n, &mut Vec::new());
+                edit |= gesture(ui, &i18n, reader, actions);
             });
         });
         let mut rects = Vec::new();
@@ -295,46 +326,305 @@ mod tests {
         for clipped in &full.shapes {
             walk(&clipped.shape, &mut rects);
         }
+        let commands = full.platform_output.commands.clone();
         full.drop_without_applying_deltas();
-        (edit, rects)
+        (edit, rects, commands)
+    }
+
+    fn open_menu(
+        ctx: &Context,
+        reader: &mut crate::reader::ReaderView,
+        actions: &mut Vec<crate::model::Action>,
+        pos: Pos2,
+    ) -> Vec<(String, Rect)> {
+        for _ in 0..2 {
+            render(ctx, reader, actions, vec![Event::PointerMoved(pos)]);
+        }
+        for pressed in [true, false] {
+            let (edit, _, _) = render(
+                ctx,
+                reader,
+                actions,
+                pointer(pos, PointerButton::Secondary, pressed),
+            );
+            assert!(!edit, "opening the menu must not edit yet");
+        }
+        let mut rects = Vec::new();
+        for _ in 0..3 {
+            let (edit, drawn, _) = render(ctx, reader, actions, vec![Event::PointerMoved(pos)]);
+            assert!(!edit);
+            rects = drawn;
+        }
+        rects
+    }
+
+    fn copy_text(commands: &[egui::OutputCommand]) -> Option<String> {
+        commands.iter().find_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+    }
+
+    fn synthetic_reader(body: &str) -> crate::reader::ReaderView {
+        let parsed = crate::reader::parse_chapter(&crate::model::ChapterSource {
+            path: "OEBPS/text/ch.xhtml".to_owned(),
+            xhtml: format!("<html><body>{body}</body></html>"),
+        });
+        let mut reader = crate::reader::ReaderView::new();
+        reader.set_chapter(
+            "test-book",
+            "OEBPS/text/ch.xhtml",
+            parsed,
+            crate::reader::ImagePayload::new(),
+            crate::reader::StartPosition::ChapterStart,
+        );
+        reader
+    }
+
+    fn ctrl_c() -> Event {
+        Event::Key {
+            key: egui::Key::C,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                ctrl: true,
+                command: true,
+                ..Modifiers::NONE
+            },
+        }
     }
 
     #[test]
-    fn right_click_menu_and_double_click_enter_edit() {
+    fn only_right_click_menu_enters_edit() {
         for menu in [true, false] {
             let ctx = Context::default();
+            let mut reader = crate::reader::ReaderView::new();
+            let mut actions = Vec::new();
             let pos = pos2(360., 260.);
             let mut requested = false;
             for _ in 0..2 {
-                assert!(!render(&ctx, vec![Event::PointerMoved(pos)]).0);
+                assert!(
+                    !render(
+                        &ctx,
+                        &mut reader,
+                        &mut actions,
+                        vec![Event::PointerMoved(pos)]
+                    )
+                    .0
+                );
             }
             if menu {
-                for pressed in [true, false] {
-                    let (edit, _) = render(&ctx, pointer(pos, PointerButton::Secondary, pressed));
-                    assert!(!edit, "opening the menu must not edit yet");
-                }
-                let mut target = None;
-                for _ in 0..3 {
-                    let (edit, rects) = render(&ctx, vec![Event::PointerMoved(pos)]);
-                    assert!(!edit);
-                    target = rects
-                        .into_iter()
-                        .find_map(|(text, rect)| (text == "Edit chapter").then_some(rect.center()));
-                }
-                let target = target.expect("context menu action is drawn");
-                requested |= render(&ctx, pointer(target, PointerButton::Primary, true)).0;
-                requested |= render(&ctx, pointer(target, PointerButton::Primary, false)).0;
+                let rects = open_menu(&ctx, &mut reader, &mut actions, pos);
+                let target = find_text_center(&rects, "Edit chapter");
+                requested |= render(
+                    &ctx,
+                    &mut reader,
+                    &mut actions,
+                    pointer(target, PointerButton::Primary, true),
+                )
+                .0;
+                requested |= render(
+                    &ctx,
+                    &mut reader,
+                    &mut actions,
+                    pointer(target, PointerButton::Primary, false),
+                )
+                .0;
             } else {
                 for _ in 0..2 {
-                    requested |= render(&ctx, pointer(pos, PointerButton::Primary, true)).0;
-                    requested |= render(&ctx, pointer(pos, PointerButton::Primary, false)).0;
+                    requested |= render(
+                        &ctx,
+                        &mut reader,
+                        &mut actions,
+                        pointer(pos, PointerButton::Primary, true),
+                    )
+                    .0;
+                    requested |= render(
+                        &ctx,
+                        &mut reader,
+                        &mut actions,
+                        pointer(pos, PointerButton::Primary, false),
+                    )
+                    .0;
                 }
             }
-            assert!(
-                requested,
-                "menu={menu}: action must open the chapter editor"
+            assert_eq!(
+                requested, menu,
+                "double-click is reserved for word selection"
             );
         }
+    }
+
+    #[test]
+    fn context_menu_copy_requires_selection_and_matches_keyboard() {
+        let pos = pos2(360., 260.);
+        let copy_label = crate::platform::I18n::load(crate::model::LanguagePref::En, Language::En)
+            .tr("reader.copy");
+        let body = "<p>Öl <a href='#x'>Licht</a></p><p>grün heute.</p>";
+        let expected = "Öl Licht\n\ngrün";
+
+        // Without a selection the menu omits Copy and keyboard copy stays silent.
+        let ctx = Context::default();
+        let mut reader = synthetic_reader(body);
+        let mut actions = Vec::new();
+        let rects = open_menu(&ctx, &mut reader, &mut actions, pos);
+        let labels: Vec<&str> = rects.iter().map(|(label, _)| label.as_str()).collect();
+        assert!(labels.contains(&"Search"), "menu keeps Search: {labels:?}");
+        assert!(
+            labels.contains(&"Bookmarks"),
+            "menu keeps Bookmarks: {labels:?}"
+        );
+        assert!(
+            labels.contains(&"Edit chapter"),
+            "menu keeps chapter editing: {labels:?}"
+        );
+        assert!(
+            !labels.contains(&copy_label.as_str()),
+            "Copy must be hidden without a selection: {labels:?}"
+        );
+        for events in [vec![Event::Copy], vec![ctrl_c()]] {
+            let (_, _, commands) = render(&ctx, &mut reader, &mut actions, events);
+            assert_eq!(copy_text(&commands), None, "no selection must not copy");
+        }
+
+        // With a selection right-click keeps it and all copy routes yield the
+        // same plain text.
+        let ctx = Context::default();
+        let mut reader = synthetic_reader(body);
+        reader.selection = Some(((0, 0), (1, 4)));
+        assert_eq!(reader.selected_text().as_deref(), Some(expected));
+        let mut actions = Vec::new();
+        let rects = open_menu(&ctx, &mut reader, &mut actions, pos);
+        assert_eq!(
+            reader.selection,
+            Some(((0, 0), (1, 4))),
+            "right-click inside the selection keeps it"
+        );
+        let labels: Vec<&str> = rects.iter().map(|(label, _)| label.as_str()).collect();
+        assert!(labels.contains(&copy_label.as_str()), "{labels:?}");
+        assert!(labels.contains(&"Search"), "{labels:?}");
+        assert!(labels.contains(&"Bookmarks"), "{labels:?}");
+        assert!(labels.contains(&"Edit chapter"), "{labels:?}");
+        let target = find_text_center(&rects, &copy_label);
+        let (edit, _, _) = render(
+            &ctx,
+            &mut reader,
+            &mut actions,
+            pointer(target, PointerButton::Primary, true),
+        );
+        assert!(!edit);
+        let (edit, _, commands) = render(
+            &ctx,
+            &mut reader,
+            &mut actions,
+            pointer(target, PointerButton::Primary, false),
+        );
+        assert!(!edit);
+        let menu_copy = copy_text(&commands).expect("menu copy emits CopyText");
+        assert_eq!(menu_copy, expected);
+
+        let (_, _, commands) = render(&ctx, &mut reader, &mut actions, vec![Event::Copy]);
+        assert_eq!(copy_text(&commands).as_deref(), Some(expected));
+        let (_, _, commands) = render(&ctx, &mut reader, &mut actions, vec![ctrl_c()]);
+        assert_eq!(copy_text(&commands).as_deref(), Some(expected));
+        for modifiers in [
+            Modifiers::NONE,
+            Modifiers::SHIFT,
+            Modifiers {
+                ctrl: true,
+                command: true,
+                alt: true,
+                ..Modifiers::NONE
+            },
+            Modifiers {
+                ctrl: true,
+                command: true,
+                shift: true,
+                ..Modifiers::NONE
+            },
+        ] {
+            let event = Event::Key {
+                key: egui::Key::C,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            let (_, _, commands) = render(&ctx, &mut reader, &mut actions, vec![event]);
+            assert_eq!(
+                copy_text(&commands),
+                None,
+                "only unmodified Ctrl+C copies: {modifiers:?}"
+            );
+        }
+        assert_eq!(reader.selected_text().as_deref(), Some(expected));
+
+        for (label, action) in [
+            ("Search", crate::model::Action::Search),
+            ("Bookmarks", crate::model::Action::Bookmark),
+        ] {
+            let ctx = Context::default();
+            let mut reader = synthetic_reader(body);
+            let mut actions = Vec::new();
+            let rects = open_menu(&ctx, &mut reader, &mut actions, pos);
+            let target = find_text_center(&rects, label);
+            render(
+                &ctx,
+                &mut reader,
+                &mut actions,
+                pointer(target, PointerButton::Primary, true),
+            );
+            render(
+                &ctx,
+                &mut reader,
+                &mut actions,
+                pointer(target, PointerButton::Primary, false),
+            );
+            assert_eq!(actions, vec![action]);
+        }
+    }
+
+    #[test]
+    fn focused_text_field_keeps_its_own_copy() {
+        let ctx = Context::default();
+        let field_id = egui::Id::unique("search-field-copy-test");
+        let mut text = "query".to_owned();
+        let mut state = egui::text_edit::TextEditState::default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::select_all_str(&text)));
+        egui::TextEdit::store_state(&ctx, field_id, state);
+        ctx.memory_mut(|m| m.request_focus(field_id));
+        let mut reader = synthetic_reader("<p>Öl Licht</p>");
+        let selection = (
+            (0, 0),
+            (0, reader.parsed().blocks[0].plain_text.chars().count()),
+        );
+        reader.selection = Some(selection);
+        let mut commands = Vec::new();
+        for events in [Vec::new(), vec![Event::Copy]] {
+            let full = ctx.run_ui(input(events), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .id(field_id)
+                            .desired_width(200.),
+                    );
+                    assert!(response.has_focus(), "search field keeps focus");
+                    let i18n =
+                        crate::platform::I18n::load(crate::model::LanguagePref::En, Language::En);
+                    assert!(!gesture(ui, &i18n, &mut reader, &mut Vec::new()));
+                });
+            });
+            commands = full.platform_output.commands.clone();
+            full.drop_without_applying_deltas();
+        }
+        assert_eq!(copy_text(&commands).as_deref(), Some("query"));
+        assert_eq!(reader.selected_text().as_deref(), Some("Öl Licht"));
+        assert!(!commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(text) if text == "Öl Licht")
+        ));
     }
 
     fn editor_render(

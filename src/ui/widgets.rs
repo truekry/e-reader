@@ -114,9 +114,10 @@ pub(crate) enum Icon {
     Pause,
     Play,
     Stop,
+    Gear,
 }
 
-fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     let c = rect.center();
     match icon {
         Icon::Library => {
@@ -250,6 +251,20 @@ fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 CornerRadius::same(2),
                 color,
             );
+        }
+        Icon::Gear => {
+            // Toothed wheel: outer ring, eight teeth and a hub.
+            let ring = 4.2;
+            painter.circle_stroke(c, ring, Stroke::new(1.5, color));
+            painter.circle_stroke(c, 1.25, Stroke::new(1.3, color));
+            for i in 0..8 {
+                let angle = i as f32 * std::f32::consts::TAU / 8.0;
+                let dir = vec2(angle.cos(), angle.sin());
+                painter.line_segment(
+                    [c + dir * (ring - 0.2), c + dir * 6.4],
+                    Stroke::new(2.6, color),
+                );
+            }
         }
     }
 }
@@ -387,28 +402,4 @@ pub(crate) fn icon_button(
         resp
     })
     .inner
-}
-
-/// Text-glyph button (e.g. the `Aa` reading settings button). Accessible name
-/// is `name`; `tip` is shown on hover.
-pub(crate) fn glyph_button(
-    ui: &mut Ui,
-    palette: &Palette,
-    glyph: &str,
-    name: &str,
-    tip: &str,
-    size: Vec2,
-) -> Response {
-    let (_id, rect) = ui.allocate_space(size);
-    let id = ui.make_persistent_id(("glyph-button", name));
-    let resp = ui.interact(rect, id, Sense::click()).on_hover_text(tip);
-    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, name));
-    button_surface(ui, palette, rect, &resp, false);
-    let font = button_font(ui);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(glyph.to_owned(), font, palette.text);
-    let pos = rect.center() - galley.size() * 0.5;
-    ui.painter().galley(pos, galley, palette.text);
-    resp
 }

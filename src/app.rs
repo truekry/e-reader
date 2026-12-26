@@ -1132,6 +1132,8 @@ impl eframe::App for ReaderApp {
                 self.chrome.close_tools();
                 ctx.memory_mut(|m| m.stop_text_input());
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            } else if self.reader.selection.take().is_some() {
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             }
         }
         self.handle_shortcuts(&ctx);
@@ -1219,7 +1221,7 @@ impl eframe::App for ReaderApp {
                                 input_enabled: bool|
              -> ReaderOutput {
                 if input_enabled && !busy {
-                    edit = chapter::gesture(ui, i18n, &mut menu);
+                    edit = chapter::gesture(ui, i18n, reader, &mut menu);
                 }
                 reader.show(
                     ui,
@@ -1523,11 +1525,16 @@ mod tests {
             assert!(app.fullscreen.active());
             press(&mut app, Key::F, Modifiers::CTRL);
             assert!(app.chrome.search.is_open());
+            app.reader.selection = Some(((0, 0), (0, 1)));
             for (modifiers, chapter) in [(Modifiers::NONE, 1), (Modifiers::SHIFT, 0)] {
                 press(&mut app, Key::F3, modifiers);
                 assert_eq!(app.chrome.search.active().unwrap().chapter, chapter);
                 assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, chapter);
             }
+            assert!(
+                app.reader.selection.is_none(),
+                "chapter switch clears the selection"
+            );
             press(&mut app, Key::Escape, Modifiers::NONE);
             assert!(!app.chrome.tools_open() && app.fullscreen.active());
             assert!(ctx.memory(|m| m.has_focus(chapter::document_id())));
@@ -1536,6 +1543,12 @@ mod tests {
             assert!(storage.load().bookmarks.contains_key(&id));
             press(&mut app, Key::Escape, Modifiers::NONE);
             assert!(!app.chrome.tools_open() && app.fullscreen.active());
+            app.reader.selection = Some(((0, 0), (0, 1)));
+            press(&mut app, Key::Escape, Modifiers::NONE);
+            assert!(
+                app.reader.selection.is_none() && app.fullscreen.active(),
+                "Escape clears the selection before leaving fullscreen"
+            );
             press(&mut app, Key::Escape, Modifiers::NONE);
             assert!(!app.fullscreen.active());
         }
@@ -1652,7 +1665,7 @@ mod tests {
             render(&mut app, &mut frame, vec![]);
         }
         let pos = egui::pos2(590., 380.);
-        for i in 0..2 {
+        for _ in 0..2 {
             for pressed in [true, false] {
                 render(
                     &mut app,
@@ -1668,8 +1681,12 @@ mod tests {
                     ],
                 );
             }
-            assert_eq!(app.editor.is_some(), i == 1);
+            assert!(
+                app.editor.is_none(),
+                "word selection must not open the editor"
+            );
         }
+        app.edit_current_chapter();
         render(&mut app, &mut frame, vec![]);
         let editor = app.editor.as_mut().unwrap();
         editor.draft.text.push_str("\n\nNew last paragraph.");

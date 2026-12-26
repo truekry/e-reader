@@ -69,11 +69,14 @@ Alle Menüs, Dialoge, Tooltips, Tastenkürzelbeschreibungen, Status- und Fehlerm
 
 ## 0.7.0 – Textinteraktion (3)
 
-- [ ] **Text auswählen:** Mit der Maus über Zeilen und Absätze hinweg auswählen. Doppelklick wählt ein Wort, Dreifachklick einen Absatz.
-- [ ] **Kontextmenü erweitern:** Bei aktiver Auswahl **Kopieren** anbieten. Rechtsklick in die Auswahl erhält diese. **Suche** und **Lesezeichen** bleiben erreichbar.
-- [ ] **Kopieren:** `Strg + C` und der Menüeintrag übernehmen denselben Klartext in die Zwischenablage. `Esc` hebt die Auswahl auf.
-- [ ] **Vorlesevorschau begrenzen:** In **Einstellungen → Vorlesen → Vorschau** den Testsatz auf höchstens 120 Zeichen begrenzen, auch beim Einfügen. Umlaute zählen dabei als ein Zeichen und nicht als mehrere Bytes.
-- [ ] **Einstellungen einheitlich öffnen:** Überall, wo **Aa** die Einstellungen öffnet, durch ein einheitliches Zahnradsymbol ersetzen, insbesondere in der Menüleiste im Buch, in der schmalen Bibliotheksansicht und an weiteren Vorkommen. Tooltips und zugängliche Namen in DE, EN, FR und ES bereitstellen.
+Stand: **0.7.0** (Zwischenversion). Häkchen kennzeichnen die Umsetzung. Volle Abnahme erst bei 1.0 RC; offene Prüfungen stehen im Prüfprotokoll.
+Prüfprotokoll: [Prüfprotokoll 0.7.0](docs/TESTPROTOKOLL-0.7.0.md) · [Release 0.7.0](docs/RELEASE-0.7.0.md)
+
+- [x] **Text auswählen:** Mit der Maus über Zeilen und Absätze hinweg auswählen. Doppelklick wählt ein Wort, Dreifachklick einen Absatz.
+- [x] **Kontextmenü erweitern:** Bei aktiver Auswahl **Kopieren** anbieten. Rechtsklick in die Auswahl erhält diese. **Suche** und **Lesezeichen** bleiben erreichbar.
+- [x] **Kopieren:** `Strg + C` und der Menüeintrag übernehmen denselben Klartext in die Zwischenablage. `Esc` hebt die Auswahl auf.
+- [x] **Vorlesevorschau begrenzen:** In **Einstellungen → Vorlesen → Vorschau** den Testsatz auf höchstens 120 Zeichen begrenzen, auch beim Einfügen. Umlaute zählen dabei als ein Zeichen und nicht als mehrere Bytes.
+- [x] **Einstellungen einheitlich öffnen:** Überall, wo **Aa** die Einstellungen öffnet, durch ein einheitliches Zahnradsymbol ersetzen, insbesondere in der Menüleiste im Buch, in der schmalen Bibliotheksansicht und an weiteren Vorkommen. Tooltips und zugängliche Namen in DE, EN, FR und ES bereitstellen.
 
 **Abnahme:** Mehrere Absätze mit Umlauten und Links kopieren. Absatzumbrüche erhalten, reine Bildschirmumbrüche auslassen. Nach erneutem Öffnen des Buchs ist die Auswahl aufgehoben. In der Vorlesevorschau mehr als 120 Zeichen eintippen und mit Umlauten und eingefügtem Text prüfen, dass höchstens 120 Zeichen angenommen werden. Zahnrad statt **Aa** an allen Einstiegspunkten in DE, EN, FR und ES mit Tooltip und zugänglichem Namen prüfen.
 

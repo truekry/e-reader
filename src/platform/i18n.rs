@@ -185,7 +185,15 @@ mod tests {
                 }
             }
             assert_eq!(other.get("app.name").map(String::as_str), Some("e-reader"));
-            assert_eq!(other.get("header.settings").map(String::as_str), Some("Aa"));
+            assert_eq!(
+                other.get("reader.copy").map(String::as_str),
+                Some(match language {
+                    Language::De => "Kopieren",
+                    Language::Fr => "Copier",
+                    Language::Es => "Copiar",
+                    Language::En => "Copy",
+                })
+            );
             assert_eq!(
                 other.get("settings.language.en").map(String::as_str),
                 Some("English")
@@ -211,6 +219,7 @@ mod tests {
         assert_eq!(de.language(), Language::De);
         assert_eq!(de.tr("header.open"), "Öffnen");
         assert_eq!(de.tr("app.name"), "e-reader");
+        assert_eq!(de.tr("reader.copy"), "Kopieren");
 
         let fr = I18n::load(LanguagePref::Fr, Language::De);
         assert_eq!(fr.language(), Language::Fr);
