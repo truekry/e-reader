@@ -17,9 +17,8 @@ Die Punkte 6 (persönliche Textmarkierungen und Notizen) und 11 (Wortbedeutungen
 
 ## 0.6.0 – Priorität 1: Suche, Lesezeichen und Vollbild
 
-Stand: **0.6.0-rc.1**. Häkchen in den Alpha-Abschnitten kennzeichnen die
-Umsetzung. Die gemeinsame Abnahme ist noch offen.
-Vorheriges Protokoll (0.6.0-alpha.3): [Prüfprotokoll](docs/TESTPROTOKOLL-0.6.0-alpha.3.md) · Aktuell (0.6.0-rc.1): [Prüfprotokoll](docs/TESTPROTOKOLL-0.6.0-rc.1.md) · [Update und Rückkehr](docs/RELEASE-0.6.0-rc.1.md)
+Stand: **0.6.0** (Zwischenversion). Häkchen in den Alpha-Abschnitten kennzeichnen die Umsetzung. Volle Abnahme erst bei 1.0 RC; offene Punkte sind dort geführt.
+Vorheriges Protokoll (0.6.0-alpha.3): [Prüfprotokoll](docs/TESTPROTOKOLL-0.6.0-alpha.3.md) · 0.6.0-rc.1: [Prüfprotokoll](docs/TESTPROTOKOLL-0.6.0-rc.1.md) · [Update und Rückkehr](docs/RELEASE-0.6.0.md)
 
 ### 0.6.0-alpha.1 – Bedienung und Vollbild (4)
 
@@ -64,8 +63,8 @@ Alle Menüs, Dialoge, Tooltips, Tastenkürzelbeschreibungen, Status- und Fehlerm
 ### 0.6.0-rc.1 → 0.6.0 – Gemeinsame Freigabe
 
 - [x] Update mit einer Kopie einer vorhandenen 0.5.0-Bibliothek prüfen. Originale, bearbeitete Fassungen, Lesepositionen, Einstellungen und Ausspracheregeln erhalten. Datensicherung und Rückkehr zur vorherigen Version dokumentieren.
-- [ ] Alle drei Funktionen in DE, EN, FR und ES mit Maus und Tastatur prüfen, auch bei schmalem Fenster, hoher Windows-Skalierung und im Vollbild.
-- [ ] Suche und Lesezeichen bei aktiver und pausierter Sprachausgabe testen. Das automatische Mitführen darf einen bewussten Sprung nicht rückgängig machen.
+- [ ] Alle drei Funktionen in DE, EN, FR und ES mit Maus und Tastatur prüfen, auch bei schmalem Fenster, hoher Windows-Skalierung und im Vollbild. Erledigt: gezielter Windows-UIA-Test für Suche und Lesezeichen nach Neustart in DE, EN, FR und ES zweimal bestanden; F11 normal und maximiert bestanden; 100–200 % in egui simuliert, beide realen Monitore 100 %, keine Änderung an Windows. Offen für 1.0 RC: vollständige Maus- und Tastaturabnahme bei echter hoher DPI für alle vier Sprachen.
+- [x] Suche und Lesezeichen bei aktiver und pausierter Sprachausgabe testen. Das automatische Mitführen darf einen bewussten Sprung nicht rückgängig machen. Abgenommen mit der echten mitgelieferten Engine und verifiziertem Modell `english`/`alba`, stumm bei App-Lautstärke 0: Such- und Lesezeichensprung je während aktiv sowie pausiert plus Fortsetzen stabil (12 bzw. 15 s); kein Hörtest.
 - [x] Automatisierte Tests für Trefferreihenfolge, Positionsspeicherung, Tastenkonflikte und vollständige Sprachdateien ergänzen. Windows-Probelauf und bekannte Grenzen dokumentieren.
 
 ## 0.7.0 – Textinteraktion (3)
@@ -120,6 +119,7 @@ Die folgenden Vorschläge aus dem Vergleich sind keine Freigabebedingungen. Ob s
 
 - [ ] **Barrierefreiheit:** Fokusführung, vollständige Tastaturbedienung und Windows-Screenreader für Regal, Lesefenster, Dialoge und Vorlesen prüfen. Gefundene Barrieren beheben.
 - [ ] **Kompatibilität:** Updates ab 0.5.0, portable Installation, verschiedene Bildschirmgrößen, Windows-Skalierungen und alle vier Oberflächensprachen testen.
+- [ ] **Offene Abnahme aus 0.6.0:** Vollständige Maus- und Tastaturabnahme von Suche, Lesezeichen und Vollbild in DE, EN, FR und ES bei echter hoher DPI, auch bei schmalem Fenster und im Vollbild (0.6.0 nur gezielt per UIA, F11 und in egui simulierten 100–200 % geprüft).
 - [ ] **Performance:** Startzeit, Speicherbedarf, Volltextsuche, Seitenwechsel und Vorlesen mit großen Büchern prüfen. Engpässe und reproduzierbare Fehler beheben.
 - [ ] **Freigabekandidat:** Abnahmeszenarien von 0.6.0 bis 0.10.0 mit frischem und bestehendem Profil wiederholen. Lesefunktionen auch ohne installierte Sprachmodelle prüfen.
 - [ ] **Release:** Nach erfolgreicher Abnahme Windows-Paket, Versionshinweise, Update- und Sicherungsanleitung sowie bekannte Einschränkungen veröffentlichen.
