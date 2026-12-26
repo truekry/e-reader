@@ -1,0 +1,627 @@
+# e-reader — coordinator contract (v1)
+
+Read this before starting. It fixes file ownership, public APIs, i18n keys and
+the egui 0.38 API quirks. The compiling skeleton in `src/` already uses these
+signatures. **Do not edit files outside your ownership.** If an interface is
+missing, work against the documented signature, and report the needed change
+(input/output example) in your final message instead of editing shared files.
+
+## Ownership
+
+| Owner | Files |
+|---|---|
+| Coordinator | `Cargo.toml`, `Cargo.lock`, `build.rs`, `src/main.rs`, `src/lib.rs`, `src/app.rs`, `src/model.rs`, `src/sample.rs`, `assets/icon/`, `docs/INTERFACES.md`, this file |
+| Subagent 1 (EPUB) | `src/epub/**` |
+| Subagent 2 (Reader) | `src/reader/**`, `assets/fonts/**` |
+| Subagent 3 (UI) | `src/ui/**` |
+| Subagent 4 (Platform/Settings) | `src/platform/**`, `src/settings/**`, `assets/i18n/**` |
+| Subagent 5 (QA/Delivery) | `tests/**`, `packaging/**`, `docs/**` (except `docs/INTERFACES.md`), `.github/workflows/**` |
+
+Rules:
+
+- Only edit files you own. Do not change dependency versions (coordinator owns
+  `Cargo.toml`/`Cargo.lock`). No new dependencies.
+- Format only your own files: `rustfmt --edition 2021 <your files>` (avoid
+  `cargo fmt --all` while others are working).
+- `cargo check`, `cargo test` and `cargo clippy --all-targets -- -D warnings`
+  must pass for your code at the end. Clippy runs with `-D warnings`; no
+  `#[allow]` for real problems (tests may use targeted allows if unavoidable).
+- Never run network requests in the app. External images/links are text only.
+- Do not remove working error handling or validation from the stubs.
+- The user-facing app name is exactly `e-reader`.
+
+## Toolchain / versions (verified by coordinator probe)
+
+- Rust 1.99.1, Windows 10 x64, MSVC. eframe/egui **0.38.1**, zip 9.10.1,
+  quick-xml 0.43.0, image 0.25.10 (png+jpeg), rfd 0.18.0, serde/serde_json,
+  sha2 0.10, windows-sys 0.101.0, winresource 0.1.34.
+- A probe (system theme via `ctx.input(|i| i.raw.system_theme)`, font family
+  switching, manual `ScrollArea::vertical_scroll_offset`, window icon, custom
+  `App::ui`) compiled and ran on this machine.
+
+## egui/eframe 0.38 API notes (important — differs from older examples)
+
+- `eframe::App` has **`fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame)`**
+  (no `update`). `ui` is the root `Ui`. `on_exit(&mut self, _gl: Option<&glow::Context>)`.
+- Panels are unified: `egui::Panel::top("id").show(ui, |ui| ...)`,
+  `egui::Panel::left("id").show(ui, |ui| ...)`, `egui::CentralPanel::default().show(ui, |ui| ...)`.
+  `TopBottomPanel`/`SidePanel` do **not** exist in 0.38. Panels take `&mut Ui`.
+- `egui::Window::new(...).open(&mut bool).show(ui.ctx(), |ui| ...)` and
+  `egui::Area::new(egui::Id::unique("...")).show(ui.ctx(), ...)` still take `&Context`.
+- Layout: `ui.fonts_mut(|f| f.layout_job(job))`; `TextFormat` uses `italics`
+  (not `italic`); `Galley::rows: Vec<PlacedRow>`; `PlacedRow::rect()`,
+  `Row::glyphs`, `Row::char_count_excluding_newline()`.
+- Dropped files: `ui.ctx().input(|i| i.raw.dropped_files.clone())` yields
+  `Vec<Arc<dyn DroppedFile + Send + Sync>>`; path via `file.path()` (`&Path`);
+  `hovered_files: Vec<HoveredFile>` with `.path: Option<PathBuf>`.
+- Screen size in logical points: `ui.ctx().content_rect().width()`.
+- Focused: `ui.ctx().input(|i| i.focused)`; system theme event:
+  `ui.ctx().input(|i| i.raw.system_theme)` → `Option<egui::Theme>`.
+- Prefer `egui::Id::unique("...")` (not deprecated `Id::new`).
+
+## Shared model (`src/model.rs`, coordinator-owned)
+
+Already implemented, read it. Highlights:
+
+- `Target { path, fragment }`, `TocNode { label, target, children }`,
+  `ChapterRef { path, title }`, `BookIndex { id, title, chapters, toc }`,
+  `ChapterSource { path, xhtml }`, `Resource { path, media_type, data }`,
+  `ReadingPosition { book_id, chapter, block, char_offset }`.
+- `Preferences` (+ `LanguagePref`, `Language`, `ThemePref`, `ThemeMode`,
+  `ReadingFont`) with defaults: language System, theme System, Serif, 20,
+  1.5, 720, 24, sidebar open, width 260; `Preferences::sanitize()` clamps.
+  Limits: font 12–40, line 1.1–2.0, column 400–1000, margin 8–64, sidebar
+  200–420. `MIN_TEXT_WIDTH_WITH_SIDEBAR = 420.0`.
+- `Action` variants: `OpenDialog, OpenPath(PathBuf), Jump(Target),
+  PrevChapter, NextChapter, SetPreferences(Preferences), ResetPreferences,
+  ToggleSidebar, CloseSidebar, SetSidebarWidth(f32), Retry, DismissNotice,
+  AnchorMissing, PositionReset, CloseSettings`.
+- `Notice { id, severity, message: NoticeMessage::{Error(ReaderError), Key(&'static str)}, retry_path: Option<PathBuf> }`.
+- `ReaderError { kind: ErrorKind, params: BTreeMap<String,String> }`.
+  `ErrorKind::key()` → `error.<snake_case>`; params used: `path`, `detail`,
+  `limit`. Helpers: `ReaderError::from_io(path, &io_err)`, `file_not_found`,
+  `permission_denied`, `io`, `limit`, `xml`, `missing_chapter`,
+  `invalid_image`, `unknown`, `with_param`.
+- `Href::{Internal(Target), External(String), Empty}` and
+  `resolve_href(base_file, href) -> Href`, `normalize_archive_path`,
+  `percent_decode` — use these for TOC/NCX/nav resolution, chapter paths,
+  image `src` and link `href` resolution. Do not reimplement path logic.
+- `toc_child_key(parent, index)` gives the UI/active-TOC key convention
+  (`"0"`, `"0.2"`).
+- `src/sample.rs`: `sample::sample_book() -> SampleBook { index, chapters,
+  resources }` — shared in-memory book (2 chapters, nested TOC, fragments,
+  formatting, local + missing + external image).
+
+## Module APIs (fixed; stubs show exact signatures)
+
+### Subagent 1 — `src/epub/` (EPUB 2 + 3 indexing and archive access)
+
+```rust
+pub struct EpubBook { /* Clone + Send + Sync */ }
+impl EpubBook {
+    pub fn open(path: &Path) -> Result<Self, ReaderError>;
+    pub fn open_bytes(bytes: Vec<u8>) -> Result<Self, ReaderError>;
+    pub fn index(&self) -> &BookIndex;
+    pub fn chapter(&self, path: &str) -> Result<ChapterSource, ReaderError>;
+    pub fn resource(&self, path: &str) -> Result<Resource, ReaderError>;
+}
+```
+
+Requirements:
+- ZIP access off the UI thread (the coordinator calls these methods only from
+  worker threads). `EpubBook` must be `Clone + Send + Sync`; reopening the
+  archive per call is fine (store `Arc<[u8]>` + index).
+- Determine the package file via `META-INF/container.xml`; parse OPF metadata
+  (`dc:title`, `dc:identifier` optional), manifest and spine (linear items; skip
+  non-XHTML media types and missing/escape paths). Empty spine →
+  `ErrorKind::MissingSpine`. Title fallback: "Untitled" (never empty).
+- Book id: hex SHA-256 of the complete file bytes (`sha2` crate).
+- TOC: EPUB 3 nav document (manifest item with `properties` containing `nav`;
+  nav element with `epub:type="toc"`), else EPUB 2 / fallback NCX
+  (`application/x-dtbncx+xml` or spine `toc` attribute). Keep hierarchy and
+  fragments; labels are original text with whitespace collapsed. If neither
+  yields a usable entry with a target: `toc = None`. A TOC pointing to a
+  non-spine path may stay (coordinator falls back to chapter start).
+- If `META-INF/encryption.xml` exists → `ErrorKind::UnsupportedDrm`. Reject
+  encrypted ZIP entries as `UnsupportedDrm` too.
+- Limits (typed `ErrorKind::LimitExceeded` with `limit` param): max ZIP entries
+  (e.g. 4096), max single entry uncompressed bytes (e.g. 32 MiB), max total
+  uncompressed bytes actually read/extracted (e.g. 128 MiB), max XML nesting
+  depth (e.g. 100). Check declared entry sizes before allocation AND enforce
+  with a `Read::take(limit + 1)` while reading (zip bomb protection). Reject
+  absolute paths / `..` traversal; only access paths inside the archive
+  (no filesystem access ever). External DTDs/entities are never fetched;
+  quick-xml does not resolve external entities — keep it that way. Scripts in
+  books are never executed (irrelevant here, just text).
+- Malformed container/OPF/XML → `Xml`/`InvalidArchive`/`NotEpub`/
+  `MissingContainer`/`MissingPackage` as appropriate; a non-ZIP file →
+  `NotEpub` (or `InvalidArchive` if it looks like a broken ZIP); I/O errors via
+  `ReaderError::from_io(path, &e)`.
+- `chapter(path)`: normalized path; missing entry → `ReaderError::missing_chapter(path)`;
+  decode XHTML as UTF-8 (if the XML declares another encoding, handle it
+  gracefully: UTF-8 lossy or quick-xml encoding feature is not enabled —
+  document limitation; most EPUBs are UTF-8). Return the raw XHTML string.
+- `resource(path)`: find the entry; `InvalidImage` if missing; media type from
+  manifest or guess by extension (png/jpeg). Enforce entry size limit.
+- Unit tests in `src/epub/` for nested paths, missing TOC, broken archives,
+  traversal, limits (small test limits can be parameterised internally).
+- Integration fixtures appear in `tests/fixtures/` (Subagent 5):
+  `epub2_nested.epub`, `epub3_two_ids.epub`, `no_toc.epub`, `corrupt.epub`,
+  `missing_chapter.epub`, `invalid_image.epub`, `missing_container.epub`.
+
+### Subagent 2 — `src/reader/`, `assets/fonts/` (XHTML → blocks → layout)
+
+Fonts are already in `assets/fonts/`: `NotoSerif-{Regular,Bold,Italic,BoldItalic}.ttf`,
+`NotoSans-{Regular,Bold,Italic,BoldItalic}.ttf`, `OFL.txt`. Install all eight
+as separate named families (e.g. `reading-serif`, `reading-serif-bold`,
+`reading-serif-italic`, `reading-serif-bold-italic`, and sans equivalents) so
+bold/italic runs and headings use real faces. UI text (egui default style) is
+not affected by `prefs.font_size`.
+
+Public API (currently in `src/reader/mod.rs` stub; keep all names/signatures):
+
+```rust
+pub enum LinkTarget { Internal(Target), External(String) }
+pub struct Run { pub text: String, pub bold: bool, pub italic: bool, pub link: Option<LinkTarget> }
+pub struct ImageBlock { pub src: Option<String>, pub alt: String }
+pub enum BlockKind { Heading(u8), Paragraph, ListItem { ordered: bool, depth: u8 }, Quote, Image }
+pub struct Block { pub kind: BlockKind, pub runs: Vec<Run>, pub image: Option<ImageBlock>, pub plain_text: String }
+pub struct Anchor { pub block: usize, pub char_offset: usize }
+pub struct ParsedChapter { pub blocks: Vec<Block>, pub anchors: BTreeMap<String, Anchor> }
+impl ParsedChapter { pub fn anchor(&self, fragment: &str) -> Option<Anchor>; }
+pub fn parse_chapter(source: &ChapterSource) -> ParsedChapter;
+
+pub mod fonts {
+    pub fn install(ctx: &egui::Context);
+    pub fn family(font: ReadingFont) -> FontFamily;
+}
+
+pub type ImagePayload = HashMap<String, Result<Vec<u8>, ReaderError>>; // key = archive path
+pub enum StartPosition { ChapterStart, Saved { block: usize, char_offset: usize }, Target { fragment: Option<String> } }
+pub struct ReaderOutput { pub link_clicked: Option<Target>, pub prev_clicked: bool, pub next_clicked: bool, pub anchor_missing: bool, pub position_reset: bool }
+pub struct ReaderTexts { pub next_chapter: String, pub prev_chapter: String, pub end_of_book: String, pub image_unavailable: String }
+
+pub struct ReaderView { ... }
+impl ReaderView {
+    pub fn new() -> Self;
+    pub fn clear(&mut self);
+    pub fn is_loaded(&self) -> bool;
+    pub fn chapter_path(&self) -> Option<&str>;
+    pub fn set_chapter(&mut self, book_id: &str, chapter_path: &str, parsed: ParsedChapter, images: ImagePayload, start: StartPosition);
+    pub fn anchor(&self, fragment: &str) -> Option<Anchor>; // anchor in current chapter for active TOC
+    pub fn show(&mut self, ui: &mut egui::Ui, prefs: &Preferences, palette: &Palette, texts: &ReaderTexts, has_prev: bool, has_next: bool, input_enabled: bool) -> ReaderOutput;
+    pub fn current_position(&self) -> Option<ReadingPosition>; // first visible text location
+    pub fn visible_anchor(&self) -> Option<(usize, usize)>;
+    pub fn visible_text(&self, max_chars: usize) -> String; // for tests
+}
+```
+
+Parsing requirements (`parse_chapter`, never panics):
+- XHTML → blocks: headings `h1`–`h6` (level clamped 1–6), paragraphs, emphasis
+  (`em/i`, `strong/b`, `u`/`s` may be plain), lists (`ul/ol/li`, nested depth),
+  blockquotes, internal links (`<a href>` resolved via
+  `crate::model::resolve_href(chapter_path, href)`; internal → `LinkTarget::Internal`,
+  external → `LinkTarget::External`, never fetched), images (`<img src alt>`:
+  local → `ImageBlock.src = Some(normalized path)`, external/data/etc. → `src = None`
+  with alt text preserved), `<br>` line break inside a block, code/pre readable.
+- Unknown elements keep their readable text. Capture `id` (and HTML `<a name>`)
+  on any element as an anchor, including inside paragraphs; nested block
+  elements inside unknown containers must keep reading order. Ignore
+  `<head>`, `<script>`, `<style>`, `<title>` content (scripts/styles not shown).
+- `Block.plain_text`: runs concatenated, whitespace collapsed (any Unicode
+  whitespace run → one space, trimmed). Write your own normalizer; anchors
+  inside blocks must use char offsets (Unicode scalar values) into this
+  normalized text of the final block. Anchors on block-level ids point to
+  `(block_idx, 0)` (or the char offset where text starts). If an id sits on an
+  element containing whole blocks (e.g. `<div id="x"><h2>..</h2><p>..`), map
+  it to the first block produced inside (offset 0).
+- Entities: quick-xml only knows XML entities; add a fallback table for common
+  HTML named entities (`nbsp`, `mdash`, `ndash`, `hellip`, `rsquo`, `lsquo`,
+  `ldquo`, `rdquo`, `eacute`, `egrave`, `agrave`, `ccedil`, `uuml`, `ouml`,
+  `auml`, `szlig`, `amp`, `lt`, `gt`, `quot`, `apos`, ...) and numeric
+  `&#...;`/`&#x...;`. Unknown entities should not break parsing.
+- Whitespace between inline elements must be preserved sensibly (single space)
+  so "Hello <em>world</em>" stays "Hello world".
+
+Layout/rendering requirements (`ReaderView`):
+- Centered column: width = `min(prefs.max_column_width, available_width - 2 * effective_margin)`,
+  effective margin reduces on narrow windows (never negative; e.g.
+  `min(prefs.margin, (available - 300).max(4) / 2)`); generous vertical
+  spacing per block kind, headings larger, lists indented/marked, quotes
+  indented with `palette.panel_alt` background/left rule, links in
+  `palette.link` (underline), bold/italic via real font families, text in
+  `palette.text` — never colors from the book, so dark mode stays readable.
+- Typography: font size = `prefs.font_size`, line height factor =
+  `prefs.line_height` for body text (headings proportional, e.g. 1.6×/1.35×/1.15×
+  of font size, line height still ≥ 1.1×); use `TextFormat.line_height:
+  Some(size * factor)`, wrap width = column width. Build a `LayoutJob` per
+  block with sections for runs; keep a per-block char offset → run mapping only
+  as needed for anchors.
+- Anchoring/reflow: capture the first visible text location
+  `(block_idx, char_offset)` (from the top visible line, first glyph) before
+  any layout change; after reflow (font size/family/line height/column
+  width/margin/window width/prefs change) recompute block positions and scroll
+  so that the line containing that char offset is at the top of the viewport.
+  Use a manual `ScrollArea::vertical()` with `show_viewport` +
+  `vertical_scroll_offset` (virtualize long chapters: only lay out/draw blocks
+  intersecting the viewport ± some overscan; keep layout cache keyed by width +
+  typography) so both anchoring and memory bounds work. Smooth scrolling must
+  still work; cancel any pending "scroll to target" once the user scrolls or
+  after the first layout.
+- `StartPosition::Target { fragment: Some(f) }`: after first layout scroll once
+  to the anchor (heading visible at the top of the viewport, i.e. its block top
+  at viewport top). If the fragment is missing → start at top and return
+  `anchor_missing: true` once. `Target { fragment: None }` and `ChapterStart`
+  → top. `Saved { block, char_offset }`: clamp/validate (block out of range or
+  offset > block char count → start, `position_reset: true` once); otherwise
+  scroll so that line is at the top. An explicit Target always wins over Saved
+  (the coordinator passes one `StartPosition`).
+- `current_position()`: `ReadingPosition` of the first visible text line
+  (block index + char offset of its first visible glyph; skip empty blocks like
+  images and whitespace). Update after scrolling/layout each frame. Must be
+  cheap; it is called every frame by the coordinator.
+- Images: decode `ImagePayload` bytes in `set_chapter` (or lazily) with
+  `image` (png+jpeg). Before full decode, read dimensions from the header
+  (`image::ImageReader::with_guessed_format` → `into_dimensions`) and reject if
+  side > 4096 or pixels > 8,000,000; then decode. On any error, or missing key,
+  or `src = None`: show alt text (`palette.muted`, italic; if alt is empty use
+  `texts.image_unavailable`). Scale local images proportionally to fit column
+  width (and a max height of ~0.8 × viewport height) with aspect ratio kept.
+  Upload as egui textures; free textures of the previous chapter in
+  `set_chapter`/`clear` (bounded memory; at most `MAX_IMAGES_PER_CHAPTER = 24`
+  images are preloaded by the coordinator). Image `alt` is also used as
+  accessible label.
+- Links: clicking an internal link sets `link_clicked = Some(target)` (once);
+  external links are displayed (link color) but do nothing (no browser, no
+  network). Pointer cursor over links via `ui.interact`/`Response` or
+  `ui.link`-like handling.
+- Scrolling keyboard: if `input_enabled`, `PageDown` scrolls down by ~0.9 ×
+  viewport height, `PageUp` up by the same; do not steal these keys when an
+  egui text edit wants keyboard input (`ui.ctx().wants_keyboard_input()`).
+  Do not handle Ctrl/Alt shortcuts here (coordinator does).
+- Chapter end: after the last block, show a centered labeled button
+  `texts.prev_chapter` if `has_prev`, and `texts.next_chapter` if `has_next`
+  (sets `prev_clicked`/`next_clicked`); if `!has_next` show `texts.end_of_book`.
+  These are regular egui buttons (palette-styled via `Palette::apply`).
+- Tests: in `src/reader/` prove (a) parsing of formatting/links/images/anchors
+  including in-paragraph IDs, (b) invalid image limit, (c) that the same
+  sentence/line remains the top visible one after font size 20→32, sidebar
+  column width change and window narrowing. The layout/anchoring tests may use
+  `egui::Context::run_ui` headlessly with a fixed `RawInput.screen_rect` (egui
+  supports headless passes) or pure layout helpers you expose for tests. If
+  headless rendering is not practical, expose pure functions (e.g. layout at
+  width → block rects, anchor lookup → scroll y) and test those; document it.
+
+### Subagent 3 — `src/ui/` (views, chrome, navigation, settings window)
+
+Keep the stub's public API; replace the internals completely:
+
+```rust
+pub struct Chrome { ... } // transient state: settings_open, expanded TOC nodes, ...
+impl Chrome {
+    pub fn new() -> Self;
+    pub fn settings_open(&self) -> bool;
+    pub fn show(&mut self, ui: &mut egui::Ui, state: ChromeState<'_>, reader: &mut ReaderCallback<'_>) -> Vec<Action>;
+}
+pub struct ChromeState<'a> { pub prefs: &'a Preferences, pub i18n: &'a I18n, pub palette: &'a Palette, pub phase: Phase<'a>, pub busy: bool, pub notice: Option<&'a Notice>, pub active_toc: Option<&'a str> }
+pub enum Phase<'a> { Start, Loading { file_name: &'a str }, OpenError { error: &'a ReaderError }, Reading { index: &'a BookIndex, chapter: usize } }
+pub type ReaderCallback<'a> = dyn FnMut(&mut egui::Ui, &ReaderTexts, bool /*has_prev*/, bool /*has_next*/, bool /*input_enabled*/) -> ReaderOutput + 'a;
+pub fn pick_epub_file() -> Option<PathBuf>; // blocking rfd dialog; called by coordinator worker
+```
+
+Dependencies allowed: `crate::model`, `crate::platform::{I18n, Palette}`, `crate::reader::{ReaderOutput, ReaderTexts}` (types only; do not render text
+yourself), `crate::sample` only in tests. Use ONLY translation keys from
+`assets/i18n/en.json` (`i18n.tr(key)` returns `String`, `i18n.tr_args(key, &[("name", value)])`,
+`i18n.error(&err)`), and colours from `state.palette` (no hard-coded colours
+except fully transparent). `Palette::apply` has already configured egui
+widgets; custom drawing uses palette fields.
+
+Required behaviour:
+- **Start** (Phase::Start): calm centered view with app name/icon drawing
+  (optional), primary button `start.open_button` → `Action::OpenDialog`, hint
+  `start.drop_hint`. When files are hovered (`ctx.input(|i| i.raw.hovered_files)`),
+  show a drop overlay with `start.drop_active`; on drop
+  (`dropped_files`, use `file.path()`), return `Action::OpenPath(path)` for the
+  first `.epub` (case-insensitive) or else the first file. Implement drop
+  handling in every phase (not just Start).
+- **Header** (all phases except Start): top panel with left group: TOC toggle
+  + open button; center: truncated book title with full title tooltip (use
+  `index.title`; truncate with ellipsis at available width, e.g. LayoutJob
+  with wrap max width/overflow or char budget from measured width); right:
+  previous/next chapter symbol buttons (tooltips with shortcuts; only when
+  reading), `Aa` button, plus a small spinner when `state.busy`. TOC toggle
+  only rendered if `index.has_toc()`. Labels: use keys `header.open` (+
+  tooltip), `header.contents`/`header.contents_tooltip`, `header.settings`
+  ("Aa", tooltip), `header.prev_chapter`/`header.next_chapter` +
+  `_tooltip`. Symbol buttons must have visible text/symbols and accessible
+  names/tooltips (e.g. "☰" + label "Contents" or button text "☰ Contents";
+  "‹"/"›" for chapters with tooltips; keep it readable at narrow widths: e.g.
+  symbol-only chapter buttons, text+symbol TOC button or icon button with
+  tooltip + accessible label; ensure they remain labeled for accessibility).
+  Header toggle → `Action::ToggleSidebar`; settings → open window; prev/next →
+  `Action::PrevChapter`/`NextChapter`.
+- **Reading central area**: `CentralPanel::default().frame(Frame::new().fill(palette.bg)).show(ui, ...)`,
+  call `reader(ui, &texts, has_prev, has_next, input_enabled)` where
+  `texts` is built from `reader.next_chapter`, `reader.prev_chapter`,
+  `reader.end_of_book`, `reader.image_unavailable`; `has_prev = chapter > 0`,
+  `has_next = chapter + 1 < index.chapters.len()`. Convert `ReaderOutput`:
+  `link_clicked → Action::Jump(target)`, `prev_clicked → PrevChapter`,
+  `next_clicked → NextChapter`, `anchor_missing → AnchorMissing`,
+  `position_reset → PositionReset`. `input_enabled = !settings_open && !sidebar_overlay_open`.
+  Also show a slim loading hint when `state.busy` (optional; header spinner is
+  enough) — never block reading.
+- **TOC sidebar** (only if `index.has_toc()` and `prefs.sidebar_open`):
+  - narrow mode if `ctx.content_rect().width() - prefs.sidebar_width < 420.0`:
+    overlay `Area` on the left below the header, width = `prefs.sidebar_width`,
+    height = rest of window; subtle scrim over the reader, click on scrim,
+    `Escape`, or a TOC selection emits `Action::CloseSidebar` (for selection
+    emit `Jump`; coordinator closes overlay after a Jump; UI may also emit
+    `CloseSidebar` when a target node is selected). UI must give keyboard focus
+    to the sidebar/overlay and handle Escape; no resize handle in overlay mode.
+  - wide mode: `egui::Panel::left("toc").resizable(true)` (or exact width +
+    custom drag handle) with initial width `prefs.sidebar_width`, range 200–420.
+    Because `prefs.sidebar_width` can change externally (Reset), keep the
+    displayed width driven by prefs (e.g. custom drag handle emitting
+    `Action::SetSidebarWidth(new)` on drag; avoid egui's stored panel width
+    overriding a reset). Contents: title `toc.title`, close button (tooltip
+    `toc.close`) → `Action::CloseSidebar` or `ToggleSidebar`, tree of
+    `TocNode`s. Nodes with children get an expand/collapse toggle
+    (symbol "▸"/"▾", tooltips `toc.expand`/`toc.collapse`), expanded state per
+    node key (`toc_child_key(parent, index)`); nested nodes start collapsed and
+    ancestors of the active node auto-expand when `active_toc` changes. Clicking
+    a node with a target → `Action::Jump(target)`; clicking a parent without
+    target toggles expansion. Active node key == `state.active_toc`: background
+    `palette.selection` + strong/bold text; hover uses `palette.panel_alt`
+    (no hard-coded colours). Empty labels fallback `toc.empty`/omit. Long
+    labels wrap; indentation per depth; sidebar scrolls vertically.
+    Dock only if TOC exists — no empty reserved margin otherwise.
+  - Toggle button in header; also `Ctrl+T` handled by coordinator.
+- **Settings window** (`settings_open`): egui `Window` (or Area modal) titled
+  `settings.title`, centered/top, not collapsible, scrollable when window is
+  short. Closes via window X, a close button (`settings.close`), or Escape;
+  Escape must close settings and not leak to reader. While open, coordinator
+  ignores global shortcuts; UI passes `input_enabled=false` to the reader.
+  Controls (changes apply immediately: emit `Action::SetPreferences(new_prefs)`):
+  - Language: System / English / Deutsch / Français / Español
+    (`settings.language.*`, language names stay native).
+  - Color scheme: System / Light / Dark / OLED, followed by highlight color.
+  - Typography: installed font families in a dropdown (`system_font`),
+    embedded Serif fallback. Cover size is configured here only.
+  - Read aloud: voice selection, installation status modal, sentence/line/
+    paragraph pauses in milliseconds, test playback and pronunciation rules.
+  - Sliders with labels and formatted values: font size 12–40 step 1
+    (`settings.font_size`, `settings.font_size_value`), line height 1.1–2.0
+    step 0.05 (`settings.line_height`, `settings.line_height_value` with
+    `{value}` formatted e.g. 1.50×), max column width 400–1000 step 10
+    (`settings.max_column_width`, `settings.px_value`), inner margin 8–64 step 1
+    (`settings.margin`, `settings.px_value`). Clamp/sanitize via
+    `Preferences::sanitize()` before emitting. Build a local `let mut prefs =
+    state.prefs.clone()` per frame and emit once if changed.
+  - Reset button (`settings.reset`, tooltip `settings.reset_tooltip`) →
+    `Action::ResetPreferences`.
+  - Every control must be keyboard reachable with a visible focus (egui
+    default highlight uses palette visuals; custom widgets must draw focus).
+  - Window closes itself (set `settings_open=false`) on Escape/close button; UI
+    may push `Action::CloseSettings` (no-op) or nothing.
+- **Loading / Error views**:
+  - Loading: centered spinner + `loading.book` formatted with `{name}`.
+  - OpenError (only when no book is open): `error.title`, `i18n.error(error)`,
+    buttons `error.retry` → `Action::Retry`, `error.open_other` →
+    `Action::OpenDialog`; keyboard accessible.
+  - Notice toast (`state.notice`): overlay at top center (below header), non-
+    blocking for reading (don't steal all input; Escape may dismiss? optional),
+    colored indicator from palette (error/warning/info), text via
+    `i18n.error(e)` or `i18n.tr(key)`, retry button `notice.retry` if
+    `retry_path.is_some()` → `Action::Retry`, dismiss `notice.dismiss` →
+    `Action::DismissNotice`. Keep it visible and readable in both themes and
+    narrow windows; wrap text. Re-show with current notice id (use id in an
+    Area id / animation state so a new notice is noticed).
+- **Keyboard/focus**: all buttons are real egui buttons (Enter/Space
+  activatable), Tab order sensible, focus visible (accent border). Escape:
+  settings window first, then overlay sidebar; if neither, nothing. Do not
+  use global shortcuts here, except UI-internal Escape. Do not leave empty
+  margins when no TOC.
+- **Palette/theme**: consume only `state.palette`; light/dark must both look
+  calm and readable. Book title/text is never recoloured by book CSS.
+- Test what you can headlessly (`egui::Context::run_ui` with synthetic input)
+  or document manual checks (light/dark, narrow ≤ 700 pt and wide ≥ 1000 pt,
+  with/without TOC, long title). Document these checks in your final message.
+
+### Subagent 4 — `src/platform/`, `src/settings/`, `assets/i18n/`
+
+Keep the stub APIs:
+
+`src/platform/system.rs`:
+```rust
+pub fn normalize_language_tag(tag: &str) -> Language; // unknown → En
+pub fn system_language() -> Language;
+pub fn try_system_theme_mode() -> Option<ThemeMode>;
+pub fn system_theme_mode() -> ThemeMode; // try_… or Light
+```
+- `system_language`: `GetUserDefaultLocaleName` (or `GetUserDefaultUILanguage`)
+  via windows-sys, normalize. `de_AT.UTF-8`, `fr-CA`, `es-MX` → De/Fr/Es;
+  unknown/unavailable → En. Tests for normalization (case, `-`/`_`, `.UTF-8`,
+  `@euro`, unknown, empty).
+- `try_system_theme_mode`: read `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`
+  (DWORD: 0 dark, 1 light) with windows-sys `RegGetValueW`; `None` on any
+  failure. `system_theme_mode` → `try_…unwrap_or(Light)`.
+- Do not add windows-sys features; the coordinator enabled
+  `Win32_Foundation`, `Win32_Globalization`, `Win32_System_Registry`. If an
+  API is missing, report it instead of editing Cargo.toml.
+
+`src/platform/palette.rs`: keep `Palette` fields and `light()`, `dark()`,
+`for_mode()`, `apply(&self, ctx)`. You may improve `apply` (e.g. widget
+visuals, focus ring/stroke, rounding, spacing, text styles) while keeping
+central colours coherent: calm neutral surfaces, one accent, visible keyboard
+focus, readable text/links/active TOC in both modes. `apply` must set
+`ctx.set_visuals_of(...)` + `ctx.set_theme(...)` for the concrete mode and
+never use `prefs.font_size`. UI/reader use palette fields directly.
+
+`src/platform/i18n.rs`:
+```rust
+pub fn effective_language(pref: LanguagePref, system: Language) -> Language;
+pub struct I18n { ... }
+impl I18n {
+    pub fn load(pref: LanguagePref, system: Language) -> Self;
+    pub fn language(&self) -> Language;
+    pub fn tr(&self, key: &str) -> String;               // current → English → key
+    pub fn tr_args(&self, key: &str, args: &[(&str, &str)]) -> String;
+    pub fn error(&self, error: &ReaderError) -> String;  // kind.key() + params
+}
+```
+- Embed all four catalogs with `include_str!("../../../assets/i18n/xx.json")`.
+  `en.json` is the canonical key list (already complete). Translate every key
+  into `de.json`, `fr.json`, `es.json` (natural, concise; keep placeholders
+  `{name}`, `{value}`, `{path}`, `{detail}`, `{limit}`; keep "e-reader",
+  language names and typographic ellipsis). Missing single key → English
+  fallback; missing catalog file must not crash (but all four must exist).
+- After Subagent 3 writes the UI, grep `src/ui/` for `tr("...")`/`tr_args("...")`
+  and add any used-but-missing keys (to all four catalogs) if the coordinator
+  key list turns out to be incomplete. Do not rename existing keys.
+- Tests: language resolution, all four catalogs have identical key sets and no
+  empty values, placeholder consistency, English fallback for a deliberately
+  removed key (use a test-only constructor or catalog map if needed), error
+  translation with parameters. Do not delete real keys for the fallback test.
+
+`src/settings/mod.rs`: keep `AppData`, `Storage` API (`discover`,
+`with_paths(exe_dir, config_root)`, `portable`, `read_only`, `data_dir`,
+`path`, `load`, `save`). Requirements:
+- `portable.flag` next to exe → `<exe_dir>/data/state.json`; otherwise
+  `<config_root>/e-reader/state.json` (`discover` uses `%APPDATA%`, fallback
+  `%USERPROFILE%\AppData\Roaming`). `with_paths` must be deterministic for
+  tests and must not touch the real user profile.
+- Startup write probe; if the folder is not writable → in-memory mode
+  (`read_only() == true`, `path() == None`), `load()` returns defaults,
+  `save()` is a no-op. If a later save fails (e.g. folder becomes read-only),
+  degrade to memory-only, return `Err(ReaderError::new(ErrorKind::SettingsSave))`
+  once; subsequent saves are no-ops. Coordinator shows the one-time notice
+  via `read_only()`.
+- Versioned schema (`version: SETTINGS_VERSION = 1`). `load()`: missing file →
+  defaults; corrupt JSON / wrong version / I/O error → defaults (no panic);
+  sanitize preferences (`Preferences::sanitize`) and drop unusable positions
+  (mismatched book id, empty chapter). Missing fields → serde defaults.
+- `save()`: write `state.json.tmp` in same dir, `sync_all`, then rename over
+  `state.json` (atomic replace). Validate/sanitize a clone before writing;
+  never write partial JSON. Keep temp file cleanup on failure.
+- Tests: language selection (i18n), catalog completeness, preference limits
+  (sanitize + JSON bounds), corrupt config, wrong version, missing file,
+  portable marker path, non-portable path, read-only portable folder (use a
+  directory made read-only or an impossible path; on Windows a read-only
+  directory attribute does not block file creation — use an invalid path or a
+  file where a directory is expected if needed; document), atomic save
+  roundtrip, runtime failure degradation.
+- Document tested Windows version (Windows 10 22H2 build 19045, 100% scaling;
+  note if you can't test other scaling).
+
+### Subagent 6? No — Subagent 5 — `tests/`, `packaging/`, `docs/`, CI
+
+First (within your first minutes) create deterministic EPUB test books in
+`tests/fixtures/` with a stdlib-only generator `tests/fixtures/generate_fixtures.py`
+(committed outputs, fixed zip timestamps, so reruns are byte-identical or at
+least content-stable). Every fixture has a valid `mimetype` entry stored
+uncompressed first, `META-INF/container.xml`, OPF, XHTML. Target sentences are
+unique ASCII/Umlaut strings used by tests and docs:
+
+- `epub2_nested.epub`: EPUB 2 (`version="2.0"`), NCX with nested `navPoint`s
+  (subchapter with `#fragment`), spine with 3 chapters where the NCX skips the
+  middle chapter (e.g. chapter 2). Unique sentences: `EPUB2-ZIELSATZ-KAPITEL-1`,
+  `EPUB2-ZIELSATZ-KAPITEL-2-NUR-SPINE`, `EPUB2-ZIELSATZ-KAPITEL-3`,
+  `EPUB2-ZIELSATZ-UNTERKAPITEL`.
+- `epub3_two_ids.epub`: EPUB 3 (`version="3.0"`), manifest nav item
+  (`properties="nav"`), two TOC entries pointing to different IDs in the SAME
+  XHTML file (e.g. `text/kapitel.xhtml#abschnitt-a`, `#abschnitt-b`), plus a
+  nested entry, formatting (em/strong/list/blockquote), a local PNG image and
+  a local JPEG image (`images/...`), an external image URL `https://…` and an
+  external link `https://example.org/` that must never be fetched. Unique
+  sentences: `EPUB3-ZIELSATZ-A`, `EPUB3-ZIELSATZ-B`, `EPUB3-ZIELSATZ-ENDE`.
+- `no_toc.epub`: EPUB 3 without nav/NCX, 3 spine chapters with unique sentences
+  `NOTOC-ZIELSATZ-1/2/3`.
+- `corrupt.epub`: invalid/truncated ZIP bytes.
+- `missing_chapter.epub`: valid ZIP/OPF whose spine references a missing XHTML
+  file (e.g. first chapter exists? include a first valid chapter and a second
+  missing chapter so navigation can hit it).
+- `missing_container.epub`: valid ZIP without `META-INF/container.xml`.
+- `invalid_image.epub`: chapter references a local `.png` with invalid bytes
+  (alt text "Kaputtes Bild") and a missing image; chapter text still readable.
+- optional `encrypted.epub`: adds `META-INF/encryption.xml` to check
+  `UnsupportedDrm`.
+- optional `epub3_nav_fallback_ncx.epub` / `bomb.epub` if useful.
+
+Then:
+- Integration tests in `tests/*.rs` using the library crate `e_reader::...`
+  (APIs in this contract): EPUB indexing/TOC/spine/chapter/resource/error
+  cases/limits, reader parsing + anchors + typography/position tests from
+  Subagent 2, i18n/settings tests from Subagent 4, sample book, plus
+  end-to-end data flow tests (open fixture → resolve TOC target → parse chapter
+  → anchor position → sentence present at anchor; "Weiter" follows spine even
+  when NCX skips a chapter; two IDs in same file land on different blocks;
+  invalid image stays readable; corrupt/zip-bomb fixtures return errors).
+  Coordinate with modules' own unit tests — do not duplicate everything; focus
+  on acceptance criteria. Integration tests must compile against the contract.
+  Do not edit other modules if a test fails: report the failure to the
+  coordinator (message + expected/actual) in your final report; if you can,
+  rerun after modules land.
+- `packaging/package.ps1` (PowerShell): runs/assumes `cargo build --locked --release`
+  (or has a `-SkipBuild` switch), creates `dist/e-reader-<version>-windows-x64.zip`
+  containing at least: `e-reader.exe`, `portable.flag`, `README.md` (short
+  manual in EN/DE/FR/ES), `LICENSES.md` (project MIT license + third-party
+  notices + font OFL texts/license file), `assets/fonts/` (fonts + OFL),
+  `assets/i18n/` (4 catalogs), `assets/icon/e-reader.ico` and docs
+  (short system requirements/known limitations). Also copy the ZIP's contents
+  into `dist/e-reader-<version>-windows-x64/` for inspection. Verify zip
+  contents, size, SHA-256. Must handle paths with spaces/umlauts.
+- `docs/`: `TESTPROTOKOLL.md` (test matrix: passed / failed / not executed,
+  honest about what was not run — GUI checks requiring human eyes, real fresh
+  Windows user profile vs. simulated fresh env with redirected APPDATA, other
+  DPI scalings), `MEASUREMENTS.md` (package size, exe size, start time, memory
+  on the test book; measurement method/conditions), `LIMITATIONS.md`,
+  `SYSTEMVORRAUSSETZUNGEN.md` (Windows 10 x64 or later, no installer, no Rust,
+  OpenGL-capable graphics via eframe glow, ~requirements). `README` in all 4
+  languages goes into the ZIP (source can live in `packaging/README-portable.md`).
+  Do not overwrite `docs/INTERFACES.md`.
+- CI: `.github/workflows/windows.yml` (windows-latest, stable Rust: fmt check,
+  clippy `--locked --all-targets -- -D warnings`, test `--locked`, release
+  build, packaging, upload artifact). Windows only. Keep it simple.
+- Startup checks: launch the decrypted EXE from a path with spaces and umlauts
+  (e.g. `dist/Test Ordner Übung/e-reader.exe`) with redirected `APPDATA` to a
+  fresh temp folder (simulated fresh profile) and `--` no Rust needed (the exe
+  is standalone). Verify process stays alive a few seconds, then close it
+  (Stop-Process) and check whether a data file was created (without
+  portable.flag → under redirected APPDATA). Try a book as argument if the
+  app is functional at that time (`e-reader.exe <fixture.epub>`). Report the
+  actual results; never claim tests you did not run.
+
+## i18n keys (canonical list — `assets/i18n/en.json`)
+
+All keys currently in `assets/i18n/en.json` must exist in en/de/fr/es:
+`app.name`, `start.*` (`open_button`, `drop_hint`, `drop_active`), `header.*`
+(`open`, `open_tooltip`, `contents`, `contents_tooltip`, `settings`,
+`settings_tooltip`, `prev_chapter`, `prev_chapter_tooltip`, `next_chapter`,
+`next_chapter_tooltip`, `busy`), `toc.*` (`title`, `close`, `expand`,
+`collapse`, `resize`, `empty`), `settings.*` (`title`, `close`, `appearance`,
+`theme`, `theme.system`, `theme.light`, `theme.dark`, `language`,
+`language.system`, `language.en`, `language.de`, `language.fr`,
+`language.es`, `typography`, `reading_font`, `font.serif`, `font.sans`,
+`font_size`, `line_height`, `max_column_width`, `margin`,
+`font_size_value` (`{value}`), `line_height_value` (`{value}`), `px_value`
+(`{value}`), `reset`, `reset_tooltip`), `loading.book` (`{name}`),
+`error.*` (`title`, `retry`, `open_other`, `file_not_found` `{path}`,
+`permission_denied` `{path}`, `io` `{detail}`, `invalid_archive`, `not_epub`,
+`missing_container`, `missing_package`, `missing_spine`, `missing_chapter`
+`{path}`, `xml` `{detail}`, `limit_exceeded` `{limit}`, `unsupported_drm`,
+`invalid_image` `{path}`, `settings_save`, `unknown` `{detail}`), `reader.*`
+(`prev_chapter`, `next_chapter`, `end_of_book`, `image_unavailable`,
+`chapter_loading`), `notice.*` (`anchor_missing`, `position_reset`,
+`read_only_storage`, `dismiss`, `retry`).
+
+## Coordination rules during parallel work
+
+- You may read every file at any time. Only write files you own.
+- The skeleton compiles now; keep the crate compiling as you work. If another
+  owner's module temporarily breaks your tests, don't fix their files; note it.
+- Coordination messages: your final message is read by the coordinator. Report:
+  changed files, implemented behaviour, tests executed (with result), open
+  points, interface changes needed (with exact input/output example).
+- Test data: fixtures appear in `tests/fixtures/`; if not there yet when you
+  need them, write unit tests with in-memory/temp data and check again later.
+- The coordinator runs final acceptance, package build and measurements.

@@ -1,0 +1,15 @@
+/target/
+/dist/
+/data/
+/tts/
+/portable.flag
+/packaging/tts/languages/*
+!/packaging/tts/languages/README.md
+*.epub
+!/tests/fixtures/*.epub
+*.sqlite*
+*.db
+*.safetensors
+.env
+.env.*
+Thumbs.db

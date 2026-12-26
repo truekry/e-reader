@@ -1,0 +1,329 @@
+//! Top header bar shown in every phase except the empty start view.
+
+use eframe::egui::{self, vec2, Align, Label, Layout, RichText, Spinner, Stroke, Ui};
+
+use crate::model::{Action, Preferences, ShortcutCommand};
+use crate::platform::shortcuts::first_binding_label;
+use crate::platform::I18n;
+use crate::tts::{Command as SpeechCommand, Playback, SpeechUi};
+
+use super::widgets::{glyph_button, icon_button, nav_button, Icon};
+use super::ChromeState;
+
+pub(crate) struct HeaderOutcome {
+    pub rect: egui::Rect,
+    pub open_settings: bool,
+}
+
+/// Tooltip text for a command: `shortcut_key` with `{shortcut}` when a binding
+/// exists, otherwise the plain `plain_key`.
+fn command_tooltip(
+    i18n: &I18n,
+    prefs: &Preferences,
+    command: ShortcutCommand,
+    plain_key: &str,
+    shortcut_key: &str,
+) -> String {
+    match first_binding_label(&prefs.keyboard, command) {
+        Some(label) => i18n.tr_args(shortcut_key, &[("shortcut", label.as_str())]),
+        None => i18n.tr(plain_key),
+    }
+}
+
+/// Read-aloud controls in the reading header: start, pause/resume and stop.
+/// While the voice or audio is being prepared a spinner and status are shown
+/// and Stop stays enabled.
+fn voice_controls(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechUi, wide: bool) {
+    let i18n = state.i18n;
+    let palette = state.palette;
+    let mut stop = false;
+    let mut toggle = false;
+    let tooltip = |key: &str, command| {
+        let text = i18n.tr(key);
+        match first_binding_label(&state.prefs.keyboard, command) {
+            Some(binding) => format!("{text} ({binding})"),
+            None => text,
+        }
+    };
+    match speech.playback {
+        Playback::Idle => {
+            let ready = speech.selected(state.prefs).is_some();
+            let tip = if ready {
+                tooltip("header.read_aloud_tooltip", ShortcutCommand::StartReading)
+            } else {
+                i18n.tr("header.no_voice")
+            };
+            let label = i18n.tr("header.read_aloud");
+            let resp = ui
+                .add_enabled_ui(ready, |ui| {
+                    nav_button(ui, palette, Icon::Speak, &label, None, &tip)
+                })
+                .inner;
+            if resp.clicked() {
+                toggle = true;
+            }
+        }
+        Playback::Loading | Playback::Buffering => {
+            let stop_label = i18n.tr("header.stop");
+            let stop_tip = tooltip("header.stop_tooltip", ShortcutCommand::StopReading);
+            if nav_button(ui, palette, Icon::Stop, &stop_label, None, &stop_tip).clicked() {
+                stop = true;
+            }
+            let status = if speech.playback == Playback::Loading {
+                i18n.tr("header.voice_loading")
+            } else {
+                i18n.tr("header.voice_buffering")
+            };
+            let spinner = ui.add(Spinner::new().size(16.0).color(palette.accent));
+            spinner
+                .on_hover_text(&status)
+                .accessible_name(status.clone());
+            if wide {
+                ui.add(
+                    Label::new(RichText::new(&status).size(13.0).color(palette.muted))
+                        .truncate()
+                        .selectable(false),
+                );
+            }
+        }
+        Playback::Playing | Playback::Paused => {
+            let stop_label = i18n.tr("header.stop");
+            let stop_tip = tooltip("header.stop_tooltip", ShortcutCommand::StopReading);
+            if nav_button(ui, palette, Icon::Stop, &stop_label, None, &stop_tip).clicked() {
+                stop = true;
+            }
+            let (icon, label_key, tip_key) = if speech.playback == Playback::Playing {
+                (Icon::Pause, "header.pause", "header.pause_tooltip")
+            } else {
+                (Icon::Play, "header.resume", "header.resume_tooltip")
+            };
+            let label = i18n.tr(label_key);
+            let tip = tooltip(tip_key, ShortcutCommand::PauseReading);
+            if nav_button(ui, palette, icon, &label, None, &tip).clicked() {
+                toggle = true;
+            }
+        }
+    }
+    if stop {
+        speech.command = Some(SpeechCommand::Stop);
+    } else if toggle {
+        speech.command = Some(SpeechCommand::Toggle);
+    }
+}
+
+/// Render the top panel. Returns its outer rect and whether the settings
+/// button was activated.
+pub(crate) fn show_header(
+    ui: &mut Ui,
+    state: &ChromeState<'_>,
+    speech: &mut SpeechUi,
+    actions: &mut Vec<Action>,
+) -> HeaderOutcome {
+    let i18n = state.i18n;
+    let palette = state.palette;
+    let reading = match &state.phase {
+        super::Phase::Reading { index, chapter } => Some((*index, *chapter)),
+        _ => None,
+    };
+
+    let mut open_settings = false;
+
+    let wide = ui.available_width() >= 640.;
+    let frame = egui::Frame::new()
+        .fill(palette.panel)
+        .inner_margin(egui::Margin::symmetric(if wide { 16 } else { 8 }, 8));
+
+    let panel = egui::Panel::top("header")
+        .show_separator_line(false)
+        .frame(frame)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = if wide { 6.0 } else { 4.0 };
+            ui.horizontal(|ui| {
+                // Left group: library (always reachable), contents toggle, open.
+                let library_tip = command_tooltip(
+                    i18n,
+                    state.prefs,
+                    ShortcutCommand::Library,
+                    "header.library_tooltip",
+                    "header.library_tooltip_shortcut",
+                );
+                let library = nav_button(
+                    ui,
+                    palette,
+                    Icon::Library,
+                    &i18n.tr("header.library"),
+                    None,
+                    &library_tip,
+                );
+                if library.clicked() {
+                    actions.push(Action::Library);
+                }
+
+                if let Some((index, _)) = reading {
+                    if index.has_toc() {
+                        let contents_tip = command_tooltip(
+                            i18n,
+                            state.prefs,
+                            ShortcutCommand::ToggleContents,
+                            "header.contents_tooltip_plain",
+                            "header.contents_tooltip_shortcut",
+                        );
+                        let contents = nav_button(
+                            ui,
+                            palette,
+                            Icon::Contents,
+                            &i18n.tr("header.contents"),
+                            Some(state.prefs.sidebar_open),
+                            &contents_tip,
+                        );
+                        if contents.clicked() {
+                            actions.push(Action::ToggleSidebar);
+                        }
+                    }
+                }
+
+                let open_tip = command_tooltip(
+                    i18n,
+                    state.prefs,
+                    ShortcutCommand::OpenFile,
+                    "header.open_tooltip_plain",
+                    "header.open_tooltip_shortcut",
+                );
+                let open = nav_button(
+                    ui,
+                    palette,
+                    Icon::Open,
+                    &i18n.tr("header.open"),
+                    None,
+                    &open_tip,
+                );
+                if open.clicked() {
+                    actions.push(Action::OpenDialog);
+                }
+
+                // Right group (added right-to-left) and the remaining centre
+                // space for the book title.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if state.busy {
+                        let busy = i18n.tr("header.busy");
+                        let spinner = ui.add(Spinner::new().size(16.0).color(palette.accent));
+                        spinner.on_hover_text(&busy).accessible_name(busy);
+                    }
+
+                    let settings_tip = i18n.tr("header.settings_tooltip");
+                    let settings = glyph_button(
+                        ui,
+                        palette,
+                        &i18n.tr("header.settings"),
+                        &settings_tip,
+                        &settings_tip,
+                        vec2(32.0, 32.0),
+                    );
+                    if settings.clicked() {
+                        open_settings = true;
+                    }
+
+                    if reading.is_some() {
+                        voice_controls(ui, state, speech, wide);
+                    }
+
+                    if let Some((index, chapter)) = reading {
+                        if index.chapters.len() > 1 {
+                            let has_next = chapter + 1 < index.chapters.len();
+                            let next_tip = command_tooltip(
+                                i18n,
+                                state.prefs,
+                                ShortcutCommand::NextChapter,
+                                "header.next_chapter_tooltip_plain",
+                                "header.next_chapter_tooltip_shortcut",
+                            );
+                            let next = icon_button(
+                                ui,
+                                palette,
+                                Icon::ChevronRight,
+                                &i18n.tr("header.next_chapter"),
+                                &next_tip,
+                                has_next,
+                                vec2(32.0, 32.0),
+                            );
+                            if next.clicked() {
+                                actions.push(Action::NextChapter);
+                            }
+                            if wide {
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(format!(
+                                            "{} / {}",
+                                            chapter + 1,
+                                            index.chapters.len()
+                                        ))
+                                        .size(13.0)
+                                        .color(palette.muted),
+                                    )
+                                    .selectable(false),
+                                );
+                            }
+
+                            let has_prev = chapter > 0;
+                            let prev_tip = command_tooltip(
+                                i18n,
+                                state.prefs,
+                                ShortcutCommand::PrevChapter,
+                                "header.prev_chapter_tooltip_plain",
+                                "header.prev_chapter_tooltip_shortcut",
+                            );
+                            let prev = icon_button(
+                                ui,
+                                palette,
+                                Icon::ChevronLeft,
+                                &i18n.tr("header.prev_chapter"),
+                                &prev_tip,
+                                has_prev,
+                                vec2(32.0, 32.0),
+                            );
+                            if prev.clicked() {
+                                actions.push(Action::PrevChapter);
+                            }
+                        }
+                    }
+
+                    if let Some((index, _)) = reading {
+                        let avail = ui.available_width();
+                        if avail >= 12.0 {
+                            let height = ui.available_height().max(24.0);
+                            ui.allocate_ui_with_layout(
+                                vec2(avail, height),
+                                Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                |ui| {
+                                    let title = index.title.as_str();
+                                    let label = Label::new(
+                                        RichText::new(title)
+                                            .size(if wide { 15. } else { 13. })
+                                            .color(palette.text),
+                                    )
+                                    .truncate()
+                                    .selectable(false)
+                                    .halign(Align::Center);
+                                    let resp = ui.add(label);
+                                    resp.on_hover_text(title).accessible_name(title.to_owned());
+                                },
+                            );
+                        }
+                    }
+                });
+            });
+        });
+
+    let rect = panel.response.rect;
+    // Border from the palette (built-in separators are not palette-styled).
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0, palette.border),
+    );
+
+    HeaderOutcome {
+        rect,
+        open_settings,
+    }
+}

@@ -1,0 +1,52 @@
+name: Windows
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows x64 (fmt, clippy, tests, release package)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (stable, rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (all targets, warnings are errors)
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test suite
+        run: cargo test --locked
+
+      - name: Build release executable
+        run: cargo build --locked --release
+
+      - name: Package portable ZIP
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/package.ps1 -SkipBuild
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: e-reader-windows-x64
+          path: dist/e-reader-*-windows-x64.zip
+          if-no-files-found: error

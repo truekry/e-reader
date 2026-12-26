@@ -1,0 +1,3902 @@
+//! Reading surface: block layout, virtualization, images, links and anchoring.
+//!
+//! Layout is computed for a given typography/column key and cached. Only blocks
+//! intersecting the viewport (plus overscan) are painted and interacted with.
+//! Before a layout change the first visible text position is captured and the
+//! reflowed layout is scrolled so that the line containing that offset is at
+//! the top of the viewport.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use eframe::egui::epaint::text::VariationCoords;
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{
+    self, Color32, CursorIcon, FontId, Galley, Pos2, Rect, Sense, Stroke, TextFormat,
+    TextureHandle, TextureOptions, Ui, Vec2,
+};
+
+use crate::model::{
+    LanguagePref, Preferences, ReaderError, ReadingPosition, ShortcutCommand, Target, ThemeMode,
+};
+use crate::platform::{shortcuts, Palette};
+use crate::tts::sentence::{block_sentences, Sentence};
+
+use super::fonts;
+use super::image::decode_image_limited;
+use super::parse::normalize_runs;
+use super::{Anchor, Block, BlockKind, LinkTarget, ParsedChapter};
+
+// ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
+
+pub type ImagePayload = HashMap<String, Result<Vec<u8>, ReaderError>>;
+
+/// Where a freshly loaded chapter should start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StartPosition {
+    ChapterStart,
+    Saved { block: usize, char_offset: usize },
+    Target { fragment: Option<String> },
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ReaderOutput {
+    pub link_clicked: Option<Target>,
+    pub prev_clicked: bool,
+    pub next_clicked: bool,
+    /// True for one frame when a requested fragment was not found.
+    pub anchor_missing: bool,
+    /// True for one frame when a saved position was invalid.
+    pub position_reset: bool,
+}
+
+/// Localized labels the reader needs for its chapter-end controls.
+#[derive(Clone, Debug)]
+pub struct ReaderTexts {
+    pub next_chapter: String,
+    pub prev_chapter: String,
+    pub end_of_book: String,
+    pub image_unavailable: String,
+}
+
+// ---------------------------------------------------------------------------
+// Layout data
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, PartialEq, Eq)]
+struct LayoutKey {
+    /// Generation of the installed reading font (system font / embedded fallback).
+    font_generation: u64,
+    font_size: u32,
+    line_height: u32,
+    col_width: u32,
+    img_max_h: u32,
+    theme: ThemeMode,
+    language: LanguagePref,
+}
+
+impl LayoutKey {
+    fn new(prefs: &Preferences, geom: &Geometry, mode: ThemeMode) -> Self {
+        Self {
+            font_generation: fonts::generation(),
+            font_size: prefs.font_size.clamp(1.0, 200.0).to_bits(),
+            line_height: prefs.line_height.clamp(0.5, 4.0).to_bits(),
+            col_width: geom.col_width.to_bits(),
+            img_max_h: geom.img_max_h.round().max(1.0) as u32,
+            theme: mode,
+            language: prefs.language,
+        }
+    }
+}
+
+/// Column geometry derived from the available reading area.
+struct Geometry {
+    col_width: f32,
+    img_max_h: f32,
+}
+
+impl Geometry {
+    fn compute(prefs: &Preferences, reading_width: f32, reading_height: f32) -> Self {
+        let reading_width = reading_width.max(1.0);
+        let reading_height = reading_height.max(1.0);
+        // Reduce the inner margin on narrow windows (never negative).
+        let margin = prefs
+            .margin
+            .clamp(0.0, 512.0)
+            .min(((reading_width - 300.0).max(4.0)) / 2.0)
+            .max(0.0);
+        let col_width = prefs
+            .max_column_width
+            .clamp(1.0, 10_000.0)
+            .min((reading_width - 2.0 * margin).max(1.0))
+            .max(1.0);
+        Self {
+            col_width,
+            img_max_h: (reading_height * 0.8).max(1.0),
+        }
+    }
+}
+
+enum ImageSlot {
+    Ready {
+        texture: TextureHandle,
+        width: u32,
+        height: u32,
+    },
+    Failed,
+}
+
+struct LinkSpan {
+    target: LinkTarget,
+    /// Character range in the block's layout text (1:1 with `plain_text`).
+    start: usize,
+    end: usize,
+}
+
+struct LaidImage {
+    texture_id: egui::TextureId,
+    /// Display rect relative to (column left, block top).
+    rect: Rect,
+}
+
+struct LaidBlock {
+    /// Top of the block box in content coordinates (0 = top of the article).
+    y: f32,
+    height: f32,
+    /// Box left and width relative to the column left.
+    x: f32,
+    width: f32,
+    /// Galley origin relative to (column left, block top).
+    text_x: f32,
+    text_y: f32,
+    galley: Option<Arc<Galley>>,
+    /// Character count of the block's plain text; 0 for image blocks (their
+    /// fallback galley is not part of `plain_text`).
+    text_len: usize,
+    image: Option<LaidImage>,
+    /// Accessible label (alt text or localized fallback) of an image block.
+    alt: Option<String>,
+    marker: Option<(Arc<Galley>, Vec2)>,
+    links: Vec<LinkSpan>,
+    quote: bool,
+}
+
+impl LaidBlock {
+    fn end_y(&self) -> f32 {
+        self.y + self.height
+    }
+}
+
+struct LinkHit {
+    /// Rect relative to (column left, content top).
+    rect: Rect,
+    target: LinkTarget,
+    span_index: usize,
+    row_index: usize,
+}
+
+struct ChapterLayout {
+    blocks: Vec<LaidBlock>,
+    col_width: f32,
+    total_height: f32,
+}
+
+fn first_text_offset(row: &egui::epaint::text::Row, row_start: usize) -> usize {
+    match row.glyphs.iter().position(|g| !g.chr.is_whitespace()) {
+        Some(i) => row_start + i,
+        None => row_start,
+    }
+}
+
+fn row_char_count(row: &egui::epaint::text::PlacedRow) -> usize {
+    row.glyphs.len() + usize::from(row.ends_with_newline)
+}
+
+impl ChapterLayout {
+    /// First visible text location `(block, char_offset)` for a viewport with
+    /// its top at `scroll`. Falls back to the last text row above (or the
+    /// first one below) when no text line intersects the viewport.
+    fn position_at(&self, scroll: f32, viewport_h: f32) -> Option<(usize, usize)> {
+        let eps = 0.5;
+        let view_top = scroll;
+        let view_bottom = scroll + viewport_h.max(1.0);
+        let mut last_above: Option<(usize, usize)> = None;
+        let start_idx = self
+            .blocks
+            .partition_point(|b| b.end_y() <= view_top - 1.0)
+            .saturating_sub(1);
+
+        'blocks: for (bi, block) in self.blocks.iter().enumerate().skip(start_idx) {
+            if block.y >= view_bottom {
+                break;
+            }
+            if block.text_len == 0 {
+                continue;
+            }
+            let Some(galley) = &block.galley else {
+                continue;
+            };
+            let mut row_start = 0usize;
+            for row in &galley.rows {
+                let count = row_char_count(row);
+                let row_top = block.y + block.text_y + row.pos.y;
+                let row_bottom = row_top + row.size.y;
+                let offset = first_text_offset(row, row_start);
+                if row_bottom <= view_top + eps {
+                    last_above = Some((bi, offset));
+                    row_start += count;
+                    continue;
+                }
+                if row_top >= view_bottom - eps {
+                    break 'blocks;
+                }
+                return Some((bi, offset));
+            }
+        }
+
+        if let Some(pos) = last_above {
+            return Some(pos);
+        }
+        if let Some(pos) = self.first_row_from(start_idx) {
+            return Some(pos);
+        }
+        self.last_row_position()
+    }
+
+    fn first_row_from(&self, from: usize) -> Option<(usize, usize)> {
+        for (bi, block) in self.blocks.iter().enumerate().skip(from) {
+            if block.text_len == 0 {
+                continue;
+            }
+            if let Some(galley) = &block.galley {
+                if let Some(row) = galley.rows.first() {
+                    return Some((bi, first_text_offset(row, 0)));
+                }
+            }
+        }
+        None
+    }
+
+    fn last_row_position(&self) -> Option<(usize, usize)> {
+        for (bi, block) in self.blocks.iter().enumerate().rev() {
+            if block.text_len == 0 {
+                continue;
+            }
+            if let Some(galley) = &block.galley {
+                if let Some((ri, row)) = galley.rows.iter().enumerate().next_back() {
+                    let mut start = 0usize;
+                    for prev in galley.rows.iter().take(ri) {
+                        start += row_char_count(prev);
+                    }
+                    return Some((bi, first_text_offset(row, start)));
+                }
+            }
+        }
+        None
+    }
+
+    /// Vertical extent `(top, bottom)` of the rows covering the text character
+    /// range `[start, end)` of `block`, in content coordinates.
+    fn range_y(&self, block: usize, start: usize, end: usize) -> Option<(f32, f32)> {
+        let b = self.blocks.get(block)?;
+        if b.text_len == 0 || start >= end {
+            return None;
+        }
+        let galley = b.galley.as_ref()?;
+        let mut row_start = 0usize;
+        let mut top: Option<f32> = None;
+        let mut bottom = 0.0f32;
+        for row in &galley.rows {
+            let glyph_len = row.glyphs.len();
+            let count = glyph_len + usize::from(row.ends_with_newline);
+            let lo = start.max(row_start);
+            let hi = end.min(row_start + glyph_len);
+            if lo < hi {
+                let row_top = b.y + b.text_y + row.pos.y;
+                if top.is_none() {
+                    top = Some(row_top);
+                }
+                bottom = row_top + row.size.y;
+            }
+            row_start += count;
+        }
+        top.map(|top| (top, bottom))
+    }
+
+    /// Content y so that the line containing `(block, char_offset)` is at the
+    /// top of the viewport.
+    fn scroll_for_offset(&self, block: usize, char_offset: usize) -> f32 {
+        let Some(b) = self.blocks.get(block) else {
+            return 0.0;
+        };
+        if b.text_len == 0 {
+            return b.y;
+        }
+        let Some(galley) = &b.galley else {
+            return b.y;
+        };
+        let mut start = 0usize;
+        let mut last_top = b.y + b.text_y;
+        for row in &galley.rows {
+            let count = row_char_count(row);
+            let top = b.y + b.text_y + row.pos.y;
+            last_top = top;
+            if char_offset < start + count {
+                return top;
+            }
+            start += count;
+        }
+        last_top
+    }
+
+    fn scroll_for_block_top(&self, block: usize) -> f32 {
+        self.blocks.get(block).map(|b| b.y).unwrap_or(0.0)
+    }
+}
+
+/// Link hit rectangles of one block for rows intersecting the viewport.
+fn block_link_rects(block: &LaidBlock, view_top: f32, view_bottom: f32) -> Vec<LinkHit> {
+    let mut out = Vec::new();
+    let Some(galley) = &block.galley else {
+        return out;
+    };
+    if block.links.is_empty() {
+        return out;
+    }
+    let mut row_start = 0usize;
+    for (ri, row) in galley.rows.iter().enumerate() {
+        let glyph_len = row.glyphs.len();
+        let count = glyph_len + usize::from(row.ends_with_newline);
+        let row_top = block.y + block.text_y + row.pos.y;
+        let row_bottom = row_top + row.size.y;
+        if row_bottom >= view_top && row_top <= view_bottom {
+            for (si, span) in block.links.iter().enumerate() {
+                let lo = span.start.max(row_start);
+                let hi = span.end.min(row_start + glyph_len);
+                if lo < hi {
+                    let g0 = &row.glyphs[lo - row_start];
+                    let g1 = &row.glyphs[hi - 1 - row_start];
+                    let x0 = block.text_x + row.pos.x + g0.pos.x;
+                    let x1 = block.text_x + row.pos.x + g1.pos.x + g1.advance_width;
+                    let rect = Rect::from_min_max(
+                        Pos2::new(x0, row_top),
+                        Pos2::new(x1.max(x0 + 1.0), row_bottom),
+                    );
+                    out.push(LinkHit {
+                        rect,
+                        target: span.target.clone(),
+                        span_index: si,
+                        row_index: ri,
+                    });
+                }
+            }
+        }
+        row_start += count;
+    }
+    out
+}
+
+/// One rectangle per layout row intersecting the text range `[start, end)` of
+/// a block, relative to (column left, content top).
+fn block_sentence_rects(
+    block: &LaidBlock,
+    start: usize,
+    end: usize,
+    view_top: f32,
+    view_bottom: f32,
+) -> Vec<Rect> {
+    let mut out = Vec::new();
+    if block.text_len == 0 || start >= end {
+        return out;
+    }
+    let Some(galley) = &block.galley else {
+        return out;
+    };
+    let mut row_start = 0usize;
+    for row in &galley.rows {
+        let glyph_len = row.glyphs.len();
+        let count = glyph_len + usize::from(row.ends_with_newline);
+        let row_top = block.y + block.text_y + row.pos.y;
+        let row_bottom = row_top + row.size.y;
+        if row_bottom >= view_top && row_top <= view_bottom {
+            let lo = start.max(row_start);
+            let hi = end.min(row_start + glyph_len);
+            if lo < hi {
+                let g0 = &row.glyphs[lo - row_start];
+                let g1 = &row.glyphs[hi - 1 - row_start];
+                let x0 = block.text_x + row.pos.x + g0.pos.x;
+                let x1 = block.text_x + row.pos.x + g1.pos.x + g1.advance_width;
+                out.push(Rect::from_min_max(
+                    Pos2::new(x0, row_top),
+                    Pos2::new(x1.max(x0 + 1.0), row_bottom),
+                ));
+            }
+        }
+        row_start += count;
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Layout helpers
+// ---------------------------------------------------------------------------
+
+struct TextSpec {
+    size: f32,
+    line_height: f32,
+    force_bold: bool,
+}
+
+fn heading_scale(level: u8) -> f32 {
+    match level {
+        1 => 1.6,
+        2 => 1.35,
+        3 => 1.15,
+        4 => 1.05,
+        5 => 1.0,
+        _ => 0.95,
+    }
+}
+
+fn space_before(kind: BlockKind, body: f32) -> f32 {
+    match kind {
+        BlockKind::Heading(1) => body * 0.9,
+        BlockKind::Heading(_) => body * 0.6,
+        BlockKind::ListItem { depth, .. } if depth <= 1 => body * 0.15,
+        BlockKind::Quote => body * 0.25,
+        _ => 0.0,
+    }
+}
+
+fn space_after(kind: BlockKind, body: f32) -> f32 {
+    match kind {
+        BlockKind::Heading(1) => body * 0.9,
+        BlockKind::Heading(_) => body * 0.65,
+        BlockKind::Paragraph => body * 0.8,
+        BlockKind::ListItem { .. } => body * 0.35,
+        BlockKind::Quote => body * 0.85,
+        BlockKind::Image => body * 0.85,
+    }
+}
+
+fn layout_text(
+    ctx: &egui::Context,
+    block: &Block,
+    palette: &Palette,
+    spec: &TextSpec,
+    wrap_width: f32,
+) -> (Arc<Galley>, Vec<LinkSpan>) {
+    let norm = normalize_runs(&block.runs);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap_width.max(1.0);
+    job.break_on_newline = true;
+    let mut links: Vec<LinkSpan> = Vec::new();
+    let mut char_pos = 0usize;
+
+    for run in &norm.runs {
+        let bold = run.bold || spec.force_bold;
+        let family = fonts::reading_family(bold, run.italic);
+        let (color, underline) = if run.link.is_some() {
+            (palette.link, Stroke::new(1.5, palette.link))
+        } else {
+            (palette.text, Stroke::NONE)
+        };
+        let mut format = TextFormat {
+            font_id: FontId::new(spec.size, family),
+            color,
+            line_height: Some(spec.size * spec.line_height),
+            underline,
+            // Fonts without an italic face get egui's synthetic slant instead.
+            italics: run.italic && fonts::italic_synthetic(),
+            ..Default::default()
+        };
+        if bold {
+            // Variable system fonts without a separate bold face use their weight axis.
+            format.coords = VariationCoords::new([(b"wght", 700.0)]);
+        }
+        let count = run.text.chars().count();
+        job.append(&run.text, 0.0, format);
+        if let Some(target) = &run.link {
+            if let Some(last) = links.last_mut() {
+                if last.target == *target && last.end == char_pos {
+                    last.end += count;
+                    char_pos += count;
+                    continue;
+                }
+            }
+            links.push(LinkSpan {
+                target: target.clone(),
+                start: char_pos,
+                end: char_pos + count,
+            });
+        }
+        char_pos += count;
+    }
+
+    let galley = ctx.fonts_mut(|f| f.layout_job(job));
+    (galley, links)
+}
+
+fn layout_marker(
+    ctx: &egui::Context,
+    text: &str,
+    palette: &Palette,
+    body: f32,
+    line_height: f32,
+) -> Arc<Galley> {
+    let format = TextFormat {
+        font_id: FontId::new(body, fonts::reading_family(false, false)),
+        color: palette.muted,
+        line_height: Some(body * line_height),
+        ..Default::default()
+    };
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    job.append(text, 0.0, format);
+    ctx.fonts_mut(|f| f.layout_job(job))
+}
+
+fn layout_fallback_text(
+    ctx: &egui::Context,
+    text: &str,
+    palette: &Palette,
+    body: f32,
+    line_height: f32,
+    wrap_width: f32,
+) -> Arc<Galley> {
+    let size = body * 0.9;
+    let format = TextFormat {
+        font_id: FontId::new(size, fonts::reading_family(false, true)),
+        color: palette.muted,
+        line_height: Some(size * line_height),
+        ..Default::default()
+    };
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap_width.max(40.0);
+    job.append(text, 0.0, format);
+    ctx.fonts_mut(|f| f.layout_job(job))
+}
+
+// ---------------------------------------------------------------------------
+// ReaderView
+// ---------------------------------------------------------------------------
+
+enum PendingScroll {
+    Top,
+    Saved { block: usize, char_offset: usize },
+    Anchor { block: usize, char_offset: usize },
+}
+
+/// Short ease-out animation for keyboard line/page scrolling.
+struct SmoothScroll {
+    start: f32,
+    target: f32,
+    elapsed: f32,
+}
+
+const SCROLL_ANIM_SECS: f32 = 0.12;
+/// Ease frames are paced at ~30 Hz rather than the display refresh rate to keep
+/// keyboard scrolling smooth without multiplying power draw.
+const SCROLL_FRAME_DELAY: Duration = Duration::from_millis(28);
+/// Start following earlier: scroll once the highlighted sentence reaches 60 %
+/// of the viewport height instead of waiting until it nearly disappears.
+const SPEECH_FOLLOW_TRIGGER: f32 = 0.60;
+/// Place the highlighted sentence around the vertical 45 % mark after scrolling.
+const SPEECH_FOLLOW_ANCHOR: f32 = 0.45;
+
+impl SmoothScroll {
+    fn new(start: f32, target: f32) -> Self {
+        Self {
+            start,
+            target,
+            elapsed: 0.0,
+        }
+    }
+
+    /// Advance by `dt` seconds; returns the new position and whether it is done.
+    fn advance(&mut self, dt: f32) -> (f32, bool) {
+        self.elapsed += dt.max(0.0);
+        let t = (self.elapsed / SCROLL_ANIM_SECS).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        (self.start + (self.target - self.start) * eased, t >= 1.0)
+    }
+}
+
+/// Stateful reading surface.
+pub struct ReaderView {
+    loaded: bool,
+    book_id: String,
+    chapter_path: String,
+    parsed: ParsedChapter,
+    image_payloads: ImagePayload,
+    images: HashMap<String, ImageSlot>,
+    layout: Option<ChapterLayout>,
+    layout_key: Option<LayoutKey>,
+    scroll: f32,
+    viewport_h: f32,
+    scroll_anim: Option<SmoothScroll>,
+    needs_start: bool,
+    pending_start: PendingScroll,
+    pending_anchor_missing: bool,
+    pending_position_reset: bool,
+    marked: Option<Sentence>,
+    /// Follow the marked sentence until the user scrolls or playback stops.
+    follow_speech: bool,
+    /// Bring the marked sentence into view on the next rendered frame.
+    reveal_marked: bool,
+}
+
+impl Default for ReaderView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReaderView {
+    pub fn new() -> Self {
+        Self {
+            loaded: false,
+            book_id: String::new(),
+            chapter_path: String::new(),
+            parsed: ParsedChapter::default(),
+            image_payloads: HashMap::new(),
+            images: HashMap::new(),
+            layout: None,
+            layout_key: None,
+            scroll: 0.0,
+            viewport_h: 0.0,
+            scroll_anim: None,
+            needs_start: false,
+            pending_start: PendingScroll::Top,
+            pending_anchor_missing: false,
+            pending_position_reset: false,
+            marked: None,
+            follow_speech: true,
+            reveal_marked: false,
+        }
+    }
+
+    /// Force the next `show` call to rebuild the layout with the current
+    /// palette (the reading position is captured and restored).
+    pub fn invalidate_layout(&mut self) {
+        self.layout_key = None;
+        self.scroll_anim = None;
+    }
+
+    pub fn clear(&mut self) {
+        self.loaded = false;
+        self.book_id.clear();
+        self.chapter_path.clear();
+        self.parsed = ParsedChapter::default();
+        self.image_payloads.clear();
+        self.images.clear();
+        self.layout = None;
+        self.layout_key = None;
+        self.scroll = 0.0;
+        self.viewport_h = 0.0;
+        self.scroll_anim = None;
+        self.needs_start = false;
+        self.pending_start = PendingScroll::Top;
+        self.pending_anchor_missing = false;
+        self.pending_position_reset = false;
+        self.marked = None;
+        self.follow_speech = true;
+        self.reveal_marked = false;
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+
+    pub fn chapter_path(&self) -> Option<&str> {
+        self.loaded.then_some(self.chapter_path.as_str())
+    }
+
+    /// Install a parsed chapter (and its preloaded image bytes) and request a
+    /// start position. Images are decoded lazily during the first layout.
+    pub fn set_chapter(
+        &mut self,
+        book_id: &str,
+        chapter_path: &str,
+        parsed: ParsedChapter,
+        images: ImagePayload,
+        start: StartPosition,
+    ) {
+        self.book_id = book_id.to_owned();
+        self.chapter_path = chapter_path.to_owned();
+        self.parsed = parsed;
+        self.loaded = true;
+
+        // Free textures and payloads of the previous chapter.
+        self.images.clear();
+        self.image_payloads = images;
+
+        self.layout = None;
+        self.layout_key = None;
+        self.scroll = 0.0;
+        self.viewport_h = 0.0;
+        self.scroll_anim = None;
+        self.needs_start = true;
+        self.pending_start = PendingScroll::Top;
+        self.pending_anchor_missing = false;
+        self.pending_position_reset = false;
+        self.marked = None;
+        self.follow_speech = true;
+        self.reveal_marked = false;
+
+        match start {
+            StartPosition::ChapterStart => {}
+            StartPosition::Target { fragment } => {
+                if let Some(fragment) = fragment {
+                    match self.parsed.anchor(&fragment) {
+                        Some(anchor) => {
+                            self.pending_start = PendingScroll::Anchor {
+                                block: anchor.block,
+                                char_offset: anchor.char_offset,
+                            };
+                        }
+                        None => {
+                            self.pending_start = PendingScroll::Top;
+                            self.pending_anchor_missing = true;
+                        }
+                    }
+                }
+            }
+            StartPosition::Saved { block, char_offset } => {
+                let valid = self
+                    .parsed
+                    .blocks
+                    .get(block)
+                    .is_some_and(|b| char_offset <= b.plain_text.chars().count());
+                if valid {
+                    self.pending_start = PendingScroll::Saved { block, char_offset };
+                } else {
+                    self.pending_start = PendingScroll::Top;
+                    self.pending_position_reset = true;
+                }
+            }
+        }
+    }
+
+    /// Anchor of a fragment in the current chapter.
+    pub fn anchor(&self, fragment: &str) -> Option<Anchor> {
+        self.parsed.anchor(fragment)
+    }
+
+    // -- layout -------------------------------------------------------------
+
+    fn prepare_images(&mut self, ctx: &egui::Context) {
+        if self.image_payloads.is_empty() && !self.images.is_empty() {
+            return;
+        }
+        let srcs: Vec<String> = self
+            .parsed
+            .blocks
+            .iter()
+            .filter_map(|b| b.image.as_ref())
+            .filter_map(|img| img.src.clone())
+            .collect();
+        let max_side = ctx
+            .input(|i| i.max_texture_side)
+            .min(super::image::MAX_IMAGE_SIDE as usize) as u32;
+        for src in srcs {
+            if self.images.contains_key(&src) {
+                continue;
+            }
+            let slot = match self.image_payloads.get(&src) {
+                Some(Ok(bytes)) => match decode_image_limited(bytes, max_side) {
+                    Ok(decoded) => {
+                        let color = egui::ColorImage::from_rgba_unmultiplied(
+                            [decoded.width as usize, decoded.height as usize],
+                            &decoded.rgba,
+                        );
+                        let texture = ctx.load_texture(
+                            format!("reader-image:{src}"),
+                            color,
+                            TextureOptions::LINEAR,
+                        );
+                        ImageSlot::Ready {
+                            texture,
+                            width: decoded.width,
+                            height: decoded.height,
+                        }
+                    }
+                    Err(_) => ImageSlot::Failed,
+                },
+                _ => ImageSlot::Failed,
+            };
+            self.images.insert(src, slot);
+        }
+        // Raw image bytes are no longer needed once decoded (or failed).
+        self.image_payloads.clear();
+    }
+
+    fn build_layout(
+        &mut self,
+        ui: &Ui,
+        geom: &Geometry,
+        prefs: &Preferences,
+        palette: &Palette,
+        texts: &ReaderTexts,
+    ) -> ChapterLayout {
+        let ctx = ui.ctx();
+        self.prepare_images(ctx);
+
+        let col_width = geom.col_width;
+        let body = prefs.font_size.clamp(4.0, 200.0);
+        let lh_body = prefs.line_height.clamp(1.0, 4.0);
+        let mut laid_blocks: Vec<LaidBlock> = Vec::with_capacity(self.parsed.blocks.len());
+        let mut y = body * 1.2;
+        let mut first = true;
+        let mut counters: Vec<u32> = Vec::new();
+
+        for block in &self.parsed.blocks {
+            if !matches!(block.kind, BlockKind::ListItem { .. }) {
+                counters.clear();
+            }
+            if !first {
+                y += space_before(block.kind, body);
+            }
+            first = false;
+
+            let mut lb = LaidBlock {
+                y,
+                height: 0.0,
+                x: 0.0,
+                width: col_width,
+                text_x: 0.0,
+                text_y: 0.0,
+                galley: None,
+                text_len: 0,
+                image: None,
+                alt: None,
+                marker: None,
+                links: Vec::new(),
+                quote: false,
+            };
+
+            match block.kind {
+                BlockKind::Image => {
+                    let unavailable = if texts.image_unavailable.is_empty() {
+                        ""
+                    } else {
+                        texts.image_unavailable.as_str()
+                    };
+                    let alt = block
+                        .image
+                        .as_ref()
+                        .map(|img| img.alt.trim())
+                        .filter(|alt| !alt.is_empty())
+                        .unwrap_or(unavailable);
+                    lb.alt = Some(alt.to_owned());
+                    let slot = block
+                        .image
+                        .as_ref()
+                        .and_then(|img| img.src.as_ref())
+                        .and_then(|src| self.images.get(src));
+                    if let Some(ImageSlot::Ready {
+                        texture,
+                        width,
+                        height,
+                    }) = slot
+                    {
+                        let w = (*width).max(1) as f32;
+                        let h = (*height).max(1) as f32;
+                        let scale = (col_width / w).min(geom.img_max_h / h).min(1.0);
+                        let dw = (w * scale).max(1.0);
+                        let dh = (h * scale).max(1.0);
+                        lb.height = dh;
+                        lb.image = Some(LaidImage {
+                            texture_id: texture.id(),
+                            rect: Rect::from_min_size(
+                                Pos2::new(((col_width - dw) * 0.5).max(0.0), 0.0),
+                                Vec2::new(dw, dh),
+                            ),
+                        });
+                    } else {
+                        let galley = layout_fallback_text(
+                            ctx,
+                            alt,
+                            palette,
+                            body,
+                            lh_body,
+                            (col_width - 2.0 * body).max(40.0),
+                        );
+                        let gw = galley.rect.width();
+                        lb.height = galley.size().y.max(body);
+                        lb.text_x = ((col_width - gw) * 0.5).max(0.0);
+                        lb.text_y = 0.0;
+                        lb.galley = Some(galley);
+                    }
+                }
+                BlockKind::Heading(level) => {
+                    let size = body * heading_scale(level);
+                    let spec = TextSpec {
+                        size,
+                        line_height: (lh_body * 0.9).max(1.1),
+                        force_bold: true,
+                    };
+                    let (galley, links) = layout_text(ctx, block, palette, &spec, col_width);
+                    lb.height = galley.size().y;
+                    lb.galley = Some(galley);
+                    lb.links = links;
+                    lb.text_len = block.plain_text.chars().count();
+                }
+                BlockKind::Paragraph => {
+                    let spec = TextSpec {
+                        size: body,
+                        line_height: lh_body,
+                        force_bold: false,
+                    };
+                    let (galley, links) = layout_text(ctx, block, palette, &spec, col_width);
+                    lb.height = galley.size().y;
+                    lb.galley = Some(galley);
+                    lb.links = links;
+                    lb.text_len = block.plain_text.chars().count();
+                }
+                BlockKind::Quote => {
+                    let pad_x = body * 0.9;
+                    let pad_y = body * 0.45;
+                    let wrap = (col_width - pad_x - body * 0.4).max(40.0);
+                    let spec = TextSpec {
+                        size: body,
+                        line_height: lh_body,
+                        force_bold: false,
+                    };
+                    let (galley, links) = layout_text(ctx, block, palette, &spec, wrap);
+                    lb.height = galley.size().y + 2.0 * pad_y;
+                    lb.x = 0.0;
+                    lb.width = col_width;
+                    lb.text_x = pad_x;
+                    lb.text_y = pad_y;
+                    lb.galley = Some(galley);
+                    lb.links = links;
+                    lb.quote = true;
+                    lb.text_len = block.plain_text.chars().count();
+                }
+                BlockKind::ListItem { ordered, depth } => {
+                    let d = depth.max(1) as usize;
+                    if counters.len() > d {
+                        counters.truncate(d);
+                    }
+                    while counters.len() < d {
+                        counters.push(0);
+                    }
+                    let marker_text = if ordered {
+                        counters[d - 1] = counters[d - 1].saturating_add(1);
+                        format!("{}.", counters[d - 1])
+                    } else {
+                        counters[d - 1] = 0;
+                        "\u{2022}".to_owned()
+                    };
+                    let indent = depth.saturating_sub(1) as f32 * body * 1.25;
+                    let marker_w = body * 1.5;
+                    lb.x = indent;
+                    lb.width = (col_width - indent).max(40.0);
+                    let wrap = (lb.width - marker_w).max(40.0);
+                    let spec = TextSpec {
+                        size: body,
+                        line_height: lh_body,
+                        force_bold: false,
+                    };
+                    let (galley, links) = layout_text(ctx, block, palette, &spec, wrap);
+                    let marker = layout_marker(ctx, &marker_text, palette, body, lh_body);
+                    let mx = (marker_w - marker.rect.width() - body * 0.3).max(0.0);
+                    lb.marker = Some((marker, Vec2::new(mx, 0.0)));
+                    lb.text_x = marker_w;
+                    lb.height = galley.size().y;
+                    lb.galley = Some(galley);
+                    lb.links = links;
+                    lb.text_len = block.plain_text.chars().count();
+                }
+            }
+
+            y = lb.y + lb.height + space_after(block.kind, body);
+            laid_blocks.push(lb);
+        }
+
+        // Chapters end with plain bottom padding; navigation lives in the
+        // header bar and the table of contents only.
+        let total_height = y + body * 1.6;
+
+        ChapterLayout {
+            blocks: laid_blocks,
+            col_width,
+            total_height,
+        }
+    }
+
+    /// Queue a keyboard scroll step. Repeats in the same direction accumulate
+    /// toward the pending destination; a reverse step drops the old destination
+    /// and eases from the current position.
+    fn queue_key_scroll(&mut self, delta: f32, max_scroll: f32) {
+        let from = self.scroll;
+        let dir = delta.signum();
+        if let Some(anim) = self.scroll_anim.as_mut() {
+            let active_dir = (anim.target - from).signum();
+            let target = if active_dir == dir {
+                anim.target + delta
+            } else {
+                from + delta
+            };
+            *anim = SmoothScroll::new(from, target.clamp(0.0, max_scroll));
+        } else {
+            self.scroll_anim = Some(SmoothScroll::new(
+                from,
+                (from + delta).clamp(0.0, max_scroll),
+            ));
+        }
+        if self
+            .scroll_anim
+            .as_ref()
+            .is_some_and(|anim| anim.target == anim.start)
+        {
+            self.scroll_anim = None;
+        }
+    }
+
+    /// Scroll so the marked sentence stays in the central reading area. A
+    /// sentence partly above the viewport shows its beginning; a visible
+    /// sentence is left alone until it reaches the lower 60 % trigger, then
+    /// centered near 45 % of the viewport. Overhigh sentences show their start.
+    fn reveal_target(&self, sentence: &Sentence, viewport_h: f32, max_scroll: f32) -> Option<f32> {
+        let layout = self.layout.as_ref()?;
+        let (top, bottom) = layout.range_y(sentence.block, sentence.start, sentence.end)?;
+        let height = viewport_h.max(1.0);
+        if top < self.scroll {
+            return Some(top.clamp(0.0, max_scroll));
+        }
+        if bottom <= self.scroll + height * SPEECH_FOLLOW_TRIGGER {
+            return None;
+        }
+        if bottom - top > height * 0.9 {
+            return Some(top.clamp(0.0, max_scroll));
+        }
+        let center = (top + bottom) * 0.5;
+        Some((center - height * SPEECH_FOLLOW_ANCHOR).clamp(0.0, max_scroll))
+    }
+
+    // -- rendering ----------------------------------------------------------
+
+    /// Render the reading surface into `ui`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        prefs: &Preferences,
+        palette: &Palette,
+        texts: &ReaderTexts,
+        _has_prev: bool,
+        _has_next: bool,
+        input_enabled: bool,
+    ) -> ReaderOutput {
+        let mut out = ReaderOutput::default();
+        if !self.loaded {
+            return out;
+        }
+
+        // Geometry is derived from the outer available area; the scroll bar
+        // space is reserved so the column fits inside the scroll viewport.
+        let scroll_reserve = ui.spacing().scroll.allocated_width();
+        let reading_w = (ui.available_width() - scroll_reserve).max(1.0);
+        let reading_h = ui.available_height().max(1.0);
+        let geom = Geometry::compute(prefs, reading_w, reading_h);
+        let key = LayoutKey::new(prefs, &geom, palette.mode);
+
+        let needs_rebuild = self.layout.is_none() || self.layout_key.as_ref() != Some(&key);
+        if needs_rebuild {
+            self.scroll_anim = None;
+            // Capture the first visible text location of the old layout before
+            // changing typography/column geometry.
+            let old_pos = if self.needs_start {
+                None
+            } else {
+                self.layout
+                    .as_ref()
+                    .and_then(|l| l.position_at(self.scroll, self.viewport_h.max(reading_h)))
+            };
+            let new_layout = self.build_layout(ui, &geom, prefs, palette, texts);
+            let new_max_scroll = (new_layout.total_height - reading_h).max(0.0);
+            let new_scroll = if self.needs_start {
+                self.needs_start = false;
+                match std::mem::replace(&mut self.pending_start, PendingScroll::Top) {
+                    PendingScroll::Top => 0.0,
+                    PendingScroll::Saved { block, char_offset } => {
+                        new_layout.scroll_for_offset(block, char_offset)
+                    }
+                    PendingScroll::Anchor { block, .. } => new_layout.scroll_for_block_top(block),
+                }
+            } else if let Some((block, offset)) = old_pos {
+                new_layout.scroll_for_offset(block, offset)
+            } else {
+                self.scroll
+            };
+            self.scroll = new_scroll.clamp(0.0, new_max_scroll);
+            self.layout = Some(new_layout);
+            self.layout_key = Some(key);
+        }
+
+        let max_scroll = {
+            let layout = self.layout.as_ref().expect("layout was built above");
+            (layout.total_height - reading_h).max(0.0)
+        };
+        self.scroll = self.scroll.clamp(0.0, max_scroll);
+
+        // Scroll commands come from the configurable bindings: page up/down
+        // move ~0.9 viewport heights, line up/down one body line. Do not steal
+        // keys from an active egui text edit.
+        let (interaction_cancels, dt) = ui.input(|i| {
+            let wheel = i.smooth_scroll_delta != Vec2::ZERO
+                || i.events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::MouseWheel { .. }));
+            let pointer = i.pointer.any_pressed()
+                || i.pointer.any_down()
+                || i.events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+            (wheel || pointer, i.stable_dt.clamp(0.0, 0.1))
+        });
+        if !input_enabled || interaction_cancels {
+            self.scroll_anim = None;
+        }
+        if input_enabled {
+            if !interaction_cancels && !ui.ctx().text_edit_focused() {
+                let (line_up, line_down, page_up, page_down) = ui.input(|i| {
+                    (
+                        shortcuts::command_pressed(i, &prefs.keyboard, ShortcutCommand::LineUp),
+                        shortcuts::command_pressed(i, &prefs.keyboard, ShortcutCommand::LineDown),
+                        shortcuts::command_pressed(i, &prefs.keyboard, ShortcutCommand::PageUp),
+                        shortcuts::command_pressed(i, &prefs.keyboard, ShortcutCommand::PageDown),
+                    )
+                });
+                let mut delta = 0.0_f32;
+                if page_down {
+                    delta += reading_h * 0.9;
+                }
+                if page_up {
+                    delta -= reading_h * 0.9;
+                }
+                let line_step = (prefs.font_size * prefs.line_height).clamp(16.0, 80.0);
+                if line_down {
+                    delta += line_step;
+                }
+                if line_up {
+                    delta -= line_step;
+                }
+                if delta != 0.0 {
+                    self.queue_key_scroll(delta, max_scroll);
+                    self.follow_speech = false;
+                    self.reveal_marked = false;
+                }
+            }
+            let advance = self.scroll_anim.as_mut().map(|anim| {
+                let (pos, done) = anim.advance(dt);
+                (pos, anim.target, done)
+            });
+            if let Some((pos, target, done)) = advance {
+                if done {
+                    self.scroll = target.clamp(0.0, max_scroll);
+                    self.scroll_anim = None;
+                } else {
+                    self.scroll = pos.clamp(0.0, max_scroll);
+                    ui.ctx().request_repaint_after(SCROLL_FRAME_DELAY);
+                }
+            }
+        }
+
+        // Scroll early to keep a newly marked sentence near the viewport center.
+        if self.reveal_marked {
+            if self.follow_speech {
+                if let Some(marked) = &self.marked {
+                    if let Some(target) = self.reveal_target(marked, reading_h, max_scroll) {
+                        self.scroll = target;
+                        self.scroll_anim = None;
+                    }
+                }
+            }
+            self.reveal_marked = false;
+        }
+
+        let scroll_offset = self.scroll;
+        let marked = self.marked.as_ref();
+        let layout = self.layout.as_ref().expect("layout was built above");
+        let output = egui::ScrollArea::vertical()
+            .id_salt("reader-scroll")
+            .auto_shrink(egui::Vec2b::new(false, false))
+            .vertical_scroll_offset(scroll_offset)
+            .show_viewport(ui, |ui, viewport| {
+                let view_top = viewport.min.y;
+                let view_bottom = viewport.max.y;
+                let overscan = (viewport.height() * 0.5).max(200.0);
+                let content_top = ui.max_rect().top();
+                let col_left = ui.max_rect().left()
+                    + ((ui.max_rect().width() - layout.col_width) * 0.5).max(0.0);
+
+                ui.set_height(layout.total_height.max(1.0));
+
+                let start = layout
+                    .blocks
+                    .partition_point(|b| b.end_y() < view_top - overscan);
+                for (bi, block) in layout.blocks.iter().enumerate().skip(start) {
+                    if block.y > view_bottom + overscan {
+                        break;
+                    }
+                    let painter = ui.painter();
+                    if block.quote {
+                        let rect = Rect::from_min_size(
+                            Pos2::new(col_left + block.x, content_top + block.y),
+                            Vec2::new(block.width, block.height),
+                        );
+                        painter.rect_filled(rect, 4.0, palette.panel_alt);
+                        painter.rect_filled(
+                            Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
+                            0.0,
+                            palette.border,
+                        );
+                    }
+                    if let Some((marker, mpos)) = &block.marker {
+                        painter.galley(
+                            Pos2::new(col_left + block.x + mpos.x, content_top + block.y + mpos.y),
+                            marker.clone(),
+                            palette.muted,
+                        );
+                    }
+                    if let Some(image) = &block.image {
+                        let rect = Rect::from_min_size(
+                            Pos2::new(
+                                col_left + block.x + image.rect.min.x,
+                                content_top + block.y + image.rect.min.y,
+                            ),
+                            image.rect.size(),
+                        );
+                        painter.image(
+                            image.texture_id,
+                            rect,
+                            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
+                    if let Some(alt) = &block.alt {
+                        let rect = Rect::from_min_size(
+                            Pos2::new(col_left + block.x, content_top + block.y),
+                            Vec2::new(block.width, block.height),
+                        );
+                        let id = ui.make_persistent_id(("reader-image", bi));
+                        let response = ui.interact(rect, id, Sense::hover());
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Image, true, alt)
+                        });
+                    }
+                    if let Some(marked) = marked {
+                        if marked.block == bi {
+                            for rect in block_sentence_rects(
+                                block,
+                                marked.start,
+                                marked.end,
+                                view_top,
+                                view_bottom,
+                            ) {
+                                let rect = rect.translate(Vec2::new(col_left, content_top));
+                                painter.rect_filled(rect, 2.0, palette.sentence);
+                                painter.rect_stroke(
+                                    rect,
+                                    2.0,
+                                    Stroke::new(1.0, palette.sentence_outline),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                        }
+                    }
+                    if let Some(galley) = &block.galley {
+                        painter.galley(
+                            Pos2::new(
+                                col_left + block.text_x,
+                                content_top + block.y + block.text_y,
+                            ),
+                            galley.clone(),
+                            palette.text,
+                        );
+                    }
+
+                    if input_enabled && !block.links.is_empty() {
+                        for hit in block_link_rects(block, view_top, view_bottom) {
+                            let rect = hit.rect.translate(Vec2::new(col_left, content_top));
+                            let id = ui.make_persistent_id((
+                                "reader-link",
+                                bi,
+                                hit.span_index,
+                                hit.row_index,
+                            ));
+                            let response = ui.interact(rect, id, Sense::click());
+                            // External links are display-only: no action.
+                            if let LinkTarget::Internal(target) = &hit.target {
+                                if response.clicked() && out.link_clicked.is_none() {
+                                    out.link_clicked = Some(target.clone());
+                                }
+                                response.on_hover_cursor(CursorIcon::PointingHand);
+                            }
+                        }
+                    }
+                }
+            });
+
+        let rendered_scroll = output.state.clamped_offset().y.clamp(0.0, max_scroll);
+        if (rendered_scroll - scroll_offset).abs() > 0.5 {
+            // Scrolling by wheel, scrollbar or drag ends follow mode.
+            self.follow_speech = false;
+        }
+        self.scroll = rendered_scroll;
+        self.viewport_h = output.inner_rect.height().max(1.0);
+
+        if self.pending_anchor_missing {
+            out.anchor_missing = true;
+            self.pending_anchor_missing = false;
+        }
+        if self.pending_position_reset {
+            out.position_reset = true;
+            self.pending_position_reset = false;
+        }
+        out
+    }
+
+    // -- reading position ---------------------------------------------------
+
+    pub(crate) fn chapter_progress(&self) -> f32 {
+        self.layout.as_ref().map_or(0., |layout| {
+            ((self.scroll + self.viewport_h) / layout.total_height.max(1.)).min(1.)
+        })
+    }
+
+    fn pending_text_position(&self) -> Option<(usize, usize)> {
+        let len = self.parsed.blocks.len();
+        if len == 0 {
+            return None;
+        }
+        match &self.pending_start {
+            PendingScroll::Top => self
+                .parsed
+                .blocks
+                .iter()
+                .position(|b| !b.plain_text.is_empty())
+                .map(|i| (i, 0))
+                .or(Some((0, 0))),
+            PendingScroll::Saved { block, char_offset }
+            | PendingScroll::Anchor { block, char_offset } => {
+                Some(((*block).min(len - 1), *char_offset))
+            }
+        }
+    }
+
+    fn current_text(&self) -> Option<(usize, usize)> {
+        if !self.loaded {
+            return None;
+        }
+        if let Some(layout) = &self.layout {
+            if let Some(pos) = layout.position_at(self.scroll, self.viewport_h) {
+                return Some(pos);
+            }
+            if let Some(pos) = layout.last_row_position() {
+                return Some(pos);
+            }
+            return Some((0, 0));
+        }
+        self.pending_text_position().or(Some((0, 0)))
+    }
+
+    /// Current reading position (first visible text location).
+    pub fn current_position(&self) -> Option<ReadingPosition> {
+        if !self.loaded {
+            return None;
+        }
+        let (block, char_offset) = self.current_text().unwrap_or((0, 0));
+        Some(ReadingPosition {
+            book_id: self.book_id.clone(),
+            chapter: self.chapter_path.clone(),
+            block,
+            char_offset,
+        })
+    }
+
+    /// `(block, char_offset)` currently at the top of the viewport.
+    pub fn visible_anchor(&self) -> Option<(usize, usize)> {
+        if !self.loaded {
+            return None;
+        }
+        Some(self.current_text().unwrap_or((0, 0)))
+    }
+
+    /// Sentences from the visible anchor to the end of the chapter, with their
+    /// original character ranges. Starts with the full sentence containing the
+    /// anchor; image blocks and whitespace skip to the next readable sentence.
+    pub fn speech_sentences(&self) -> Vec<Sentence> {
+        if !self.loaded {
+            return Vec::new();
+        }
+        let Some((anchor_block, anchor_offset)) = self.visible_anchor() else {
+            return Vec::new();
+        };
+        let mut out: Vec<Sentence> = Vec::new();
+        for (block_idx, block) in self.parsed.blocks.iter().enumerate().skip(anchor_block) {
+            if block.kind == BlockKind::Image || block.plain_text.is_empty() {
+                continue;
+            }
+            // <br> occupies one space in plain_text and one newline in the layout.
+            let lines: String;
+            let text = if block.runs.iter().any(|run| run.text.contains('\n')) {
+                lines = normalize_runs(&block.runs)
+                    .runs
+                    .into_iter()
+                    .map(|run| run.text)
+                    .collect();
+                &lines
+            } else {
+                &block.plain_text
+            };
+            let sentences = block_sentences(block_idx, text);
+            if sentences.is_empty() && !text.trim().is_empty() {
+                if let Some(previous) = out.last_mut() {
+                    previous.pause = crate::tts::sentence::Pause::Sentence;
+                }
+            }
+            for sentence in sentences {
+                if block_idx == anchor_block && sentence.end <= anchor_offset {
+                    continue;
+                }
+                out.push(sentence);
+            }
+        }
+        out
+    }
+
+    /// Highlight the sentence being spoken. `None` clears the highlight and
+    /// re-arms follow mode for the next playback start.
+    pub fn mark_sentence(&mut self, sentence: Option<&Sentence>) {
+        match sentence {
+            Some(sentence) => {
+                let changed = self.marked.as_ref() != Some(sentence);
+                self.marked = Some(sentence.clone());
+                if changed && self.follow_speech {
+                    self.reveal_marked = true;
+                }
+            }
+            None => {
+                self.marked = None;
+                self.follow_speech = true;
+                self.reveal_marked = false;
+            }
+        }
+    }
+
+    /// Text visible at the top of the viewport, for tests and debugging.
+    pub fn visible_text(&self, max_chars: usize) -> String {
+        let Some((block, offset)) = self.current_text() else {
+            return String::new();
+        };
+        let text = self
+            .parsed
+            .blocks
+            .get(block)
+            .map(|b| b.plain_text.as_str())
+            .unwrap_or("");
+        text.chars().skip(offset).take(max_chars).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{BindingKey, ChapterSource, ErrorKind, KeyBinding, ReadingFont};
+    use crate::platform::Palette;
+    use crate::reader::{fonts, parse_chapter, ParsedChapter};
+    use crate::sample::{sample_book, SampleBook, SAMPLE_CHAPTER_1, SAMPLE_IMAGE};
+    use eframe::egui::{
+        Event, FontFamily, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton,
+        RawInput, TouchPhase,
+    };
+
+    fn test_texts() -> ReaderTexts {
+        ReaderTexts {
+            next_chapter: "Next chapter".into(),
+            prev_chapter: "Previous chapter".into(),
+            end_of_book: "End of book".into(),
+            image_unavailable: "Image unavailable".into(),
+        }
+    }
+
+    fn new_ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+            max_texture_side: Some(8192),
+            ..Default::default()
+        };
+        let mut warmup = ctx.run_ui(input, |_ui| {});
+        // Headless passes never upload textures; drop the pending delta cleanly.
+        warmup.textures_delta.clear();
+        ctx
+    }
+
+    fn load_real_font() -> Option<(String, fonts::SystemFont)> {
+        let names = fonts::system_fonts();
+        for preferred in ["Arial", "Calibri", "Segoe UI", "Tahoma", "Verdana"] {
+            if let Some(name) = names.iter().find(|name| *name == preferred) {
+                if let Some(font) = fonts::load_system_font(name) {
+                    return Some((name.clone(), font));
+                }
+            }
+        }
+        names
+            .iter()
+            .find_map(|name| fonts::load_system_font(name).map(|font| (name.clone(), font)))
+    }
+
+    fn payload_for(parsed: &ParsedChapter, book: Option<&SampleBook>) -> ImagePayload {
+        let mut images = ImagePayload::new();
+        for block in &parsed.blocks {
+            let Some(img) = &block.image else { continue };
+            let Some(src) = &img.src else { continue };
+            if images.contains_key(src) {
+                continue;
+            }
+            let payload = match book.and_then(|b| b.resource(src)) {
+                Some(res) => Ok(res.data.clone()),
+                None => Err(ReaderError::invalid_image(src.clone())),
+            };
+            images.insert(src.clone(), payload);
+        }
+        images
+    }
+
+    fn parse_doc(body: &str) -> ParsedChapter {
+        parse_chapter(&ChapterSource {
+            path: "OEBPS/text/ch.xhtml".to_owned(),
+            xhtml: format!("<html><body>{body}</body></html>"),
+        })
+    }
+
+    struct Rig {
+        ctx: egui::Context,
+        view: ReaderView,
+        prefs: Preferences,
+        palette: Palette,
+        texts: ReaderTexts,
+        width: f32,
+        height: f32,
+        has_prev: bool,
+        has_next: bool,
+        input_enabled: bool,
+    }
+
+    impl Rig {
+        fn sample(chapter: usize, start: StartPosition) -> Self {
+            let book = sample_book();
+            let src = &book.chapters[chapter];
+            let parsed = parse_chapter(src);
+            let images = payload_for(&parsed, Some(&book));
+            let mut view = ReaderView::new();
+            view.set_chapter(&book.index.id, &src.path, parsed, images, start);
+            Self {
+                ctx: new_ctx(),
+                view,
+                prefs: Preferences::default(),
+                palette: Palette::light(),
+                texts: test_texts(),
+                width: 1000.0,
+                height: 500.0,
+                has_prev: true,
+                has_next: false,
+                input_enabled: true,
+            }
+        }
+
+        fn synthetic(body: &str, start: StartPosition) -> Self {
+            let parsed = parse_doc(body);
+            let images = payload_for(&parsed, None);
+            let mut view = ReaderView::new();
+            view.set_chapter("test-book", "OEBPS/text/ch.xhtml", parsed, images, start);
+            Self {
+                ctx: new_ctx(),
+                view,
+                prefs: Preferences::default(),
+                palette: Palette::light(),
+                texts: test_texts(),
+                width: 1000.0,
+                height: 500.0,
+                has_prev: false,
+                has_next: false,
+                input_enabled: true,
+            }
+        }
+
+        fn show(&mut self, events: Vec<Event>) -> (ReaderOutput, egui::FullOutput) {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(self.width, self.height),
+                )),
+                max_texture_side: Some(8192),
+                events,
+                ..Default::default()
+            };
+            let mut out = ReaderOutput::default();
+            let view = &mut self.view;
+            let prefs = &self.prefs;
+            let palette = &self.palette;
+            let texts = &self.texts;
+            let ctx = &self.ctx;
+            let (hp, hn, ie) = (self.has_prev, self.has_next, self.input_enabled);
+            let mut full = ctx.run_ui(input, |ui| {
+                out = view.show(ui, prefs, palette, texts, hp, hn, ie);
+            });
+            // Headless passes never upload textures; drop the pending delta cleanly.
+            full.textures_delta.clear();
+            (out, full)
+        }
+
+        fn plain(&mut self) -> ReaderOutput {
+            self.show(Vec::new()).0
+        }
+
+        /// Run idle frames until a keyboard scroll ease has settled.
+        fn settle(&mut self) {
+            for _ in 0..120 {
+                if self.view.scroll_anim.is_none() {
+                    return;
+                }
+                self.plain();
+            }
+            panic!("scroll ease did not settle");
+        }
+
+        fn press(&mut self, key: Key) {
+            self.show(vec![key_event(key)]);
+            self.settle();
+        }
+
+        /// Pump idle frames until egui's own animations (scroll bar fade) stop
+        /// requesting repaints, so repaint assertions only see reader requests.
+        fn pump_until_idle(&mut self) {
+            for _ in 0..120 {
+                let (_, full) = self.show(Vec::new());
+                if repaint_delay(&full) == std::time::Duration::MAX {
+                    return;
+                }
+            }
+            panic!("reader never became idle");
+        }
+
+        fn layout(&self) -> &ChapterLayout {
+            self.view.layout.as_ref().expect("layout")
+        }
+
+        /// Screen-space column left for the root ui used in the tests.
+        fn col_left(&self) -> f32 {
+            let geom = Geometry::compute(&self.prefs, self.width, self.height);
+            ((self.width - geom.col_width) * 0.5).max(0.0)
+        }
+
+        fn click(&mut self, pos: Pos2) -> ReaderOutput {
+            let _ = self.show(vec![Event::PointerMoved(pos)]);
+            let _ = self.show(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            let (out, _) = self.show(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }]);
+            out
+        }
+    }
+
+    fn key_event(key: Key) -> Event {
+        key_event_with_repeat(key, false)
+    }
+
+    fn key_event_with_repeat(key: Key, repeat: bool) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn wheel_event(delta_y: f32) -> Event {
+        Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, delta_y),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn repaint_delay(full: &egui::FullOutput) -> std::time::Duration {
+        full.viewport_output
+            .values()
+            .map(|viewport| viewport.repaint_delay)
+            .min()
+            .expect("viewport output")
+    }
+
+    fn row_top_for_offset(layout: &ChapterLayout, block: usize, offset: usize) -> f32 {
+        let b = &layout.blocks[block];
+        let galley = b.galley.as_ref().expect("galley");
+        let mut start = 0usize;
+        let mut last = b.y + b.text_y;
+        for row in &galley.rows {
+            let top = b.y + b.text_y + row.pos.y;
+            last = top;
+            let count = row_char_count(row);
+            if offset < start + count {
+                return top;
+            }
+            start += count;
+        }
+        last
+    }
+
+    fn row_range_for_offset(layout: &ChapterLayout, block: usize, offset: usize) -> (usize, usize) {
+        let b = &layout.blocks[block];
+        let galley = b.galley.as_ref().expect("galley");
+        let mut start = 0usize;
+        for row in &galley.rows {
+            let count = row_char_count(row);
+            if offset < start + count {
+                return (start, start + count);
+            }
+            start += count;
+        }
+        (start, start)
+    }
+
+    const SATZ_ZWEI: &str = "Second section target sentence: the reader finds the second heading even after the font size changed.";
+
+    // ------------------------------------------------------------------
+    // Typography / reflow anchoring
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn same_sentence_stays_at_top_after_font_column_and_window_changes() {
+        let mut rig = Rig::sample(
+            1,
+            StartPosition::Target {
+                fragment: Some("satz-zwei".into()),
+            },
+        );
+        let out = rig.plain();
+        assert!(!out.anchor_missing);
+        assert!(
+            rig.view.visible_text(400).starts_with(SATZ_ZWEI),
+            "initial top text: {:?}",
+            rig.view.visible_text(80)
+        );
+        let anchor_block = rig.view.visible_anchor().unwrap().0;
+        assert_eq!(rig.layout().col_width, 720.0);
+
+        // 1. Font size 20 -> 32.
+        rig.prefs.font_size = 32.0;
+        let out = rig.plain();
+        assert!(
+            rig.view.visible_text(400).starts_with(SATZ_ZWEI),
+            "after font change: {:?}",
+            rig.view.visible_text(80)
+        );
+        assert_eq!(rig.view.visible_anchor().unwrap().0, anchor_block);
+        assert!(!out.position_reset);
+
+        // 2. Column width 720 -> 480.
+        rig.prefs.max_column_width = 480.0;
+        rig.plain();
+        assert_eq!(rig.layout().col_width, 480.0);
+        assert!(
+            rig.view.visible_text(400).starts_with(SATZ_ZWEI),
+            "after column change: {:?}",
+            rig.view.visible_text(80)
+        );
+        assert_eq!(rig.view.visible_anchor().unwrap().0, anchor_block);
+
+        // 3. Window narrowing: max column 720 again, window 1000 -> 620 wide.
+        rig.prefs.max_column_width = 720.0;
+        rig.width = 620.0;
+        rig.plain();
+        let narrowed_col = rig.layout().col_width;
+        assert!(
+            narrowed_col < 620.0 && narrowed_col > 0.0,
+            "col={narrowed_col}"
+        );
+        assert!(
+            rig.view.visible_text(400).starts_with(SATZ_ZWEI),
+            "after window narrowing: {:?}",
+            rig.view.visible_text(80)
+        );
+        assert_eq!(rig.view.visible_anchor().unwrap().0, anchor_block);
+
+        // 4. Reading position reports the same chapter and block.
+        let pos = rig.view.current_position().unwrap();
+        assert_eq!(pos.book_id, "sample-book-two-chapters");
+        assert_eq!(pos.chapter, "OEBPS/sample/ch2.xhtml");
+        assert_eq!(pos.block, anchor_block);
+        assert_eq!(pos.char_offset, 0);
+    }
+
+    #[test]
+    fn mid_paragraph_line_is_restored_after_reflow() {
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        rig.height = 300.0;
+        rig.plain();
+        rig.plain();
+        rig.press(Key::PageDown);
+        assert!(rig.view.scroll > 250.0, "scroll={}", rig.view.scroll);
+        let before = rig.view.visible_anchor().unwrap();
+        let row_before = row_range_for_offset(rig.layout(), before.0, before.1);
+        assert!(before.1 < row_before.1);
+        let old_top_text = rig.view.visible_text(30);
+
+        // Font size 20 -> 32.
+        rig.prefs.font_size = 32.0;
+        rig.plain();
+        let layout = rig.layout();
+        let after = rig.view.visible_anchor().unwrap();
+        assert_eq!(after.0, before.0, "same block stays at top");
+        let row_after = row_range_for_offset(layout, after.0, after.1);
+        assert!(
+            row_after.0 <= before.1 && before.1 < row_after.1,
+            "captured offset {} not in first visible row {:?} (after offset {})",
+            before.1,
+            row_after,
+            after.1
+        );
+        let top = row_top_for_offset(layout, before.0, before.1);
+        assert!(
+            (rig.view.scroll - top).abs() < 1.0,
+            "scroll={} row top={}",
+            rig.view.scroll,
+            top
+        );
+        let first_word = old_top_text.split_whitespace().next().unwrap_or("");
+        assert!(
+            rig.view.visible_text(200).contains(first_word),
+            "old top word {first_word:?} missing in {:?}",
+            rig.view.visible_text(80)
+        );
+
+        // Column width change keeps the anchored line as well.
+        rig.prefs.max_column_width = 420.0;
+        rig.plain();
+        let after_col = rig.view.visible_anchor().unwrap();
+        assert_eq!(after_col.0, before.0);
+        let row_after_col = row_range_for_offset(rig.layout(), after_col.0, after_col.1);
+        assert!(row_after_col.0 <= before.1 && before.1 < row_after_col.1);
+    }
+
+    #[test]
+    fn theme_and_font_change_preserve_position_and_update_colors() {
+        let mut rig = Rig::sample(
+            0,
+            StartPosition::Target {
+                fragment: Some("nested".into()),
+            },
+        );
+        rig.height = 300.0;
+        rig.plain();
+        assert!(rig.view.visible_text(100).starts_with("A Nested Section"));
+        let before = rig.view.visible_anchor().unwrap();
+
+        rig.palette = Palette::dark();
+        rig.plain();
+        assert_eq!(rig.view.visible_anchor().unwrap(), before);
+        assert!(rig.view.visible_text(100).starts_with("A Nested Section"));
+        let dark_link = Palette::dark().link;
+        let has_link_color = rig.layout().blocks.iter().any(|b| {
+            b.galley
+                .as_ref()
+                .is_some_and(|g| g.job.sections.iter().any(|s| s.format.color == dark_link))
+        });
+        assert!(has_link_color, "link colour not updated to dark palette");
+
+        // Switching the reading font to an installed system font rebuilds the
+        // layout with it while keeping the visible position.
+        let (font_name, system_font) = load_real_font().expect("installed Windows reading font");
+        let generation = fonts::generation();
+        fonts::apply_system_font(&rig.ctx, Some(system_font));
+        rig.plain();
+        assert_eq!(fonts::generation(), generation.wrapping_add(1));
+        assert_eq!(rig.view.visible_anchor().unwrap(), before);
+        assert!(rig.view.visible_text(100).starts_with("A Nested Section"));
+        assert_eq!(
+            rig.view.layout_key.as_ref().map(|key| key.font_generation),
+            Some(fonts::generation())
+        );
+        let active = fonts::family(ReadingFont::Serif);
+        let active_used = rig.layout().blocks.iter().any(|b| {
+            b.galley.as_ref().is_some_and(|g| {
+                g.job
+                    .sections
+                    .iter()
+                    .any(|s| s.format.font_id.family == active)
+            })
+        });
+        assert!(active_used, "{font_name} not used after switching font");
+    }
+
+    #[test]
+    fn system_font_switch_rebuilds_layout_and_keeps_position() {
+        let mut rig = Rig::sample(
+            1,
+            StartPosition::Target {
+                fragment: Some("satz-zwei".into()),
+            },
+        );
+        rig.height = 300.0;
+        rig.plain();
+        assert!(rig.view.visible_text(400).starts_with(SATZ_ZWEI));
+        let before = rig.view.visible_anchor().unwrap();
+        let old_generation = rig.view.layout_key.as_ref().unwrap().font_generation;
+        let serif_chain = |rig: &Rig| {
+            rig.ctx.fonts(|f| {
+                f.definitions()
+                    .families
+                    .get(&FontFamily::Name(fonts::SERIF_FAMILY.into()))
+                    .cloned()
+                    .unwrap_or_default()
+            })
+        };
+        assert_eq!(
+            serif_chain(&rig).first().map(String::as_str),
+            Some("noto-serif-regular")
+        );
+
+        let (font_name, system_font) = load_real_font().expect("installed Windows reading font");
+        fonts::apply_system_font(&rig.ctx, Some(system_font));
+        rig.plain();
+        assert!(
+            rig.view.layout_key.as_ref().unwrap().font_generation > old_generation,
+            "layout key must notice the applied font"
+        );
+        assert_eq!(rig.view.visible_anchor().unwrap(), before);
+        assert!(
+            rig.view.visible_text(400).starts_with(SATZ_ZWEI),
+            "{font_name}: {:?}",
+            rig.view.visible_text(80)
+        );
+        let chain = serif_chain(&rig);
+        assert!(
+            chain
+                .first()
+                .is_some_and(|key| key.starts_with("system-font-")),
+            "{font_name}: {chain:?}"
+        );
+        let active = fonts::family(ReadingFont::Serif);
+        let used = rig.layout().blocks.iter().any(|b| {
+            b.galley.as_ref().is_some_and(|g| {
+                g.job
+                    .sections
+                    .iter()
+                    .any(|s| s.format.font_id.family == active)
+            })
+        });
+        assert!(used, "{font_name} not used in the rebuilt layout");
+
+        // Restoring the embedded fallback (None) reflows back to Noto Serif.
+        let system_generation = rig.view.layout_key.as_ref().unwrap().font_generation;
+        fonts::apply_system_font(&rig.ctx, None);
+        rig.plain();
+        assert!(rig.view.layout_key.as_ref().unwrap().font_generation > system_generation);
+        assert_eq!(rig.view.visible_anchor().unwrap(), before);
+        assert!(rig.view.visible_text(400).starts_with(SATZ_ZWEI));
+        assert_eq!(
+            serif_chain(&rig).first().map(String::as_str),
+            Some("noto-serif-regular")
+        );
+    }
+
+    #[test]
+    fn system_font_bold_italic_runs_and_synthetic_italic() {
+        let mut rig = Rig::synthetic(
+            "<p>plain <strong>bold</strong> <em>italic</em> <strong><em>both</em></strong></p>",
+            StartPosition::ChapterStart,
+        );
+        let (font_name, system_font) = load_real_font().expect("installed Windows reading font");
+        fonts::apply_system_font(&rig.ctx, Some(system_font));
+        rig.plain();
+
+        let sections = |rig: &Rig| -> Vec<(FontFamily, bool, bool)> {
+            rig.layout()
+                .blocks
+                .iter()
+                .filter_map(|b| b.galley.as_ref())
+                .flat_map(|g| g.job.sections.iter())
+                .map(|section| {
+                    let bold_coord = section
+                        .format
+                        .coords
+                        .as_ref()
+                        .iter()
+                        .any(|(_, value)| (*value - 700.0).abs() < 0.01);
+                    (
+                        section.format.font_id.family.clone(),
+                        section.format.italics,
+                        bold_coord,
+                    )
+                })
+                .collect()
+        };
+        let regular = fonts::reading_family(false, false);
+        let bold = fonts::reading_family(true, false);
+        let italic = fonts::reading_family(false, true);
+        let bold_italic = fonts::reading_family(true, true);
+
+        let found = sections(&rig);
+        assert!(
+            found
+                .iter()
+                .any(|(family, italics, bold_coord)| *family == regular && !italics && !bold_coord),
+            "{font_name}: {found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|(family, italics, bold_coord)| *family == bold && !italics && *bold_coord),
+            "{font_name}: {found:?}"
+        );
+        let synthetic = fonts::italic_synthetic();
+        assert!(
+            found
+                .iter()
+                .any(|(family, italics, bold_coord)| *family == italic
+                    && *italics == synthetic
+                    && !bold_coord),
+            "{font_name} synthetic={synthetic}: {found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|(family, italics, bold_coord)| *family == bold_italic
+                    && *italics == synthetic
+                    && *bold_coord),
+            "{font_name} synthetic={synthetic}: {found:?}"
+        );
+        if font_name == "Arial" {
+            assert!(!synthetic, "Arial ships real italic faces");
+        }
+
+        // A font without italic faces gets egui's synthetic slant instead.
+        fonts::apply_system_font(&rig.ctx, Some(fonts::test_font_without_italic()));
+        rig.plain();
+        assert!(fonts::italic_synthetic());
+        let found = sections(&rig);
+        assert!(found
+            .iter()
+            .any(|(family, italics, _)| *family == italic && *italics));
+        assert!(found
+            .iter()
+            .any(|(family, italics, bold_coord)| *family == bold_italic
+                && *italics
+                && *bold_coord));
+        assert!(found
+            .iter()
+            .any(|(family, italics, _)| *family == regular && !italics));
+    }
+
+    #[test]
+    fn invalidate_layout_rebuilds_colours_and_keeps_position() {
+        let mut rig = Rig::sample(
+            0,
+            StartPosition::Target {
+                fragment: Some("nested".into()),
+            },
+        );
+        rig.height = 300.0;
+        rig.plain();
+        let before = rig.view.visible_anchor().unwrap();
+
+        // The coordinator applies a deferred theme switch by invalidating the
+        // layout once egui's new theme is active.
+        rig.palette = Palette::dark();
+        rig.plain();
+        rig.view.invalidate_layout();
+        assert!(rig.view.layout_key.is_none());
+        rig.plain();
+
+        assert!(rig.view.layout_key.is_some());
+        assert_eq!(rig.view.visible_anchor().unwrap(), before);
+        assert!(rig.view.visible_text(100).starts_with("A Nested Section"));
+        let dark_text = Palette::dark().text;
+        let mut saw_dark_text = false;
+        for section in rig
+            .layout()
+            .blocks
+            .iter()
+            .filter_map(|b| b.galley.as_ref())
+            .flat_map(|g| g.job.sections.iter())
+        {
+            assert_ne!(
+                section.format.color,
+                Palette::light().text,
+                "stale light-palette colour survived invalidation"
+            );
+            saw_dark_text |= section.format.color == dark_text;
+        }
+        assert!(
+            saw_dark_text,
+            "dark palette text colour missing after rebuild"
+        );
+    }
+
+    #[test]
+    fn real_bold_italic_families_sizes_and_colors() {
+        let mut rig = Rig::sample(0, StartPosition::ChapterStart);
+        rig.height = 900.0;
+        rig.plain();
+        let palette = rig.palette;
+        let layout = rig.layout();
+
+        // Heading block: h1 = 1.6 * 20, bold family.
+        let h1 = layout.blocks.first().expect("first block");
+        let galley = h1.galley.as_ref().unwrap();
+        let h1_sec = &galley.job.sections[0];
+        assert_eq!(h1_sec.format.font_id.size, 32.0);
+        assert_eq!(
+            h1_sec.format.font_id.family,
+            FontFamily::Name(fonts::SERIF_BOLD_FAMILY.into())
+        );
+        assert_eq!(h1_sec.format.color, palette.text);
+        let expected_lh = 32.0 * (1.5_f32 * 0.9).max(1.1);
+        assert!((h1_sec.format.line_height.unwrap() - expected_lh).abs() < 0.01);
+
+        // Italic and bold runs use the real italic/bold families.
+        let italic_family = FontFamily::Name(fonts::SERIF_ITALIC_FAMILY.into());
+        let bold_family = FontFamily::Name(fonts::SERIF_BOLD_FAMILY.into());
+        let para = layout
+            .blocks
+            .iter()
+            .find(|b| {
+                b.galley.as_ref().is_some_and(|g| {
+                    g.job
+                        .sections
+                        .iter()
+                        .any(|s| s.format.font_id.family == italic_family)
+                })
+            })
+            .expect("paragraph with italic run");
+        let sections = &para.galley.as_ref().unwrap().job.sections;
+        assert!(sections
+            .iter()
+            .any(|s| s.format.font_id.family == italic_family));
+        assert!(sections
+            .iter()
+            .any(|s| s.format.font_id.family == bold_family));
+        assert!(sections
+            .iter()
+            .any(|s| s.format.font_id.family == fonts::family(ReadingFont::Serif)));
+        assert!(sections.iter().all(|s| s.format.font_id.size == 20.0));
+        assert!(sections.iter().all(|s| s.format.color == palette.text));
+
+        // Link runs are underlined and coloured with palette.link.
+        let link_block = layout
+            .blocks
+            .iter()
+            .find(|b| !b.links.is_empty())
+            .expect("link block");
+        let link_sections: Vec<_> = link_block
+            .galley
+            .as_ref()
+            .unwrap()
+            .job
+            .sections
+            .iter()
+            .filter(|s| s.format.color == palette.link)
+            .collect();
+        assert!(!link_sections.is_empty());
+        assert!(link_sections.iter().all(|s| s.format.underline.width > 0.0));
+
+        // Quote block is marked for background drawing.
+        assert!(layout.blocks.iter().any(|b| b.quote));
+
+        // List items: bullets in chapter 1, ordered markers in chapter 2.
+        let markers: Vec<String> = layout
+            .blocks
+            .iter()
+            .filter_map(|b| b.marker.as_ref())
+            .map(|(g, _)| g.job.text.clone())
+            .collect();
+        assert_eq!(markers.len(), 2);
+        assert!(markers.iter().all(|m| m == "\u{2022}"));
+
+        let mut ordered_rig = Rig::sample(1, StartPosition::ChapterStart);
+        ordered_rig.height = 3000.0;
+        ordered_rig.plain();
+        let ordered: Vec<String> = ordered_rig
+            .layout()
+            .blocks
+            .iter()
+            .filter_map(|b| b.marker.as_ref())
+            .map(|(g, _)| g.job.text.clone())
+            .collect();
+        assert_eq!(ordered, vec!["1.".to_owned(), "2.".to_owned()]);
+    }
+
+    #[test]
+    fn layout_text_char_counts_match_plain_text() {
+        for chapter in 0..2 {
+            let mut rig = Rig::sample(chapter, StartPosition::ChapterStart);
+            rig.height = 3000.0;
+            rig.plain();
+            let blocks = &rig.view.parsed.blocks;
+            let layout = rig.layout();
+            assert_eq!(blocks.len(), layout.blocks.len());
+            for (block, laid) in blocks.iter().zip(layout.blocks.iter()) {
+                if laid.text_len == 0 {
+                    assert_eq!(block.kind, BlockKind::Image);
+                    assert_eq!(block.plain_text, "");
+                    continue;
+                }
+                let galley = laid.galley.as_ref().expect("text galley");
+                assert_eq!(
+                    galley.job.text.chars().count(),
+                    block.plain_text.chars().count()
+                );
+                assert_eq!(galley.job.text.replace('\n', " "), block.plain_text);
+                let row_chars: usize = galley.rows.iter().map(row_char_count).sum();
+                assert_eq!(row_chars, block.plain_text.chars().count());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Start positions
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn target_fragment_puts_heading_at_top() {
+        let mut rig = Rig::sample(
+            1,
+            StartPosition::Target {
+                fragment: Some("zweiter-abschnitt".into()),
+            },
+        );
+        let anchor = rig.view.anchor("zweiter-abschnitt").expect("anchor");
+        let pos = rig.view.current_position().unwrap();
+        assert_eq!(
+            (pos.block, pos.char_offset),
+            (anchor.block, anchor.char_offset)
+        );
+
+        let out = rig.plain();
+        assert!(!out.anchor_missing);
+        assert!(
+            rig.view.visible_text(60).starts_with("Second Section"),
+            "top: {:?}",
+            rig.view.visible_text(60)
+        );
+        let block_top = rig.layout().blocks[anchor.block].y;
+        assert!(
+            (rig.view.scroll - block_top).abs() < 0.6,
+            "scroll={} block_top={}",
+            rig.view.scroll,
+            block_top
+        );
+    }
+
+    #[test]
+    fn missing_fragment_starts_at_top_and_reports_once() {
+        let mut rig = Rig::sample(
+            1,
+            StartPosition::Target {
+                fragment: Some("nope".into()),
+            },
+        );
+        let (out, _) = rig.show(Vec::new());
+        assert!(out.anchor_missing);
+        assert_eq!(rig.view.scroll, 0.0);
+        assert!(rig
+            .view
+            .visible_text(60)
+            .starts_with("Chapter 2: The Second Chapter"));
+        let (out, _) = rig.show(Vec::new());
+        assert!(!out.anchor_missing);
+        let (out, _) = rig.show(Vec::new());
+        assert!(!out.anchor_missing);
+
+        let mut rig = Rig::sample(1, StartPosition::Target { fragment: None });
+        let (out, _) = rig.show(Vec::new());
+        assert!(!out.anchor_missing);
+        assert_eq!(rig.view.scroll, 0.0);
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        let (out, _) = rig.show(Vec::new());
+        assert!(!out.anchor_missing);
+        assert_eq!(rig.view.scroll, 0.0);
+    }
+
+    #[test]
+    fn in_paragraph_anchor_scrolls_to_its_line() {
+        let mut rig = Rig::sample(
+            1,
+            StartPosition::Target {
+                fragment: Some("inline-anchor".into()),
+            },
+        );
+        let anchor = rig.view.anchor("inline-anchor").expect("anchor");
+        assert!(anchor.char_offset > 0);
+        rig.height = 400.0;
+        let out = rig.plain();
+        assert!(!out.anchor_missing);
+        let block = &rig.layout().blocks[anchor.block];
+        let galley = block.galley.as_ref().unwrap();
+        let mut start = 0usize;
+        let mut row_top = block.y + block.text_y;
+        for row in &galley.rows {
+            let top = block.y + block.text_y + row.pos.y;
+            let count = row_char_count(row);
+            if anchor.char_offset < start + count {
+                row_top = top;
+                break;
+            }
+            start += count;
+        }
+        assert!(
+            (rig.view.scroll - row_top).abs() < 0.6,
+            "scroll={} row_top={}",
+            rig.view.scroll,
+            row_top
+        );
+        let (b, o) = rig.view.visible_anchor().unwrap();
+        assert_eq!(b, anchor.block);
+        let range = row_range_for_offset(rig.layout(), b, o);
+        assert!(range.0 <= anchor.char_offset && anchor.char_offset < range.1);
+    }
+
+    #[test]
+    fn saved_position_is_validated_and_restored() {
+        let body = "<p>First paragraph text.</p><p>Second paragraph with a saved sentence.</p>";
+        let block = 1usize;
+        let mut rig = Rig::synthetic(
+            body,
+            StartPosition::Saved {
+                block,
+                char_offset: 13,
+            },
+        );
+        rig.height = 60.0; // short viewport so the saved line can be scrolled to the top
+        let (out, _) = rig.show(Vec::new());
+        assert!(!out.position_reset);
+        let (b, o) = rig.view.visible_anchor().unwrap();
+        assert_eq!(b, block);
+        let range = row_range_for_offset(rig.layout(), b, o);
+        assert!(range.0 <= 13 && 13 < range.1);
+        assert!(rig.view.visible_text(40).contains("saved sentence"));
+
+        // Invalid block index.
+        let mut rig = Rig::sample(
+            1,
+            StartPosition::Saved {
+                block: 999,
+                char_offset: 0,
+            },
+        );
+        let (out, _) = rig.show(Vec::new());
+        assert!(out.position_reset);
+        assert_eq!(rig.view.scroll, 0.0);
+        assert!(rig
+            .view
+            .visible_text(60)
+            .starts_with("Chapter 2: The Second Chapter"));
+        let (out, _) = rig.show(Vec::new());
+        assert!(!out.position_reset);
+
+        // Invalid offset (beyond the block text).
+        let mut rig = Rig::sample(
+            1,
+            StartPosition::Saved {
+                block: 1,
+                char_offset: 100_000,
+            },
+        );
+        let (out, _) = rig.show(Vec::new());
+        assert!(out.position_reset);
+        assert_eq!(rig.view.scroll, 0.0);
+        let (out, _) = rig.show(Vec::new());
+        assert!(!out.position_reset);
+
+        // Offset equal to the text length is valid and lands on the last line.
+        let len = rig.view.parsed.blocks[1].plain_text.chars().count();
+        let mut rig2 = Rig::sample(
+            1,
+            StartPosition::Saved {
+                block: 1,
+                char_offset: len,
+            },
+        );
+        rig2.height = 60.0; // make scrolling possible for this short target
+        let (out, _) = rig2.show(Vec::new());
+        assert!(!out.position_reset);
+        assert_eq!(rig2.view.visible_anchor().unwrap().0, 1);
+    }
+
+    // ------------------------------------------------------------------
+    // Keyboard scrolling
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn page_keys_scroll_by_ninety_percent_and_respect_input_enabled() {
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        rig.height = 300.0;
+        rig.plain();
+        rig.pump_until_idle();
+        assert_eq!(rig.view.scroll, 0.0);
+        let progress = rig.view.chapter_progress();
+
+        // Trigger frame starts the short ease and requests another frame.
+        let (_, full) = rig.show(vec![key_event(Key::PageDown)]);
+        assert!(
+            rig.view.scroll > 0.0 && rig.view.scroll < 270.0,
+            "expected intermediate scroll, got {}",
+            rig.view.scroll
+        );
+        assert!(rig.view.scroll_anim.is_some());
+        assert!(
+            repaint_delay(&full) <= super::SCROLL_FRAME_DELAY,
+            "active ease must schedule the next paced frame"
+        );
+
+        // Intermediate frames move toward the destination without jumping.
+        let mut prev = rig.view.scroll;
+        for _ in 0..3 {
+            rig.plain();
+            assert!(rig.view.scroll > prev, "ease stalled at {prev}");
+            assert!(rig.view.scroll < 270.0);
+            prev = rig.view.scroll;
+        }
+        assert!(rig.view.chapter_progress() > progress);
+
+        // Settles exactly at the original 90% page distance and stops repainting.
+        rig.settle();
+        assert!(
+            (rig.view.scroll - 270.0).abs() < 1.0,
+            "scroll={}",
+            rig.view.scroll
+        );
+        let (_, idle) = rig.show(Vec::new());
+        assert_eq!(
+            repaint_delay(&idle),
+            std::time::Duration::MAX,
+            "idle reader must not request repaints"
+        );
+        let after_down = rig.view.scroll;
+
+        rig.show(vec![key_event(Key::PageDown)]);
+        assert!(
+            rig.view.scroll > after_down && rig.view.scroll < 540.0,
+            "scroll={}",
+            rig.view.scroll
+        );
+        rig.settle();
+        assert!(
+            (rig.view.scroll - 540.0).abs() < 1.0,
+            "scroll={}",
+            rig.view.scroll
+        );
+        let moved = rig.view.visible_anchor().unwrap();
+        assert!(moved.0 > 0 || moved.1 > 0);
+
+        rig.show(vec![key_event(Key::PageUp)]);
+        assert!(
+            rig.view.scroll > after_down && rig.view.scroll < 540.0,
+            "scroll={}",
+            rig.view.scroll
+        );
+        rig.settle();
+        assert!(
+            (rig.view.scroll - after_down).abs() < 1.0,
+            "scroll={}",
+            rig.view.scroll
+        );
+
+        // input_enabled = false cancels an active ease and ignores keys.
+        rig.show(vec![key_event(Key::PageDown)]);
+        assert!(rig.view.scroll_anim.is_some());
+        let before_disable = rig.view.scroll;
+        rig.input_enabled = false;
+        rig.show(Vec::new());
+        assert!(rig.view.scroll_anim.is_none(), "disable cancels the ease");
+        assert!((rig.view.scroll - before_disable).abs() < 0.01);
+        let canceled_at = rig.view.scroll;
+        rig.show(vec![key_event(Key::PageDown)]);
+        assert!(rig.view.scroll_anim.is_none());
+        assert_eq!(rig.view.scroll, canceled_at);
+        // Drain egui's two-frame input repaint, then the reader stays idle.
+        rig.plain();
+        let (_, idle) = rig.show(Vec::new());
+        assert_eq!(repaint_delay(&idle), std::time::Duration::MAX);
+        assert_eq!(
+            rig.view.scroll, canceled_at,
+            "canceled ease must not resume"
+        );
+        rig.input_enabled = true;
+
+        // Clamped at the bottom: repeated PageDown never exceeds max scroll.
+        for _ in 0..20 {
+            rig.show(vec![key_event(Key::PageDown)]);
+            rig.settle();
+        }
+        let max_scroll = (rig.layout().total_height - rig.height).max(0.0);
+        assert!((rig.view.scroll - max_scroll).abs() < 1.0);
+        let pos = rig.view.current_position().unwrap();
+        assert_eq!(pos.chapter, "OEBPS/sample/ch2.xhtml");
+    }
+
+    #[test]
+    fn arrow_keys_scroll_one_line_and_respect_input_enabled() {
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        rig.height = 300.0;
+        rig.plain();
+        let line = (rig.prefs.font_size * rig.prefs.line_height).clamp(16.0, 80.0);
+        assert_eq!(rig.view.scroll, 0.0);
+
+        rig.show(vec![key_event(Key::ArrowDown)]);
+        assert!(
+            rig.view.scroll > 0.0 && rig.view.scroll < line,
+            "scroll={} line={line}",
+            rig.view.scroll
+        );
+        rig.settle();
+        assert!(
+            (rig.view.scroll - line).abs() < 1.0,
+            "scroll={} line={line}",
+            rig.view.scroll
+        );
+        rig.show(vec![key_event(Key::ArrowDown)]);
+        assert!(rig.view.scroll > line && rig.view.scroll < 2.0 * line);
+        rig.settle();
+        assert!(
+            (rig.view.scroll - 2.0 * line).abs() < 1.0,
+            "scroll={}",
+            rig.view.scroll
+        );
+        rig.show(vec![key_event(Key::ArrowUp)]);
+        assert!(rig.view.scroll > line && rig.view.scroll < 2.0 * line);
+        rig.settle();
+        assert!(
+            (rig.view.scroll - line).abs() < 1.0,
+            "scroll={}",
+            rig.view.scroll
+        );
+
+        // While a dialog/overlay owns the input, arrow keys do nothing and
+        // any running ease is cancelled.
+        rig.show(vec![key_event(Key::ArrowDown)]);
+        assert!(rig.view.scroll_anim.is_some());
+        let before = rig.view.scroll;
+        rig.input_enabled = false;
+        rig.plain();
+        assert!(rig.view.scroll_anim.is_none());
+        let canceled = rig.view.scroll;
+        assert!((canceled - before).abs() < 0.01);
+        rig.show(vec![key_event(Key::ArrowDown)]);
+        assert_eq!(rig.view.scroll, canceled);
+        assert!(rig.view.scroll_anim.is_none());
+        rig.plain();
+        assert_eq!(rig.view.scroll, canceled);
+        rig.input_enabled = true;
+
+        // Clamped at both ends.
+        for _ in 0..200 {
+            rig.show(vec![key_event(Key::ArrowDown)]);
+        }
+        rig.settle();
+        let max_scroll = (rig.layout().total_height - rig.height).max(0.0);
+        assert!((rig.view.scroll - max_scroll).abs() < 1.0);
+        for _ in 0..400 {
+            rig.show(vec![key_event(Key::ArrowUp)]);
+        }
+        rig.settle();
+        assert_eq!(rig.view.scroll, 0.0);
+        assert!(rig.view.scroll_anim.is_none());
+    }
+
+    #[test]
+    fn scroll_keys_follow_configurable_bindings() {
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        rig.height = 300.0;
+        rig.plain();
+        assert_eq!(rig.view.scroll, 0.0);
+
+        // Default: PageDown pages, Space does nothing.
+        rig.show(vec![key_event(Key::Space)]);
+        assert_eq!(rig.view.scroll, 0.0, "Space is unbound by default");
+        assert!(rig.view.scroll_anim.is_none());
+        rig.show(vec![key_event(Key::PageDown)]);
+        assert!(rig.view.scroll > 0.0 && rig.view.scroll < 270.0);
+        rig.settle();
+        assert!((rig.view.scroll - 270.0).abs() < 1.0);
+
+        // Rebind PageDown to Space and ArrowDown/ArrowUp is also remappable.
+        rig.prefs
+            .keyboard
+            .assign(
+                ShortcutCommand::PageDown,
+                0,
+                KeyBinding::new(BindingKey::Space),
+            )
+            .unwrap();
+        rig.prefs.keyboard.remove(ShortcutCommand::LineUp, 0);
+        let before = rig.view.scroll;
+        rig.show(vec![key_event(Key::PageDown)]);
+        assert!(rig.view.scroll_anim.is_none());
+        assert_eq!(rig.view.scroll, before, "old PageDown binding is ignored");
+        rig.show(vec![key_event(Key::Space)]);
+        rig.settle();
+        assert!(
+            (rig.view.scroll - (before + 270.0).min(rig.layout().total_height - 300.0)).abs() < 1.0,
+            "Space now pages down: scroll={}",
+            rig.view.scroll
+        );
+        let after_space = rig.view.scroll;
+        rig.show(vec![key_event(Key::ArrowUp)]);
+        assert!(rig.view.scroll_anim.is_none());
+        assert_eq!(rig.view.scroll, after_space, "cleared binding does nothing");
+
+        // Rebinding line scroll to Ctrl+J moves by one line; plain J does nothing.
+        rig.prefs
+            .keyboard
+            .assign(
+                ShortcutCommand::LineDown,
+                0,
+                KeyBinding::ctrl(BindingKey::J),
+            )
+            .unwrap();
+        let before = rig.view.scroll;
+        rig.show(vec![key_event(Key::J)]);
+        assert!(rig.view.scroll_anim.is_none());
+        assert_eq!(rig.view.scroll, before);
+        let line = (rig.prefs.font_size * rig.prefs.line_height).clamp(16.0, 80.0);
+        rig.show(vec![Event::Key {
+            key: Key::J,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                ctrl: true,
+                ..Modifiers::NONE
+            },
+        }]);
+        assert!(rig.view.scroll > before && rig.view.scroll < before + line);
+        rig.settle();
+        assert!(
+            (rig.view.scroll - (before + line).min(rig.layout().total_height - 300.0)).abs() < 1.0,
+            "Ctrl+J scrolls one line: scroll={}",
+            rig.view.scroll
+        );
+    }
+
+    #[test]
+    fn held_key_repeats_accumulate_and_direction_change_rebases_ease() {
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        rig.height = 300.0;
+        rig.plain();
+        let line = (rig.prefs.font_size * rig.prefs.line_height).clamp(16.0, 80.0);
+        assert_eq!(rig.view.scroll, 0.0);
+
+        // First press plus two held-key repeats accumulate three lines.
+        rig.show(vec![key_event(Key::ArrowDown)]);
+        rig.show(vec![key_event_with_repeat(Key::ArrowDown, true)]);
+        rig.show(vec![key_event_with_repeat(Key::ArrowDown, true)]);
+        assert!(rig.view.scroll_anim.is_some());
+        rig.settle();
+        assert!(
+            (rig.view.scroll - 3.0 * line).abs() < 1.0,
+            "scroll={} expected={}",
+            rig.view.scroll,
+            3.0 * line
+        );
+
+        rig.press(Key::ArrowDown);
+        let base = rig.view.scroll;
+        assert!((base - 4.0 * line).abs() < 1.0);
+
+        // Reversing mid-ease drops the old destination and rebases on the
+        // current position instead of continuing toward the old target.
+        rig.show(vec![key_event(Key::ArrowDown)]);
+        assert!(rig.view.scroll > base && rig.view.scroll < base + line);
+        let mid = rig.view.scroll;
+        rig.show(vec![key_event(Key::ArrowUp)]);
+        rig.settle();
+        let expected = mid - line;
+        assert!(
+            (rig.view.scroll - expected).abs() < 1.0,
+            "scroll={} expected={expected} (base={base})",
+            rig.view.scroll
+        );
+        assert!(rig.view.scroll < base, "reversal must not reuse old target");
+    }
+
+    #[test]
+    fn wheel_and_pointer_cancel_keyboard_ease() {
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        rig.height = 300.0;
+        rig.plain();
+        rig.pump_until_idle();
+
+        // Mouse wheel cancels the running ease; the keyboard animation must
+        // not resume on later idle frames.
+        rig.show(vec![key_event(Key::PageDown)]);
+        assert!(rig.view.scroll_anim.is_some());
+        let before_wheel = rig.view.scroll;
+        rig.show(vec![wheel_event(-10.0)]);
+        assert!(rig.view.scroll_anim.is_none(), "wheel cancels ease");
+        assert!((rig.view.scroll - before_wheel).abs() < 0.01);
+        let after_wheel = rig.view.scroll;
+        for _ in 0..60 {
+            let (_, full) = rig.show(Vec::new());
+            assert!(rig.view.scroll_anim.is_none());
+            assert!((rig.view.scroll - after_wheel).abs() < 0.01);
+            if repaint_delay(&full) == std::time::Duration::MAX {
+                break;
+            }
+        }
+        let (_, idle) = rig.show(Vec::new());
+        assert_eq!(
+            repaint_delay(&idle),
+            std::time::Duration::MAX,
+            "wheel cancel must leave the reader idle"
+        );
+
+        // Pointer press cancels the ease and does not advance it that frame.
+        rig.show(vec![key_event(Key::PageDown)]);
+        assert!(rig.view.scroll_anim.is_some());
+        let before_pointer = rig.view.scroll;
+        let pos = Pos2::new(rig.width * 0.5, rig.height * 0.5);
+        rig.show(vec![
+            Event::PointerMoved(pos),
+            Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        assert!(rig.view.scroll_anim.is_none(), "pointer cancels ease");
+        assert!((rig.view.scroll - before_pointer).abs() < 0.01);
+        rig.show(vec![Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        let after_pointer = rig.view.scroll;
+        for _ in 0..30 {
+            rig.plain();
+            assert!(rig.view.scroll_anim.is_none());
+            assert!((rig.view.scroll - after_pointer).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn relayout_and_chapter_change_cancel_keyboard_ease() {
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        rig.height = 300.0;
+        rig.plain();
+
+        // Typography relayout cancels the running ease instead of resuming it
+        // on the reflowed layout.
+        rig.show(vec![key_event(Key::PageDown)]);
+        assert!(rig.view.scroll_anim.is_some());
+        rig.prefs.font_size = 32.0;
+        rig.plain();
+        assert!(rig.view.scroll_anim.is_none(), "relayout cancels ease");
+        let anchored = rig.view.scroll;
+        rig.plain();
+        assert!(rig.view.scroll_anim.is_none());
+        assert!((rig.view.scroll - anchored).abs() < 0.6);
+
+        // Explicit layout invalidation cancels as well.
+        rig.prefs.font_size = 20.0;
+        rig.plain();
+        rig.show(vec![key_event(Key::PageDown)]);
+        assert!(rig.view.scroll_anim.is_some());
+        rig.view.invalidate_layout();
+        assert!(rig.view.scroll_anim.is_none());
+        rig.plain();
+        let anchored = rig.view.scroll;
+        rig.plain();
+        assert!(rig.view.scroll_anim.is_none());
+        assert!((rig.view.scroll - anchored).abs() < 0.6);
+
+        // Switching chapters drops the animation and starts at the new top.
+        rig.show(vec![key_event(Key::PageDown)]);
+        assert!(rig.view.scroll_anim.is_some());
+        let book = sample_book();
+        let src = &book.chapters[0];
+        let parsed = parse_chapter(src);
+        let images = payload_for(&parsed, Some(&book));
+        rig.view.set_chapter(
+            &book.index.id,
+            &src.path,
+            parsed,
+            images,
+            StartPosition::ChapterStart,
+        );
+        assert!(
+            rig.view.scroll_anim.is_none(),
+            "chapter change cancels ease"
+        );
+        rig.plain();
+        assert_eq!(rig.view.scroll, 0.0);
+        rig.plain();
+        assert_eq!(rig.view.scroll, 0.0);
+        assert!(rig.view.scroll_anim.is_none());
+
+        // clear() resets the ease too.
+        rig.show(vec![key_event(Key::PageDown)]);
+        assert!(rig.view.scroll_anim.is_some());
+        rig.view.clear();
+        assert!(rig.view.scroll_anim.is_none());
+    }
+
+    // ------------------------------------------------------------------
+    // Images
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn images_scale_fallback_and_alt_text() {
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        rig.height = 600.0;
+        rig.plain();
+        let layout = rig.layout();
+        // Image blocks have no plain text (their fallback galley is alt text).
+        let image_blocks: Vec<&LaidBlock> =
+            layout.blocks.iter().filter(|b| b.text_len == 0).collect();
+        assert_eq!(image_blocks.len(), 3);
+
+        // Local sample PNG (96x48) is decoded and drawn at natural size.
+        let local = image_blocks[0];
+        let image = local.image.as_ref().expect("local image decoded");
+        assert_eq!(image.rect.size(), Vec2::new(96.0, 48.0));
+        assert!(local.galley.is_none());
+        assert!(matches!(
+            rig.view.images.get(SAMPLE_IMAGE),
+            Some(ImageSlot::Ready { .. })
+        ));
+
+        // Missing image bytes and external image show their alt text.
+        let missing = image_blocks[1];
+        assert!(missing.image.is_none());
+        let missing_text = &missing.galley.as_ref().expect("fallback galley").job.text;
+        assert_eq!(missing_text, "Missing sample image");
+        let remote = image_blocks[2];
+        assert!(remote.image.is_none());
+        let remote_text = &remote.galley.as_ref().expect("fallback galley").job.text;
+        assert_eq!(remote_text, "Remote image must stay offline");
+        // Fallback text is italic and uses the muted palette colour.
+        let fmt = &remote.galley.as_ref().unwrap().job.sections[0].format;
+        assert_eq!(fmt.color, rig.palette.muted);
+        assert_eq!(
+            fmt.font_id.family,
+            FontFamily::Name(fonts::SERIF_ITALIC_FAMILY.into())
+        );
+
+        // Proportional scaling to the column width: window 80 -> column 76.
+        rig.width = 80.0;
+        rig.plain();
+        let col = rig.layout().col_width;
+        assert_eq!(col, 76.0);
+        let local = rig
+            .layout()
+            .blocks
+            .iter()
+            .find(|b| b.text_len == 0 && b.image.is_some())
+            .expect("local image");
+        let size = local.image.as_ref().unwrap().rect.size();
+        assert!((size.x - col).abs() < 0.01, "size={size:?}");
+        assert!(
+            (size.x / size.y - 2.0).abs() < 0.02,
+            "aspect not kept: {size:?}"
+        );
+
+        // Proportional scaling to 0.8 x viewport height: height 50 -> 40 px.
+        rig.width = 1000.0;
+        rig.height = 50.0;
+        rig.plain();
+        let local = rig
+            .layout()
+            .blocks
+            .iter()
+            .find(|b| b.text_len == 0 && b.image.is_some())
+            .expect("local image");
+        let size = local.image.as_ref().unwrap().rect.size();
+        assert!(
+            (size.x - 80.0).abs() < 0.01 && (size.y - 40.0).abs() < 0.01,
+            "size={size:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_and_oversized_images_fall_back_to_alt_or_unavailable_text() {
+        // Invalid bytes for a local image -> alt text, chapter stays readable.
+        let parsed = parse_doc(
+            r#"<p id="p1">Before the broken image.</p><p><img src="broken.png" alt="Kaputtes Bild"/></p><p>After it.</p>"#,
+        );
+        let mut images = ImagePayload::new();
+        images.insert(
+            "OEBPS/text/broken.png".to_owned(),
+            Ok(b"not a png".to_vec()),
+        );
+        let mut view = ReaderView::new();
+        view.set_chapter(
+            "b",
+            "OEBPS/text/ch.xhtml",
+            parsed,
+            images,
+            StartPosition::ChapterStart,
+        );
+        let mut rig = Rig::synthetic("<p>placeholder</p>", StartPosition::ChapterStart);
+        rig.view = view;
+        rig.height = 800.0;
+        rig.plain();
+        let layout = rig.layout();
+        assert_eq!(layout.blocks.len(), 3);
+        assert!(layout.blocks[1].image.is_none());
+        assert_eq!(
+            layout.blocks[1].galley.as_ref().unwrap().job.text,
+            "Kaputtes Bild"
+        );
+        assert_eq!(
+            layout.blocks[0].galley.as_ref().unwrap().job.text,
+            "Before the broken image."
+        );
+        assert_eq!(
+            layout.blocks[2].galley.as_ref().unwrap().job.text,
+            "After it."
+        );
+        assert!(matches!(
+            rig.view.images.get("OEBPS/text/broken.png"),
+            Some(ImageSlot::Failed)
+        ));
+
+        // Header-declared 5000x5000 PNG is rejected before decoding.
+        let oversized = png_with_dimensions(5000, 5000);
+        let parsed = parse_doc(r#"<p><img src="huge.png" alt="Riesiges Bild"/></p>"#);
+        let mut images = ImagePayload::new();
+        images.insert("OEBPS/text/huge.png".to_owned(), Ok(oversized.clone()));
+        let mut view = ReaderView::new();
+        view.set_chapter(
+            "b",
+            "OEBPS/text/ch.xhtml",
+            parsed,
+            images,
+            StartPosition::ChapterStart,
+        );
+        let mut rig = Rig::synthetic("<p>placeholder</p>", StartPosition::ChapterStart);
+        rig.view = view;
+        rig.plain();
+        assert!(rig.layout().blocks[0].image.is_none());
+        assert_eq!(
+            rig.layout().blocks[0].galley.as_ref().unwrap().job.text,
+            "Riesiges Bild"
+        );
+        let err = decode_image_limited(&oversized, 8192).err().unwrap();
+        assert_eq!(err.kind, ErrorKind::LimitExceeded);
+
+        // Empty alt text falls back to the localized "image unavailable" label.
+        let mut rig = Rig::synthetic(
+            r#"<p><img src="nothing.png" alt=""/></p>"#,
+            StartPosition::ChapterStart,
+        );
+        rig.plain();
+        assert_eq!(
+            rig.layout().blocks[0].galley.as_ref().unwrap().job.text,
+            "Image unavailable"
+        );
+    }
+
+    /// Sample PNG with IHDR width/height patched (CRC fixed up).
+    fn png_with_dimensions(width: u32, height: u32) -> Vec<u8> {
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+        let book = sample_book();
+        let mut bytes = book
+            .resource(SAMPLE_IMAGE)
+            .expect("sample image")
+            .data
+            .clone();
+        bytes[16..20].copy_from_slice(&width.to_be_bytes());
+        bytes[20..24].copy_from_slice(&height.to_be_bytes());
+        let crc = crc32(&bytes[12..29]);
+        bytes[29..33].copy_from_slice(&crc.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn set_chapter_and_clear_release_old_images() {
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        rig.height = 600.0;
+        rig.plain();
+        assert!(rig.view.images.contains_key(SAMPLE_IMAGE));
+
+        // Switching chapter drops the textures of the previous chapter.
+        rig.view.set_chapter(
+            "sample-book-two-chapters",
+            "OEBPS/sample/ch1.xhtml",
+            ParsedChapter::default(),
+            HashMap::new(),
+            StartPosition::ChapterStart,
+        );
+        assert!(rig.view.images.is_empty());
+        assert!(rig.view.image_payloads.is_empty());
+        assert!(rig.view.layout.is_none());
+
+        // clear() resets everything.
+        rig.plain();
+        rig.view.clear();
+        assert!(!rig.view.is_loaded());
+        assert_eq!(rig.view.chapter_path(), None);
+        assert!(rig.view.current_position().is_none());
+        assert!(rig.view.visible_anchor().is_none());
+        assert!(rig.view.visible_text(10).is_empty());
+        assert!(rig.view.images.is_empty());
+    }
+
+    // ------------------------------------------------------------------
+    // Links and chapter-end controls
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn internal_link_click_emits_target_and_external_link_does_nothing() {
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        rig.height = 600.0;
+        rig.has_prev = true;
+        rig.has_next = true;
+        rig.plain();
+
+        let scroll = rig.view.scroll;
+        let view_top = scroll;
+        let view_bottom = scroll + rig.height;
+        let col_left = rig.col_left();
+        let content_top = -scroll;
+        let mut internal: Option<(Rect, Target)> = None;
+        let mut external: Option<Rect> = None;
+        for block in &rig.layout().blocks {
+            for hit in block_link_rects(block, view_top, view_bottom) {
+                let rect = hit.rect.translate(Vec2::new(col_left, content_top));
+                match &hit.target {
+                    LinkTarget::Internal(target) if internal.is_none() => {
+                        internal = Some((rect, target.clone()));
+                    }
+                    LinkTarget::External(_) if external.is_none() => {
+                        external = Some(rect);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let (internal_rect, target) = internal.expect("internal link rect");
+        let external_rect = external.expect("external link rect");
+        assert_eq!(target, Target::new(SAMPLE_CHAPTER_1, Some("nested".into())));
+
+        // Clicking the internal link returns its target once.
+        let out = rig.click(internal_rect.center());
+        assert_eq!(out.link_clicked, Some(target));
+        // External links never produce an action.
+        let out = rig.click(external_rect.center());
+        assert_eq!(out.link_clicked, None);
+
+        // With input disabled no link events are emitted.
+        rig.input_enabled = false;
+        let out = rig.click(internal_rect.center());
+        assert_eq!(out.link_clicked, None);
+    }
+
+    fn button_rects_in_area(full: &egui::FullOutput, area: Rect) -> Vec<Rect> {
+        let mut rects: Vec<Rect> = full
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r) => Some(r.rect),
+                _ => None,
+            })
+            .filter(|r| {
+                area.contains(r.center())
+                    && r.width() > 24.0
+                    && r.width() < area.width() - 1.0
+                    && r.height() >= 12.0
+                    && r.height() <= 80.0
+            })
+            .collect();
+        rects.sort_by(|a, b| a.min.y.total_cmp(&b.min.y));
+        rects.dedup_by(|a, b| (a.min.y - b.min.y).abs() < 0.5);
+        rects
+    }
+
+    #[test]
+    fn chapter_end_renders_no_buttons_or_labels() {
+        for (chapter, has_prev, has_next) in [(0, false, true), (1, true, false), (1, true, true)] {
+            let mut rig = Rig::sample(chapter, StartPosition::ChapterStart);
+            rig.height = 300.0;
+            rig.has_prev = has_prev;
+            rig.has_next = has_next;
+            rig.plain();
+
+            let max_scroll = (rig.layout().total_height - rig.height).max(0.0);
+            assert!(max_scroll > 0.0, "test chapter must be scrollable");
+            rig.view.scroll = max_scroll;
+            let (out, full) = rig.show(Vec::new());
+            assert!(!out.prev_clicked && !out.next_clicked);
+
+            let last = rig.layout().blocks.last().expect("last block");
+            let bottom_area = Rect::from_min_size(
+                Pos2::new(rig.col_left(), -rig.view.scroll + last.end_y()),
+                Vec2::new(rig.layout().col_width, 200.0),
+            );
+            let rects = button_rects_in_area(&full, bottom_area);
+            assert!(
+                rects.is_empty(),
+                "chapter-end buttons still rendered: {rects:?}"
+            );
+            let labels: Vec<String> = full
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            for forbidden in ["Previous chapter", "Next chapter", "End of book"] {
+                assert!(
+                    !labels.iter().any(|text| text.contains(forbidden)),
+                    "chapter-end label {forbidden:?} still rendered"
+                );
+            }
+            assert!(
+                !labels.is_empty(),
+                "document text missing at the chapter end"
+            );
+        }
+    }
+
+    #[test]
+    fn visible_text_and_anchor_skip_image_only_blocks() {
+        let mut rig = Rig::synthetic(
+            r#"<p><img src="remote.png" alt="Remote picture"/></p><p>First text after image.</p><p>Second paragraph.</p>"#,
+            StartPosition::ChapterStart,
+        );
+        rig.height = 500.0;
+        rig.plain();
+        let (block, offset) = rig.view.visible_anchor().unwrap();
+        assert_eq!((block, offset), (1, 0));
+        assert!(rig
+            .view
+            .visible_text(40)
+            .starts_with("First text after image."));
+        let pos = rig.view.current_position().unwrap();
+        assert_eq!(pos.block, 1);
+        assert_eq!(pos.char_offset, 0);
+    }
+
+    #[test]
+    fn narrow_window_reduces_margin_and_keeps_column_positive() {
+        let g = Geometry::compute(&Preferences::default(), 1000.0, 600.0);
+        assert_eq!(g.col_width, 720.0);
+        let g = Geometry::compute(&Preferences::default(), 700.0, 600.0);
+        assert_eq!(g.col_width, 652.0);
+        let g = Geometry::compute(&Preferences::default(), 340.0, 600.0);
+        // margin = min(24, (340 - 300).max(4) / 2 = 20) -> column 300
+        assert_eq!(g.col_width, 300.0);
+        let g = Geometry::compute(&Preferences::default(), 200.0, 600.0);
+        // margin = min(24, 4 / 2 = 2) -> column 196
+        assert_eq!(g.col_width, 196.0);
+        let g = Geometry::compute(&Preferences::default(), 10.0, 600.0);
+        assert!(g.col_width > 0.0);
+    }
+
+    // ------------------------------------------------------------------
+    // Speech sentences and sentence marking
+    // ------------------------------------------------------------------
+
+    fn approx_rect(a: Rect, b: Rect) -> bool {
+        (a.min.x - b.min.x).abs() < 0.75
+            && (a.min.y - b.min.y).abs() < 0.75
+            && (a.max.x - b.max.x).abs() < 0.75
+            && (a.max.y - b.max.y).abs() < 0.75
+    }
+
+    /// Rects covering the original character range of `sentence` in the current
+    /// layout, relative to (column left, content top).
+    fn expected_sentence_rects(layout: &ChapterLayout, sentence: &Sentence) -> Vec<Rect> {
+        let block = &layout.blocks[sentence.block];
+        let Some(galley) = block.galley.as_ref() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut row_start = 0usize;
+        for row in &galley.rows {
+            let glyph_len = row.glyphs.len();
+            let count = glyph_len + usize::from(row.ends_with_newline);
+            let lo = sentence.start.max(row_start);
+            let hi = sentence.end.min(row_start + glyph_len);
+            if lo < hi {
+                let g0 = &row.glyphs[lo - row_start];
+                let g1 = &row.glyphs[hi - 1 - row_start];
+                let x0 = block.text_x + row.pos.x + g0.pos.x;
+                let x1 = block.text_x + row.pos.x + g1.pos.x + g1.advance_width;
+                let top = block.y + block.text_y + row.pos.y;
+                out.push(Rect::from_min_max(
+                    Pos2::new(x0, top),
+                    Pos2::new(x1.max(x0 + 1.0), top + row.size.y),
+                ));
+            }
+            row_start += count;
+        }
+        out
+    }
+
+    fn sentence_extent(layout: &ChapterLayout, sentence: &Sentence) -> Option<(f32, f32)> {
+        let rects = expected_sentence_rects(layout, sentence);
+        let first = rects.first()?;
+        let last = rects.last()?;
+        Some((first.min.y, last.max.y))
+    }
+
+    /// Filled highlight rectangles: a fill in `palette.sentence` whose exact
+    /// geometry is also stroked with `palette.sentence_outline`.
+    fn highlight_rects(full: &egui::FullOutput, palette: &Palette) -> Vec<Rect> {
+        let outlines: Vec<Rect> = full
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == Color32::TRANSPARENT
+                        && r.stroke.width == 1.0
+                        && r.stroke.color == palette.sentence_outline =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        let mut rects: Vec<Rect> = full
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == palette.sentence && outlines.contains(&r.rect) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        rects.sort_by(|a, b| {
+            a.min
+                .y
+                .total_cmp(&b.min.y)
+                .then(a.min.x.total_cmp(&b.min.x))
+        });
+        rects
+    }
+
+    fn assert_highlight_matches(rig: &Rig, full: &egui::FullOutput, sentence: &Sentence) {
+        let view_top = rig.view.scroll;
+        let view_bottom = rig.view.scroll + rig.view.viewport_h;
+        let mut expected: Vec<Rect> = expected_sentence_rects(rig.layout(), sentence)
+            .into_iter()
+            .filter(|r| r.max.y >= view_top && r.min.y <= view_bottom)
+            .map(|r| r.translate(Vec2::new(rig.col_left(), -rig.view.scroll)))
+            .collect();
+        expected.sort_by(|a, b| {
+            a.min
+                .y
+                .total_cmp(&b.min.y)
+                .then(a.min.x.total_cmp(&b.min.x))
+        });
+        let actual = highlight_rects(full, &rig.palette);
+        assert_eq!(
+            actual.len(),
+            expected.len(),
+            "highlight line count: actual={actual:?} expected={expected:?}"
+        );
+        for (a, e) in actual.iter().zip(expected.iter()) {
+            assert!(
+                approx_rect(*a, *e),
+                "highlight rect {a:?} != expected {e:?}"
+            );
+        }
+    }
+
+    fn long_body() -> String {
+        let mut body = String::new();
+        for i in 0..6 {
+            body.push_str(&format!(
+                "<p>Paragraph {i} starts with a first sentence that has a handful of words. \
+                 A second sentence in paragraph {i} continues the thought for a bit longer. \
+                 Third sentence number {i} closes this paragraph cleanly.</p>"
+            ));
+        }
+        body
+    }
+
+    #[test]
+    fn speech_preserves_explicit_breaks_and_skips_decorations() {
+        use crate::tts::sentence::Pause;
+        let mut rig = Rig::synthetic(
+            "<p>Grüße<br/><em>weiter</em> *** danach.</p><p>- - -</p><p>Ende.</p>",
+            StartPosition::ChapterStart,
+        );
+        rig.plain();
+        let sentences = rig.view.speech_sentences();
+        assert_eq!(
+            sentences
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Grüße", "weiter", "danach.", "Ende."]
+        );
+        assert_eq!(sentences[0].pause, Pause::Line);
+        assert_eq!(sentences[1].pause, Pause::Sentence);
+        assert_eq!(sentences[2].pause, Pause::Sentence);
+        assert_eq!(sentences[3].pause, Pause::Paragraph);
+        assert_eq!(sentences[1].start, 6);
+        assert_eq!(sentences[2].start, 17);
+    }
+
+    #[test]
+    fn speech_sentences_start_with_full_sentence_at_visible_anchor() {
+        let first = "Opening sentence.";
+        let second = "Second sentence with Dr. Smith in it keeps going with enough extra words to wrap across several lines of the reading column so that the visible anchor definitely lies well inside this sentence and not in the one before it.";
+        let third = "Third sentence ends here.";
+        let paragraph = format!("{first} {second} {third}");
+        let body = format!(
+            "<h1>Chapter Heading</h1><p>{paragraph}</p>\
+             <p><img src=\"remote.png\" alt=\"Remote picture\"/></p>\
+             <ul><li>First list item sentence. Second list item sentence.</li></ul>\
+             <blockquote><p>A quoted sentence.</p></blockquote>"
+        );
+        let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
+        rig.height = 200.0;
+        rig.plain();
+        let paragraph_plain = rig.view.parsed.blocks[1].plain_text.clone();
+        assert!(matches!(
+            rig.view.parsed.blocks[0].kind,
+            BlockKind::Heading(_)
+        ));
+        assert_eq!(rig.view.parsed.blocks[2].kind, BlockKind::Image);
+        assert_eq!(paragraph_plain, paragraph);
+
+        let inside_second = first.chars().count() + 1 + 100;
+        let target_scroll = row_top_for_offset(rig.layout(), 1, inside_second);
+        rig.view.scroll = target_scroll;
+        rig.plain();
+        assert!(
+            (rig.view.scroll - target_scroll).abs() < 1.0,
+            "scroll={} target={target_scroll}",
+            rig.view.scroll
+        );
+        let (anchor_block, anchor_offset) = rig.view.visible_anchor().unwrap();
+        assert_eq!(anchor_block, 1);
+        assert_ne!(anchor_offset, 0);
+
+        let sentences = rig.view.speech_sentences();
+        let first_out = &sentences[0];
+        assert_eq!(first_out.block, 1);
+        assert_eq!(first_out.text, second);
+        assert!(
+            first_out.start <= anchor_offset && anchor_offset < first_out.end,
+            "anchor {anchor_offset} must be inside {:?}",
+            first_out
+        );
+        let texts: Vec<&str> = sentences.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                second,
+                third,
+                "First list item sentence.",
+                "Second list item sentence.",
+                "A quoted sentence.",
+            ]
+        );
+        let blocks_seq: Vec<usize> = sentences.iter().map(|s| s.block).collect();
+        assert_eq!(blocks_seq, vec![1, 1, 3, 3, 4]);
+        for s in &sentences {
+            let chars: Vec<char> = rig.view.parsed.blocks[s.block].plain_text.chars().collect();
+            let slice: String = chars[s.start..s.end].iter().collect();
+            assert_eq!(slice, s.text);
+        }
+    }
+
+    #[test]
+    fn speech_sentences_skip_images_whitespace_and_end_of_chapter() {
+        let body = "<p><img src=\"remote.png\" alt=\"Remote picture\"/></p>\
+                    <p>First text sentence. Second text sentence.</p>";
+        let parsed = parse_doc(body);
+        assert_eq!(parsed.blocks[0].kind, BlockKind::Image);
+        let mut rig = Rig::synthetic(body, StartPosition::ChapterStart);
+        rig.height = 400.0;
+        rig.plain();
+        // Anchor on the image block skips to the next readable sentence.
+        rig.view.set_chapter(
+            "test-book",
+            "OEBPS/text/ch.xhtml",
+            parsed,
+            ImagePayload::new(),
+            StartPosition::Saved {
+                block: 0,
+                char_offset: 0,
+            },
+        );
+        let sentences = rig.view.speech_sentences();
+        let texts: Vec<&str> = sentences.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["First text sentence.", "Second text sentence."]);
+
+        // Anchor at the very end leaves nothing to speak.
+        let last = rig.view.parsed.blocks.len() - 1;
+        let len = rig.view.parsed.blocks[last].plain_text.chars().count();
+        rig.view.set_chapter(
+            "test-book",
+            "OEBPS/text/ch.xhtml",
+            parse_doc(body),
+            ImagePayload::new(),
+            StartPosition::Saved {
+                block: last,
+                char_offset: len,
+            },
+        );
+        assert!(rig.view.speech_sentences().is_empty());
+
+        // Unloaded view and empty chapters yield no sentences.
+        let mut empty = Rig::synthetic("<p></p>", StartPosition::ChapterStart);
+        empty.plain();
+        assert!(empty.view.speech_sentences().is_empty());
+        assert!(ReaderView::new().speech_sentences().is_empty());
+    }
+
+    #[test]
+    fn sentence_ranges_stay_on_original_text_before_any_speech_replacement() {
+        let body = "<p>Two Pegasi fly. Two Pegasus stay calm.</p>";
+        let mut rig = Rig::synthetic(body, StartPosition::ChapterStart);
+        rig.height = 400.0;
+        rig.plain();
+        let sentences = rig.view.speech_sentences();
+        assert_eq!(sentences.len(), 2);
+        assert_eq!(sentences[0].text, "Two Pegasi fly.");
+        assert_eq!(sentences[1].text, "Two Pegasus stay calm.");
+
+        // Dictionary replacements differ in length; they only touch the speech copy.
+        let spoken_short = sentences[0].text.replace("Pegasi", "pegasee");
+        let spoken_long = sentences[1]
+            .text
+            .replace("Pegasus", "Pegasus the flying horse");
+        assert_ne!(
+            spoken_short.chars().count(),
+            sentences[0].text.chars().count()
+        );
+        assert_ne!(
+            spoken_long.chars().count(),
+            sentences[1].text.chars().count()
+        );
+
+        rig.view.mark_sentence(Some(&sentences[1]));
+        let (_, full) = rig.show(Vec::new());
+        assert_highlight_matches(&rig, &full, &sentences[1]);
+        let block = &rig.view.parsed.blocks[sentences[1].block];
+        assert_eq!(block.plain_text, "Two Pegasi fly. Two Pegasus stay calm.");
+        let chars: Vec<char> = block.plain_text.chars().collect();
+        let marked: String = chars[sentences[1].start..sentences[1].end].iter().collect();
+        assert_eq!(marked, "Two Pegasus stay calm.");
+    }
+
+    #[test]
+    fn sentence_highlight_paints_per_line_and_follows_reflow() {
+        let first = "This first sentence is long enough to wrap over several lines in the reading column so the highlight must cover more than one laid-out row without changing the layout or the scroll position.";
+        let body = format!("<p>{first} Short tail sentence.</p>");
+        let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
+        rig.height = 600.0;
+        rig.plain();
+        let sentence = rig.view.speech_sentences().into_iter().next().unwrap();
+        assert_eq!(sentence.text, first);
+        let key_before = rig.view.layout_key.clone();
+        let total_before = rig.layout().total_height;
+        let scroll_before = rig.view.scroll;
+        let lines_before = expected_sentence_rects(rig.layout(), &sentence).len();
+        assert!(
+            lines_before >= 2,
+            "sentence must wrap: {lines_before} lines"
+        );
+
+        rig.view.mark_sentence(Some(&sentence));
+        let (_, full) = rig.show(Vec::new());
+        assert!(
+            rig.view.layout_key == key_before,
+            "marking must not rebuild the layout"
+        );
+        assert_eq!(rig.layout().total_height, total_before);
+        assert_eq!(rig.view.scroll, scroll_before, "marking must not scroll");
+        assert_highlight_matches(&rig, &full, &sentence);
+
+        // Highlight shapes sit behind the block's glyphs.
+        let highlight_index = full
+            .shapes
+            .iter()
+            .position(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Rect(r)
+                    if r.fill == rig.palette.sentence && r.stroke.width == 0.0)
+            })
+            .expect("highlight fill shape");
+        let block_text = &rig.view.parsed.blocks[sentence.block].plain_text;
+        let text_index = full
+            .shapes
+            .iter()
+            .position(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Text(t) if t.galley.text() == block_text.as_str())
+            })
+            .expect("block text shape");
+        assert!(
+            highlight_index < text_index,
+            "highlight must be painted before the glyphs"
+        );
+
+        // Reflow in a narrower column: rectangles are recomputed from the new rows.
+        rig.prefs.max_column_width = 420.0;
+        rig.plain();
+        assert_eq!(rig.view.marked.as_ref(), Some(&sentence));
+        let sentences_after = rig.view.speech_sentences();
+        let sentence_after = sentences_after
+            .iter()
+            .find(|s| s.text == first)
+            .expect("same sentence after reflow");
+        assert_eq!(sentence_after.start, sentence.start);
+        assert_eq!(sentence_after.end, sentence.end);
+        let lines_after = expected_sentence_rects(rig.layout(), &sentence).len();
+        assert!(
+            lines_after > lines_before,
+            "narrow column must add lines: {lines_before} -> {lines_after}"
+        );
+        let (_, full) = rig.show(Vec::new());
+        assert_highlight_matches(&rig, &full, &sentence);
+
+        // A font size change rebuilds the layout; the mark follows the original range.
+        rig.prefs.font_size = 30.0;
+        rig.plain();
+        let (_, full) = rig.show(Vec::new());
+        assert_highlight_matches(&rig, &full, &sentence);
+    }
+
+    #[test]
+    fn marking_scrolls_minimally_and_manual_scroll_stops_following() {
+        let body = long_body();
+        let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
+        rig.height = 220.0;
+        rig.plain();
+        let sentences = rig.view.speech_sentences();
+        assert!(sentences.len() >= 12);
+        let first = sentences[0].clone();
+        let last = sentences.last().unwrap().clone();
+        let (last_top, last_bottom) = sentence_extent(rig.layout(), &last).unwrap();
+        let max_scroll = (rig.layout().total_height - rig.height).max(0.0);
+        assert!(
+            last_top > rig.view.scroll + rig.height,
+            "last sentence must start below the first viewport"
+        );
+
+        // Marking a sentence below the viewport scrolls it toward 45 %.
+        rig.view.mark_sentence(Some(&last));
+        let (_, full) = rig.show(Vec::new());
+        let expected =
+            (((last_top + last_bottom) * 0.5) - rig.height * 0.45).clamp(0.0, max_scroll);
+        assert!(
+            (rig.view.scroll - expected).abs() < 1.0,
+            "scroll={} expected={expected}",
+            rig.view.scroll
+        );
+        assert_highlight_matches(&rig, &full, &last);
+
+        // Marking the same sentence again does not move the view.
+        let after_last = rig.view.scroll;
+        rig.view.mark_sentence(Some(&last));
+        rig.plain();
+        assert!((rig.view.scroll - after_last).abs() < 0.01);
+
+        // A sentence above the viewport scrolls its beginning to the top.
+        let (first_top, _) = sentence_extent(rig.layout(), &first).unwrap();
+        assert!(first_top < rig.view.scroll);
+        rig.view.mark_sentence(Some(&first));
+        rig.plain();
+        assert!(
+            (rig.view.scroll - first_top).abs() < 0.01,
+            "scroll={} first_top={first_top}",
+            rig.view.scroll
+        );
+
+        // A sentence already visible in the upper reading band leaves the
+        // scroll untouched (only lower sentences trigger the early scroll).
+        let visible = sentences
+            .iter()
+            .find(|s| {
+                let (top, bottom) = sentence_extent(rig.layout(), s).unwrap();
+                s.start > first.start
+                    && top >= rig.view.scroll
+                    && bottom <= rig.view.scroll + rig.height * 0.60
+            })
+            .expect("fully visible sentence in the upper reading band")
+            .clone();
+        rig.view.mark_sentence(Some(&visible));
+        let (_, full) = rig.show(Vec::new());
+        assert!((rig.view.scroll - first_top).abs() < 0.01);
+        assert_highlight_matches(&rig, &full, &visible);
+
+        // Wheel scrolling ends follow mode while the mark keeps running.
+        let pointer = Pos2::new(rig.width * 0.5, rig.height * 0.5);
+        rig.show(vec![Event::PointerMoved(pointer)]);
+        rig.show(vec![wheel_event(-160.0)]);
+        for _ in 0..40 {
+            rig.plain();
+        }
+        assert!(
+            rig.view.scroll > first_top + 10.0,
+            "wheel must scroll: {}",
+            rig.view.scroll
+        );
+        assert!(!rig.view.follow_speech, "manual scroll ends follow mode");
+        assert_eq!(rig.view.marked.as_ref(), Some(&visible));
+        let manual_scroll = rig.view.scroll;
+
+        // The sentence at the new anchor is highlighted without scrolling.
+        let at_anchor = rig.view.speech_sentences().into_iter().next().unwrap();
+        rig.view.mark_sentence(Some(&at_anchor));
+        let (_, full) = rig.show(Vec::new());
+        assert!((rig.view.scroll - manual_scroll).abs() < 0.01);
+        assert_highlight_matches(&rig, &full, &at_anchor);
+
+        // A sentence below the viewport is not followed any more.
+        let (below_top, _) = sentence_extent(rig.layout(), &last).unwrap();
+        assert!(
+            below_top > rig.view.scroll + rig.height,
+            "last sentence must still be below the viewport"
+        );
+        rig.view.mark_sentence(Some(&last));
+        rig.plain();
+        assert!((rig.view.scroll - manual_scroll).abs() < 0.01);
+        assert_eq!(rig.view.marked.as_ref(), Some(&last));
+
+        // None clears the highlight and re-arms following for the next start.
+        rig.view.mark_sentence(None);
+        let (_, full) = rig.show(Vec::new());
+        assert!(rig.view.marked.is_none());
+        assert!(rig.view.follow_speech);
+        assert!(
+            highlight_rects(&full, &rig.palette).is_empty(),
+            "None must clear the highlight"
+        );
+        rig.view.mark_sentence(Some(&last));
+        rig.plain();
+        assert!(
+            rig.view.scroll > manual_scroll + 10.0,
+            "next start follows again: {} vs {}",
+            rig.view.scroll,
+            manual_scroll
+        );
+    }
+
+    #[test]
+    fn speech_follow_scrolls_earlier_and_centers_the_highlight() {
+        let body = long_body();
+        let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
+        rig.height = 260.0;
+        rig.plain();
+        let max_scroll = (rig.layout().total_height - rig.height).max(0.0);
+        let sentences = rig.view.speech_sentences();
+        // A fully visible sentence near the lower edge: the old follow logic
+        // left it alone until it almost left the viewport.
+        let low = sentences
+            .iter()
+            .find(|s| {
+                let (top, bottom) = sentence_extent(rig.layout(), s).unwrap();
+                let target = ((top + bottom) * 0.5 - rig.height * 0.45).clamp(0.0, max_scroll);
+                top >= rig.view.scroll
+                    && bottom <= rig.view.scroll + rig.height - 1.0
+                    && bottom > rig.view.scroll + rig.height * 0.60
+                    && target > rig.view.scroll + 5.0
+            })
+            .expect("visible sentence in the lower trigger zone")
+            .clone();
+        let (top, bottom) = sentence_extent(rig.layout(), &low).unwrap();
+        let expected = ((top + bottom) * 0.5 - rig.height * 0.45).clamp(0.0, max_scroll);
+        rig.view.mark_sentence(Some(&low));
+        let (_, full) = rig.show(Vec::new());
+        assert!(rig.view.scroll > 5.0, "scrolls before leaving the viewport");
+        assert!(
+            (rig.view.scroll - expected).abs() < 1.0,
+            "scroll={} expected={expected}",
+            rig.view.scroll
+        );
+        assert!(
+            (((top + bottom) * 0.5 - rig.view.scroll) / rig.height - 0.45).abs() < 0.01,
+            "highlight sits around 45 % of the viewport"
+        );
+        assert_highlight_matches(&rig, &full, &low);
+
+        // Advance to a later sentence below the trigger and keep it centered too.
+        let later = rig
+            .view
+            .speech_sentences()
+            .into_iter()
+            .find(|s| {
+                sentence_extent(rig.layout(), s)
+                    .is_some_and(|(top, _)| top > rig.view.scroll + rig.height * 0.60)
+            })
+            .expect("later sentence below the center band");
+        let (top, bottom) = sentence_extent(rig.layout(), &later).unwrap();
+        let expected = ((top + bottom) * 0.5 - rig.height * 0.45).clamp(0.0, max_scroll);
+        let before = rig.view.scroll;
+        rig.view.mark_sentence(Some(&later));
+        rig.plain();
+        assert!(
+            rig.view.scroll > before,
+            "advances earlier than the bottom edge"
+        );
+        assert!(
+            (rig.view.scroll - expected).abs() < 1.0,
+            "scroll={} expected={expected}",
+            rig.view.scroll
+        );
+        let (current_top, _) = sentence_extent(rig.layout(), &later).unwrap();
+        let relative_center = ((top + bottom) * 0.5 - rig.view.scroll) / rig.height;
+        assert!(
+            (relative_center - 0.45).abs() < 0.01 || (rig.view.scroll - max_scroll).abs() < 0.01,
+            "unclamped highlight stays near the center: top={current_top} center={relative_center}"
+        );
+    }
+
+    #[test]
+    fn keyboard_scroll_also_stops_following_until_next_start() {
+        let body = long_body();
+        let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
+        rig.height = 220.0;
+        rig.plain();
+        let first = rig.view.speech_sentences().into_iter().next().unwrap();
+        rig.view.mark_sentence(Some(&first));
+        rig.plain();
+        assert!(rig.view.follow_speech);
+
+        rig.show(vec![key_event(Key::PageDown)]);
+        rig.settle();
+        assert!(rig.view.scroll > 100.0, "scroll={}", rig.view.scroll);
+        assert!(!rig.view.follow_speech, "keyboard scroll ends follow mode");
+        assert_eq!(rig.view.marked.as_ref(), Some(&first));
+        let after_key = rig.view.scroll;
+
+        let below = rig.view.speech_sentences().last().unwrap().clone();
+        rig.view.mark_sentence(Some(&below));
+        rig.plain();
+        assert!(
+            (rig.view.scroll - after_key).abs() < 0.01,
+            "no auto-scroll after manual scroll"
+        );
+        assert_eq!(rig.view.marked.as_ref(), Some(&below));
+
+        rig.view.mark_sentence(None);
+        rig.view.mark_sentence(Some(&below));
+        rig.plain();
+        assert!(
+            rig.view.scroll > after_key + 10.0,
+            "None resets follow for the next start: {} vs {}",
+            rig.view.scroll,
+            after_key
+        );
+    }
+
+    #[test]
+    fn overhigh_sentence_reveals_its_beginning() {
+        let huge = "This single sentence keeps going with many words so that it wraps over numerous lines of the short viewport and becomes taller than the whole reading area once it is laid out on screen for the test.";
+        let body = format!("<p>Short opening.</p><p>{huge}</p>");
+        let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
+        rig.height = 70.0;
+        rig.plain();
+        let huge_sentence = rig
+            .view
+            .speech_sentences()
+            .into_iter()
+            .find(|s| s.text == huge)
+            .expect("huge sentence");
+        let (top, bottom) = sentence_extent(rig.layout(), &huge_sentence).unwrap();
+        assert!(
+            bottom - top > rig.height,
+            "sentence {top}..{bottom} must be taller than the viewport"
+        );
+        let max_scroll = (rig.layout().total_height - rig.height).max(0.0);
+        rig.view.mark_sentence(Some(&huge_sentence));
+        rig.plain();
+        let expected = top.clamp(0.0, max_scroll);
+        assert!(
+            (rig.view.scroll - expected).abs() < 1.0,
+            "scroll={} expected={expected}",
+            rig.view.scroll
+        );
+        let (block, offset) = rig.view.visible_anchor().unwrap();
+        assert_eq!(block, huge_sentence.block);
+        assert!(
+            offset <= huge_sentence.start,
+            "beginning visible: offset={offset}"
+        );
+    }
+
+    #[test]
+    fn mark_sentence_is_cleared_on_chapter_change_and_clear() {
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        rig.height = 500.0;
+        rig.plain();
+        let sentence = rig.view.speech_sentences().into_iter().next().unwrap();
+        rig.view.mark_sentence(Some(&sentence));
+        let (_, full) = rig.show(Vec::new());
+        assert!(!highlight_rects(&full, &rig.palette).is_empty());
+
+        // A stale sentence from another chapter draws nothing and never panics.
+        let stale = Sentence {
+            pause: crate::tts::sentence::Pause::Sentence,
+            block: 999,
+            start: 0,
+            end: 4,
+            text: "Nope".into(),
+        };
+        rig.view.mark_sentence(Some(&stale));
+        let (_, full) = rig.show(Vec::new());
+        assert!(highlight_rects(&full, &rig.palette).is_empty());
+
+        rig.view.mark_sentence(Some(&sentence));
+        let (_, full) = rig.show(Vec::new());
+        assert!(!highlight_rects(&full, &rig.palette).is_empty());
+
+        // clear() resets highlight and follow mode.
+        rig.view.follow_speech = false;
+        rig.view.clear();
+        assert!(rig.view.marked.is_none());
+        assert!(rig.view.follow_speech);
+
+        // Switching chapters drops the mark.
+        let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+        rig.height = 500.0;
+        rig.plain();
+        let sentence = rig.view.speech_sentences().into_iter().next().unwrap();
+        rig.view.mark_sentence(Some(&sentence));
+        rig.plain();
+        rig.view.follow_speech = false;
+        let book = sample_book();
+        let src = &book.chapters[0];
+        let parsed = parse_chapter(src);
+        let images = payload_for(&parsed, Some(&book));
+        rig.view.set_chapter(
+            &book.index.id,
+            &src.path,
+            parsed,
+            images,
+            StartPosition::ChapterStart,
+        );
+        assert!(rig.view.marked.is_none());
+        assert!(rig.view.follow_speech);
+        let (_, full) = rig.show(Vec::new());
+        assert!(highlight_rects(&full, &rig.palette).is_empty());
+    }
+}

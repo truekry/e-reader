@@ -1,0 +1,893 @@
+//! Read-aloud settings section: voice selection with punctuation pauses,
+//! dictionary preview with playback and the inline pronunciation dictionary.
+
+use eframe::egui::{
+    pos2, vec2, Align, Align2, Button, Color32, ComboBox, Frame, Id, Key, Label, Layout, Margin,
+    Modal, Rect, RichText, Role, ScrollArea, Sense, Slider, Spinner, Stroke, TextEdit, Ui,
+    WidgetInfo,
+};
+
+use super::settings::{column, panel, panel_title, parse_leading_number};
+use super::widgets::{nav_button, wrapped_label, Icon};
+use super::Chrome;
+use crate::model::{Action, Preferences};
+use crate::platform::{I18n, Palette};
+use crate::tts::dictionary::{self, Dictionary, Rule};
+use crate::tts::voices::Voice;
+use crate::tts::{Command as SpeechCommand, Playback, SpeechUi};
+
+/// Official Pocket TTS voice overview, opened only when the user activates the link.
+const VOICES_URL: &str =
+    "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/tree/main/languages";
+/// Upper bound for the sentence, line and paragraph pauses in milliseconds.
+const PAUSE_MAX_MS: u32 = 5000;
+
+/// Read-aloud controls: voice and pauses top left, preview top right (stacked
+/// on narrow windows), dictionary inline below over the full width.
+pub(super) fn controls(
+    ui: &mut Ui,
+    prefs: &mut Preferences,
+    i18n: &I18n,
+    palette: &Palette,
+    chrome: &mut Chrome,
+) {
+    let Chrome {
+        speech,
+        speech_info_open,
+        dictionary_draft: draft,
+        dictionary_synced: synced,
+        dictionary_test: test,
+        ..
+    } = chrome;
+
+    // First start with exactly one voice: preselect it. A missing earlier
+    // choice is never replaced silently.
+    if prefs.voice_id.is_none()
+        && !speech.scanning
+        && speech.catalog.unavailable.is_none()
+        && speech.catalog.voices.len() == 1
+    {
+        prefs.voice_id = Some(speech.catalog.voices[0].id.clone());
+    }
+    if *synced != speech.rules {
+        *draft = speech.rules.clone();
+        *synced = speech.rules.clone();
+    }
+
+    if ui.available_width() >= 860.0 {
+        let gap = 16.0;
+        let col_w = ((ui.available_width() - gap) * 0.5).max(120.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            column(ui, col_w, |ui| {
+                voice_panel(ui, prefs, i18n, palette, speech, speech_info_open);
+            });
+            column(ui, col_w, |ui| {
+                preview_panel(ui, prefs, i18n, palette, speech, test, draft);
+            });
+        });
+    } else {
+        voice_panel(ui, prefs, i18n, palette, speech, speech_info_open);
+        ui.add_space(12.0);
+        preview_panel(ui, prefs, i18n, palette, speech, test, draft);
+    }
+    ui.add_space(12.0);
+    dictionary_panel(ui, i18n, palette, draft, speech);
+
+    if *speech_info_open {
+        speech_info_popup(ui.ctx(), i18n, palette, speech, prefs, speech_info_open);
+    }
+}
+
+/// Fade a vertical volume slider into the chapter's bottom-right corner when
+/// the pointer approaches. `dragging` keeps it visible while the handle is
+/// moved outside the corner.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn chapter_volume(
+    ctx: &egui::Context,
+    chapter: Rect,
+    prefs: &Preferences,
+    i18n: &I18n,
+    palette: &Palette,
+    dragging: &mut bool,
+    actions: &mut Vec<Action>,
+) {
+    const BOX_WIDTH: f32 = 84.0;
+    let hot = Rect::from_min_max(
+        pos2(
+            (chapter.right() - 220.0).max(chapter.left()),
+            (chapter.bottom() - 250.0).max(chapter.top()),
+        ),
+        chapter.max,
+    );
+    let pointer_near = ctx
+        .input(|input| input.pointer.hover_pos())
+        .is_some_and(|pointer| hot.contains(pointer));
+    let open = ctx.animate_bool_with_time(
+        Id::unique("chapter-volume-fade"),
+        pointer_near || *dragging,
+        0.16,
+    );
+    if open <= 0.001 {
+        *dragging = false;
+        return;
+    }
+    let anchor = pos2(chapter.right() - 16.0, chapter.bottom() - 16.0);
+    let loud = i18n.tr("settings.volume_loud");
+    let quiet = i18n.tr("settings.volume_quiet");
+    let label = i18n.tr("settings.volume");
+    let response = egui::Area::new(Id::unique("chapter-volume"))
+        .order(egui::Order::Foreground)
+        .pivot(Align2::RIGHT_BOTTOM)
+        .fixed_pos(anchor)
+        .interactable(open > 0.01 || *dragging)
+        .show(ctx, |ui| {
+            ui.multiply_opacity(open);
+            Frame::new()
+                .fill(palette.panel)
+                .stroke(Stroke::new(1.0, palette.border))
+                .corner_radius(12)
+                .inner_margin(Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_min_width(BOX_WIDTH);
+                    ui.set_max_width(BOX_WIDTH);
+                    ui.vertical_centered(|ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        let title = ui.add(
+                            Label::new(RichText::new(&label).size(11.5).color(palette.muted))
+                                .selectable(false),
+                        );
+                        ui.add(
+                            Label::new(RichText::new(&loud).size(11.5).color(palette.muted))
+                                .selectable(false),
+                        );
+                        let mut volume = prefs.volume.min(100);
+                        let slider = ui
+                            .allocate_ui_with_layout(
+                                vec2(34.0, 116.0),
+                                Layout::top_down(Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().slider_width = 116.0;
+                                    ui.add(
+                                        Slider::new(&mut volume, 0..=100)
+                                            .vertical()
+                                            .show_value(false),
+                                    )
+                                    .labelled_by(title.id)
+                                },
+                            )
+                            .inner;
+                        if volume != prefs.volume {
+                            let mut next = prefs.clone();
+                            next.volume = volume;
+                            actions.push(Action::SetPreferences(next));
+                        }
+                        ui.add(
+                            Label::new(RichText::new(&quiet).size(11.5).color(palette.muted))
+                                .selectable(false),
+                        );
+                        slider
+                    })
+                    .inner
+                })
+                .inner
+        });
+    *dragging = response.inner.dragged();
+}
+
+/// Circled "i" button with hover tooltip, visible focus ring and keyboard
+/// activation (Enter/Space). `label` is also the accessible name.
+fn info_button(ui: &mut Ui, palette: &Palette, label: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let resp = resp.on_hover_text(label);
+    let activated = resp.clicked()
+        || (resp.has_focus()
+            && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)));
+    let hot = resp.hovered() || resp.has_focus();
+    let stroke = Stroke::new(
+        if resp.has_focus() { 2.0 } else { 1.4 },
+        if hot { palette.accent } else { palette.muted },
+    );
+    let painter = ui.painter();
+    let center = rect.center();
+    painter.circle(
+        center,
+        9.5,
+        if hot {
+            palette.selection
+        } else {
+            Color32::TRANSPARENT
+        },
+        stroke,
+    );
+    let glyph = if hot { palette.accent } else { palette.text };
+    painter.circle_filled(pos2(center.x, center.y - 4.2), 1.25, glyph);
+    painter.line_segment(
+        [
+            pos2(center.x, center.y - 1.4),
+            pos2(center.x, center.y + 4.6),
+        ],
+        Stroke::new(1.8, glyph),
+    );
+    activated
+}
+
+/// Localized display name for a model language tag; unknown tags are capitalised.
+pub(crate) fn language_label(i18n: &I18n, code: &str) -> String {
+    match code {
+        dictionary::LANGUAGE_ENGLISH => i18n.tr("settings.voice.language.english"),
+        dictionary::LANGUAGE_GERMAN => i18n.tr("settings.voice.language.german"),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        }
+    }
+}
+
+fn voice_label(i18n: &I18n, voice: &Voice, duplicate: bool) -> String {
+    let base = format!("{} · {}", language_label(i18n, &voice.language), voice.name);
+    if duplicate {
+        format!("{base} ({})", voice.id)
+    } else {
+        base
+    }
+}
+
+/// Case-folded comparison key with German umlauts folded to their base letters
+/// so "Ärger" sorts like "Arger" and "jürgen" between "anna" and "karl".
+fn sort_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().flat_map(char::to_lowercase) {
+        match c {
+            'ä' => out.push('a'),
+            'ö' => out.push('o'),
+            'ü' => out.push('u'),
+            'ß' => out.push_str("ss"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Voices sorted by their translated language name and voice name, with the
+/// index into `voices` and the menu label. Duplicate language/name pairs also
+/// show the stable id.
+pub(super) fn ordered_voice_labels(i18n: &I18n, voices: &[Voice]) -> Vec<(usize, String)> {
+    let mut order: Vec<usize> = (0..voices.len()).collect();
+    order.sort_by(|&a, &b| {
+        let va = &voices[a];
+        let vb = &voices[b];
+        sort_text(&language_label(i18n, &va.language))
+            .cmp(&sort_text(&language_label(i18n, &vb.language)))
+            .then_with(|| sort_text(&va.name).cmp(&sort_text(&vb.name)))
+            .then_with(|| va.id.cmp(&vb.id))
+    });
+    order
+        .into_iter()
+        .map(|index| {
+            let voice = &voices[index];
+            let lang = language_label(i18n, &voice.language);
+            let duplicate = voices
+                .iter()
+                .filter(|other| {
+                    other.name == voice.name && language_label(i18n, &other.language) == lang
+                })
+                .count()
+                > 1;
+            (index, voice_label(i18n, voice, duplicate))
+        })
+        .collect()
+}
+
+/// Slider for a pause in milliseconds (0..=5000) with typed value support.
+fn pause_slider(ui: &mut Ui, label_text: &str, value: &mut u32) {
+    *value = (*value).min(PAUSE_MAX_MS);
+    let label = ui.label(label_text);
+    ui.add(
+        Slider::new(value, 0..=PAUSE_MAX_MS)
+            .custom_formatter(|n, _| format!("{} ms", n.round() as i32))
+            .custom_parser(parse_leading_number),
+    )
+    .labelled_by(label.id);
+}
+
+/// Top left: voice selection, rescan and pause options. The circled "i" in the
+/// title row opens the installation status popup.
+fn voice_panel(
+    ui: &mut Ui,
+    prefs: &mut Preferences,
+    i18n: &I18n,
+    palette: &Palette,
+    speech: &mut SpeechUi,
+    info_open: &mut bool,
+) {
+    panel(ui, palette, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (bar, _) = ui.allocate_exact_size(vec2(3.5, 16.0), Sense::hover());
+            ui.painter().rect_filled(bar, 2.0, palette.accent);
+            ui.add(
+                Label::new(
+                    RichText::new(i18n.tr("settings.read_aloud_voices"))
+                        .size(15.5)
+                        .strong()
+                        .color(palette.text),
+                )
+                .selectable(false),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if info_button(ui, palette, &i18n.tr("settings.voice_info")) {
+                    *info_open = true;
+                }
+            });
+        });
+        ui.add_space(4.0);
+
+        let scanning = speech.scanning;
+        let ordered = ordered_voice_labels(i18n, &speech.catalog.voices);
+        let ids: Vec<String> = ordered
+            .iter()
+            .map(|(index, _)| speech.catalog.voices[*index].id.clone())
+            .collect();
+        let choose_label = i18n.tr("settings.read_aloud_choose");
+        let selected_text = prefs
+            .voice_id
+            .as_deref()
+            .and_then(|id| {
+                ids.iter()
+                    .position(|known| known == id)
+                    .map(|index| ordered[index].1.clone())
+            })
+            .unwrap_or_else(|| choose_label.clone());
+        let combo_width = ui.available_width().clamp(140.0, 420.0);
+        let mut picked: Option<String> = None;
+        let combo = ComboBox::from_id_salt("settings-voice-select")
+            .selected_text(selected_text.clone())
+            .width(combo_width)
+            .show_ui(ui, |ui| {
+                for ((_, label), id) in ordered.iter().zip(ids.iter()) {
+                    let selected = prefs.voice_id.as_deref() == Some(id.as_str());
+                    if ui.selectable_label(selected, label).clicked() {
+                        picked = Some(id.clone());
+                        ui.close();
+                    }
+                }
+            });
+        let combo_label = i18n.tr("settings.read_aloud_select");
+        combo.response.widget_info(|| {
+            let mut info = WidgetInfo::new(Role::ComboBox);
+            info.enabled = !scanning;
+            info.label = Some(combo_label.clone());
+            info.current_text_value = Some(selected_text.clone());
+            info
+        });
+        if let Some(id) = picked {
+            prefs.voice_id = Some(id);
+        }
+        if let Some(id) = prefs.voice_id.as_deref() {
+            if !scanning && !speech.catalog.voices.iter().any(|v| v.id == id) {
+                let message = i18n.tr_args("settings.read_aloud_missing", &[("id", id)]);
+                wrapped_label(ui, &message, palette.warning, true);
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let rescan = i18n.tr("settings.read_aloud_rescan");
+            if ui.add_enabled(!scanning, Button::new(rescan)).clicked() {
+                speech.command = Some(SpeechCommand::Scan);
+            }
+            if scanning {
+                ui.add(
+                    Label::new(
+                        RichText::new(i18n.tr("settings.read_aloud_scanning")).color(palette.muted),
+                    )
+                    .selectable(false),
+                );
+            }
+        });
+        let volume_label = i18n.tr("settings.volume");
+        let volume_label_id = ui
+            .horizontal(|ui| {
+                let label = ui.add(
+                    Label::new(RichText::new(&volume_label).color(palette.text)).selectable(false),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(format!("{} %", prefs.volume)).color(palette.muted),
+                        )
+                        .selectable(false),
+                    );
+                });
+                label.id
+            })
+            .inner;
+        let quiet = i18n.tr("settings.volume_quiet");
+        let loud = i18n.tr("settings.volume_loud");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add(Label::new(RichText::new(&quiet).color(palette.muted)).selectable(false));
+            let width = (ui.available_width() - 64.0).clamp(60.0, 260.0);
+            ui.spacing_mut().slider_width = width;
+            let slider = ui
+                .add(Slider::new(&mut prefs.volume, 0..=100).show_value(false))
+                .on_hover_text(&volume_label);
+            slider.labelled_by(volume_label_id);
+            ui.add(Label::new(RichText::new(&loud).color(palette.muted)).selectable(false));
+        });
+        if !scanning && speech.catalog.unavailable.is_none() && speech.catalog.voices.is_empty() {
+            wrapped_label(
+                ui,
+                &i18n.tr("settings.read_aloud_empty"),
+                palette.muted,
+                false,
+            );
+        }
+        if prefs.voice_id.is_none() && !scanning {
+            wrapped_label(
+                ui,
+                &i18n.tr("settings.read_aloud_none"),
+                palette.muted,
+                false,
+            );
+        }
+
+        ui.add_space(6.0);
+        let pause_sentence = i18n.tr("settings.pause_sentence");
+        pause_slider(ui, &pause_sentence, &mut prefs.sentence_pause_ms);
+        let pause_line = i18n.tr("settings.pause_line");
+        pause_slider(ui, &pause_line, &mut prefs.line_pause_ms);
+        let pause_paragraph = i18n.tr("settings.pause_paragraph");
+        pause_slider(ui, &pause_paragraph, &mut prefs.paragraph_pause_ms);
+    });
+}
+
+/// Installation status contents shared by the popup.
+fn status_contents(ui: &mut Ui, i18n: &I18n, palette: &Palette, speech: &SpeechUi) {
+    let languages_dir = speech.catalog.root.join("languages");
+    let folder_path = languages_dir.display().to_string();
+    let folder = i18n.tr_args(
+        "settings.read_aloud_folder",
+        &[("path", folder_path.as_str())],
+    );
+    wrapped_label(ui, &folder, palette.text, true);
+    if speech.languages_missing {
+        wrapped_label(
+            ui,
+            &i18n.tr("settings.read_aloud_create_folder"),
+            palette.warning,
+            false,
+        );
+    }
+    ui.add_space(4.0);
+    wrapped_label(
+        ui,
+        &i18n.tr("settings.read_aloud_instructions"),
+        palette.muted,
+        false,
+    );
+    wrapped_label(
+        ui,
+        &i18n.tr("settings.read_aloud_link_hint"),
+        palette.muted,
+        false,
+    );
+    ui.add_space(4.0);
+    let link_label = i18n.tr("settings.read_aloud_link");
+    let link =
+        ui.add(Button::new(RichText::new(link_label).color(palette.link).underline()).frame(false));
+    let link = link.on_hover_text(i18n.tr("settings.read_aloud_link_tooltip"));
+    if link.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(VOICES_URL));
+    }
+    if let Some(message) = speech.catalog.unavailable {
+        ui.add_space(6.0);
+        ui.add(
+            Label::new(
+                RichText::new(i18n.tr("settings.read_aloud_unavailable_title"))
+                    .strong()
+                    .color(palette.error),
+            )
+            .selectable(false),
+        );
+        wrapped_label(ui, &i18n.tr(message), palette.error, false);
+    }
+    if !speech.catalog.problems.is_empty() {
+        ui.add_space(6.0);
+        ui.add(
+            Label::new(
+                RichText::new(i18n.tr("settings.read_aloud_problems"))
+                    .strong()
+                    .color(palette.warning),
+            )
+            .selectable(false),
+        );
+        for (path, reason) in &speech.catalog.problems {
+            let line = format!("{}: {}", path.display(), i18n.tr(reason));
+            wrapped_label(ui, &line, palette.warning, true);
+        }
+    }
+}
+
+/// Closable installation status popup (backdrop click, Escape or button).
+fn speech_info_popup(
+    ctx: &egui::Context,
+    i18n: &I18n,
+    palette: &Palette,
+    speech: &SpeechUi,
+    prefs: &Preferences,
+    open: &mut bool,
+) {
+    let title = i18n.tr("settings.read_aloud_status_title");
+    let close_label = i18n.tr("notice.dismiss");
+    let width = (ctx.content_rect().width() - 48.0).clamp(240.0, 520.0);
+    let frame = Frame::new()
+        .fill(palette.panel)
+        .stroke(Stroke::new(1.0, palette.border))
+        .corner_radius(12)
+        .inner_margin(Margin::same(14));
+    let modal = Modal::new(Id::unique("speech-info-popup"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                ui.add(
+                    Label::new(
+                        RichText::new(&title)
+                            .size(15.5)
+                            .strong()
+                            .color(palette.text),
+                    )
+                    .selectable(false),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(Button::new(close_label)).clicked() {
+                        *open = false;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            let max_height = (ctx.content_rect().height() - 120.0).max(100.0);
+            ScrollArea::vertical()
+                .max_height(max_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if let Some(voice) = speech.selected(prefs) {
+                        let path = voice.path.display().to_string();
+                        let line =
+                            i18n.tr_args("settings.read_aloud_selected_path", &[("path", &path)]);
+                        wrapped_label(ui, &line, palette.muted, true);
+                    }
+                    status_contents(ui, i18n, palette, speech);
+                });
+        });
+    if modal.should_close() {
+        *open = false;
+    }
+}
+
+/// Top right: dictionary preview with an empty test sentence (no example, no
+/// hint), preview playback and the Stop button.
+fn preview_panel(
+    ui: &mut Ui,
+    prefs: &Preferences,
+    i18n: &I18n,
+    palette: &Palette,
+    speech: &mut SpeechUi,
+    test: &mut String,
+    draft: &[Rule],
+) {
+    panel(ui, palette, |ui| {
+        panel_title(ui, &i18n.tr("settings.dictionary_preview"), palette);
+        let test_label_text = i18n.tr("settings.dictionary_test");
+        let test_label = ui.label(&test_label_text);
+        let width = ui.available_width();
+        // Starts empty and shows no placeholder example.
+        let edit = ui.add(TextEdit::singleline(test).desired_width(width));
+        edit.labelled_by(test_label.id);
+        ui.add_space(6.0);
+        let book_line = i18n.tr_args(
+            "settings.dictionary_preview_book",
+            &[("text", test.as_str())],
+        );
+        wrapped_label(ui, &book_line, palette.text, false);
+        let validation = dictionary::validate(draft);
+        if validation.is_ok() {
+            for (key, code) in [
+                (
+                    "settings.dictionary_preview_english",
+                    dictionary::LANGUAGE_ENGLISH,
+                ),
+                (
+                    "settings.dictionary_preview_german",
+                    dictionary::LANGUAGE_GERMAN,
+                ),
+            ] {
+                let spoken = Dictionary::prepare(draft, code).apply(test);
+                let line = i18n.tr_args(key, &[("text", spoken.as_str())]);
+                wrapped_label(ui, &line, palette.text, false);
+            }
+        }
+        if let Err(key) = validation {
+            if !draft.is_empty() {
+                wrapped_label(ui, &i18n.tr(key), palette.error, false);
+            }
+        }
+        ui.add_space(8.0);
+
+        let has_voice = speech.selected(prefs).is_some();
+        let can_play = has_voice
+            && !speech.saving
+            && speech.dictionary_error.is_none()
+            && validation.is_ok()
+            && !test.trim().is_empty()
+            && speech.playback == Playback::Idle;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            let play_label = i18n.tr("settings.preview_play");
+            let tip = if has_voice {
+                &play_label
+            } else {
+                &i18n.tr("header.no_voice")
+            };
+            let play = ui
+                .add_enabled_ui(can_play, |ui| {
+                    nav_button(ui, palette, Icon::Play, &play_label, None, tip)
+                })
+                .inner;
+            if play.clicked() {
+                // Unsaved draft rules apply to the preview as edited.
+                speech.command = Some(SpeechCommand::Preview(test.clone(), draft.to_vec()));
+            }
+            let stop_label = i18n.tr("header.stop");
+            let stop = ui
+                .add_enabled_ui(speech.playback != Playback::Idle, |ui| {
+                    nav_button(ui, palette, Icon::Stop, &stop_label, None, &stop_label)
+                })
+                .inner;
+            if stop.clicked() {
+                speech.command = Some(SpeechCommand::Stop);
+            }
+            if matches!(speech.playback, Playback::Loading | Playback::Buffering) {
+                let status = if speech.playback == Playback::Loading {
+                    i18n.tr("header.voice_loading")
+                } else {
+                    i18n.tr("header.voice_buffering")
+                };
+                let spinner = ui.add(Spinner::new().size(16.0).color(palette.accent));
+                spinner
+                    .on_hover_text(&status)
+                    .accessible_name(status.clone());
+                ui.add(
+                    Label::new(RichText::new(status).size(13.0).color(palette.muted))
+                        .selectable(false),
+                );
+            }
+        });
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Dictionary: rules list with inline editing and save
+// ---------------------------------------------------------------------------
+
+fn rule_language_combo(ui: &mut Ui, index: usize, rule: &mut Rule, i18n: &I18n, width: f32) {
+    let current_label = match rule.language.as_deref() {
+        Some(code) => language_label(i18n, code),
+        None => i18n.tr("settings.dictionary_all_languages"),
+    };
+    let combo = ComboBox::from_id_salt(("settings-dict-language", index))
+        .selected_text(current_label.clone())
+        .width(width)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(
+                    rule.language.is_none(),
+                    i18n.tr("settings.dictionary_all_languages"),
+                )
+                .clicked()
+            {
+                rule.language = None;
+                ui.close();
+            }
+            let mut codes = vec![
+                dictionary::LANGUAGE_ENGLISH.to_owned(),
+                dictionary::LANGUAGE_GERMAN.to_owned(),
+            ];
+            if let Some(current) = rule.language.as_deref() {
+                if !codes.iter().any(|code| code == current) {
+                    codes.push(current.to_owned());
+                }
+            }
+            for code in codes {
+                let selected = rule.language.as_deref() == Some(code.as_str());
+                if ui
+                    .selectable_label(selected, language_label(i18n, &code))
+                    .clicked()
+                {
+                    rule.language = Some(code);
+                    ui.close();
+                }
+            }
+        });
+    let accessible_label = i18n.tr("settings.dictionary_language");
+    combo.response.widget_info(|| {
+        let mut info = WidgetInfo::new(Role::ComboBox);
+        info.label = Some(accessible_label.clone());
+        info.current_text_value = Some(current_label.clone());
+        info
+    });
+}
+
+fn rule_row(
+    ui: &mut Ui,
+    index: usize,
+    rule: &mut Rule,
+    wide: bool,
+    i18n: &I18n,
+    palette: &Palette,
+    remove: &mut Option<usize>,
+) {
+    Frame::new()
+        .fill(palette.panel_alt)
+        .stroke(Stroke::new(1.0, palette.border))
+        .corner_radius(10)
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let phrase_label_text = i18n.tr("settings.dictionary_phrase");
+            let spoken_label_text = i18n.tr("settings.dictionary_spoken");
+            let language_label_text = i18n.tr("settings.dictionary_language");
+            let case_text = i18n.tr("settings.dictionary_case_sensitive");
+            let delete_text = i18n.tr("settings.dictionary_delete");
+            // Validation messages above the row appear and disappear while typing.
+            let phrase_id = Id::unique(("dictionary-phrase", index));
+            let spoken_id = Id::unique(("dictionary-spoken", index));
+            if wide {
+                let field_w = ((ui.available_width() - 440.0) * 0.5).clamp(150.0, 300.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                    ui.vertical(|ui| {
+                        let label = ui.label(&phrase_label_text);
+                        let edit = ui.add(
+                            TextEdit::singleline(&mut rule.phrase)
+                                .id(phrase_id)
+                                .desired_width(field_w)
+                                .hint_text(&phrase_label_text),
+                        );
+                        edit.labelled_by(label.id);
+                    });
+                    ui.vertical(|ui| {
+                        let label = ui.label(&spoken_label_text);
+                        let edit = ui.add(
+                            TextEdit::singleline(&mut rule.spoken)
+                                .id(spoken_id)
+                                .desired_width(field_w)
+                                .hint_text(&spoken_label_text),
+                        );
+                        edit.labelled_by(label.id);
+                    });
+                    ui.vertical(|ui| {
+                        ui.label(&language_label_text);
+                        rule_language_combo(ui, index, rule, i18n, 140.0);
+                    });
+                    ui.vertical(|ui| {
+                        ui.add_space(18.0);
+                        ui.checkbox(&mut rule.case_sensitive, &case_text);
+                        if ui.add(Button::new(&delete_text)).clicked() {
+                            *remove = Some(index);
+                        }
+                    });
+                });
+            } else {
+                let label = ui.label(&phrase_label_text);
+                let width = ui.available_width();
+                let edit = ui.add(
+                    TextEdit::singleline(&mut rule.phrase)
+                        .id(phrase_id)
+                        .desired_width(width)
+                        .hint_text(&phrase_label_text),
+                );
+                edit.labelled_by(label.id);
+                ui.add_space(4.0);
+                let label = ui.label(&spoken_label_text);
+                let width = ui.available_width();
+                let edit = ui.add(
+                    TextEdit::singleline(&mut rule.spoken)
+                        .id(spoken_id)
+                        .desired_width(width)
+                        .hint_text(&spoken_label_text),
+                );
+                edit.labelled_by(label.id);
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    ui.label(&language_label_text);
+                    let combo_w = (ui.available_width() - 8.0).clamp(110.0, 200.0);
+                    rule_language_combo(ui, index, rule, i18n, combo_w);
+                });
+                ui.checkbox(&mut rule.case_sensitive, &case_text);
+                if ui.add(Button::new(&delete_text)).clicked() {
+                    *remove = Some(index);
+                }
+            }
+        });
+}
+
+/// Inline dictionary below the voice and preview columns, full width.
+fn dictionary_panel(
+    ui: &mut Ui,
+    i18n: &I18n,
+    palette: &Palette,
+    draft: &mut Vec<Rule>,
+    speech: &mut SpeechUi,
+) {
+    panel(ui, palette, |ui| {
+        panel_title(ui, &i18n.tr("settings.dictionary"), palette);
+        wrapped_label(
+            ui,
+            &i18n.tr("settings.dictionary_hint"),
+            palette.muted,
+            false,
+        );
+        ui.add_space(4.0);
+        let saving = speech.saving;
+        let validation = dictionary::validate(draft);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let add_label = i18n.tr("settings.dictionary_add");
+            if ui.add_enabled(!saving, Button::new(add_label)).clicked() {
+                draft.push(Rule::default());
+            }
+            let save_label = i18n.tr("settings.dictionary_save");
+            let can_save = !saving
+                && speech.dictionary_error.is_none()
+                && validation.is_ok()
+                && *draft != speech.rules;
+            if ui.add_enabled(can_save, Button::new(save_label)).clicked() {
+                speech.command = Some(SpeechCommand::Save(draft.clone()));
+            }
+            if saving {
+                ui.add(
+                    Label::new(
+                        RichText::new(i18n.tr("settings.dictionary_saving")).color(palette.muted),
+                    )
+                    .selectable(false),
+                );
+            }
+        });
+        if draft.is_empty() {
+            ui.add_space(4.0);
+            wrapped_label(
+                ui,
+                &i18n.tr("settings.dictionary_empty"),
+                palette.muted,
+                false,
+            );
+        }
+        if let Err(key) = validation {
+            if !draft.is_empty() {
+                wrapped_label(ui, &i18n.tr(key), palette.error, false);
+            }
+        }
+        if let Some(key) = speech.dictionary_error {
+            wrapped_label(ui, &i18n.tr(key), palette.error, false);
+        }
+        ui.add_space(4.0);
+        let wide_row = ui.available_width() >= 840.0;
+        let mut remove: Option<usize> = None;
+        ui.add_enabled_ui(!saving, |ui| {
+            for (index, rule) in draft.iter_mut().enumerate() {
+                rule_row(ui, index, rule, wide_row, i18n, palette, &mut remove);
+                ui.add_space(4.0);
+            }
+        });
+        if let Some(index) = remove {
+            draft.remove(index);
+        }
+    });
+}
