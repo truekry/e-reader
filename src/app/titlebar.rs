@@ -9,9 +9,10 @@ const HEIGHT: f32 = 40.;
 const BUTTON: f32 = 46.;
 
 impl ReaderApp {
-    pub(super) fn titlebar(&self, ui: &mut Ui) -> Rect {
+    pub(super) fn titlebar(&mut self, ui: &mut Ui) -> Rect {
         let ctx = ui.ctx().clone();
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let palette = self.palette;
         let labels = match self.i18n.language() {
             Language::De => ["Minimieren", "Maximieren", "Schließen", "Wiederherstellen"],
@@ -41,9 +42,10 @@ impl ReaderApp {
                 drag.max.x = bar.right() - BUTTON * 3.;
                 let response =
                     ui.interact(drag, ui.scope_id().with("drag"), Sense::click_and_drag());
-                if response.double_clicked() {
+                // Dragging and maximizing would leave the fullscreen view.
+                if !fullscreen && response.double_clicked() {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                } else if response.drag_started_by(PointerButton::Primary) {
+                } else if !fullscreen && response.drag_started_by(PointerButton::Primary) {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
                 let origin = bar.left_center();
@@ -70,7 +72,11 @@ impl ReaderApp {
                         bar.right_top() - vec2((3 - i) as f32 * BUTTON, 0.),
                         vec2(BUTTON, HEIGHT),
                     );
-                    let label = labels[if i == 1 && maximized { 3 } else { i }];
+                    let label = labels[if i == 1 && (maximized || fullscreen) {
+                        3
+                    } else {
+                        i
+                    }];
                     let r = ui
                         .interact(
                             rect.intersect(active),
@@ -98,7 +104,7 @@ impl ReaderApp {
                         0 => {
                             painter.hline(glyph.x_range(), glyph.center().y, stroke);
                         }
-                        1 if maximized => {
+                        1 if maximized || fullscreen => {
                             let back = glyph.translate(vec2(1., -1.)).shrink(1.);
                             painter.rect_stroke(back, 1., stroke, StrokeKind::Inside);
                             painter.rect(
@@ -118,7 +124,11 @@ impl ReaderApp {
                         }
                     }
                     if r.clicked() {
-                        ctx.send_viewport_cmd(command);
+                        if fullscreen && i == 1 {
+                            self.fullscreen.toggle(&ctx);
+                        } else {
+                            ctx.send_viewport_cmd(command);
+                        }
                     }
                 }
                 bar
@@ -160,7 +170,7 @@ impl ReaderApp {
 // An undecorated window has no native resize borders. Hand off to Windows on press.
 pub(super) fn resize(ctx: &egui::Context) {
     let Some((direction, cursor, pressed)) = ctx.input(|i| {
-        if i.viewport().maximized == Some(true) {
+        if i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true) {
             return None;
         }
         let (direction, cursor) = edge(i.content_rect(), i.pointer.hover_pos()?)?;

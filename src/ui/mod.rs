@@ -1,7 +1,9 @@
 //! Window chrome, navigation, settings page and start/error views.
 //! Owned by Subagent 3 (`src/ui/`).
 
+pub(crate) mod bookmarks;
 mod header;
+pub(crate) mod search;
 mod settings;
 mod shortcuts;
 mod sidebar;
@@ -58,6 +60,12 @@ pub type ReaderCallback<'a> =
 
 /// Transient chrome state (open settings page, expanded TOC nodes, ...).
 pub struct Chrome {
+    pub(crate) bookmarks: bookmarks::Bookmarks,
+    pub(crate) search: search::Search,
+    pub(crate) source: Option<crate::epub::EpubBook>,
+    pub(crate) destination: Option<crate::model::ReadingPosition>,
+    /// Whether the header is shown (fullscreen hides it until revealed).
+    bars_visible: bool,
     settings_open: bool,
     /// Expanded TOC node keys (`"0"`, `"0.2"`, ...).
     expanded_toc: HashSet<String>,
@@ -107,8 +115,22 @@ impl Default for Chrome {
 }
 
 impl Chrome {
+    pub(crate) fn tools_open(&self) -> bool {
+        self.search.is_open() || self.bookmarks.is_open()
+    }
+
+    pub(crate) fn close_tools(&mut self) {
+        self.search.close();
+        self.bookmarks.close();
+    }
+
     pub fn new() -> Self {
         Self {
+            bookmarks: Default::default(),
+            search: Default::default(),
+            source: None,
+            destination: None,
+            bars_visible: true,
             settings_open: false,
             expanded_toc: HashSet::new(),
             last_active_toc: None,
@@ -133,6 +155,11 @@ impl Chrome {
     /// Whether the settings page is open (global shortcuts are suppressed).
     pub fn settings_open(&self) -> bool {
         self.settings_open
+    }
+
+    /// Show or hide the header. Fullscreen hides it until the bars are revealed.
+    pub(crate) fn set_bars_visible(&mut self, visible: bool) {
+        self.bars_visible = visible;
     }
 
     pub(crate) fn speech_settings_open(&self) -> bool {
@@ -240,7 +267,8 @@ impl Chrome {
         let overlay_mode = sidebar_index.is_some() && sidebar::is_overlay(&ctx, state.prefs);
 
         // Escape closes the overlay sidebar (settings were handled above).
-        let escape = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let escape = overlay_mode
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let mut overlay_closed_now = false;
         if escape && overlay_mode {
             overlay_closed_now = true;
@@ -249,7 +277,7 @@ impl Chrome {
 
         let mut header_bottom = 0.0_f32;
 
-        if !matches!(state.phase, Phase::Start) {
+        if self.bars_visible && !matches!(state.phase, Phase::Start) {
             let outcome = header::show_header(ui, &state, &mut self.speech, &mut actions);
             header_bottom = outcome.rect.bottom();
             if outcome.open_settings {
@@ -265,6 +293,22 @@ impl Chrome {
 
         // Area below the header, used for the overlay sidebar.
         let content_region = ui.available_rect_before_wrap();
+        if let Some(book) = &self.source {
+            if let Some(hit) = self.search.show(ui, &state, book) {
+                let index = book.index();
+                if let Some(chapter) = index.chapters.get(hit.chapter) {
+                    self.destination = Some(crate::model::ReadingPosition {
+                        book_id: index.id.clone(),
+                        chapter: chapter.path.clone(),
+                        block: hit.block,
+                        char_offset: hit.start,
+                    });
+                }
+            }
+            if let Some(pos) = self.bookmarks.show(ui, &state) {
+                self.destination = Some(pos);
+            }
+        }
 
         // Docked TOC sidebar (wide windows) must be added before the central panel.
         let mut docked_rect = None;

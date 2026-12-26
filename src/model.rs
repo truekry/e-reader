@@ -214,6 +214,11 @@ pub enum ShortcutCommand {
     StopReading,
     VolumeDown,
     VolumeUp,
+    Search,
+    Bookmark,
+    NextMatch,
+    PreviousMatch,
+    ToggleFullscreen,
 }
 
 /// Keys that can be part of a binding. Kept independent of egui so the
@@ -234,6 +239,8 @@ pub enum BindingKey {
     Plus,
     Equals,
     Minus,
+    F3,
+    F11,
     A,
     B,
     C,
@@ -280,6 +287,8 @@ impl BindingKey {
             Self::Plus => "Plus",
             Self::Equals => "=",
             Self::Minus => "-",
+            Self::F3 => "F3",
+            Self::F11 => "F11",
             Self::A => "A",
             Self::B => "B",
             Self::C => "C",
@@ -312,9 +321,11 @@ impl BindingKey {
 
 /// One key combination: key plus required Ctrl/Alt and optional Shift.
 ///
-/// Matching ignores an extra Shift press unless `shift` is set (so `Ctrl+=`
-/// also works as `Ctrl++` on layouts where `+` needs Shift). [`Self::conflicts_with`]
-/// mirrors that rule.
+/// Two bindings claim the same key presses only when key, Ctrl, Alt and Shift
+/// all match, so `F3` and `Shift+F3` can coexist. A binding without Shift
+/// still matches an extra Shift press (so `Ctrl+=` works as `Ctrl++` on
+/// layouts where `+` needs Shift and Shift+PageDown keeps paging), unless an
+/// explicit Shift binding for the same key exists; that one wins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct KeyBinding {
     pub key: BindingKey,
@@ -354,6 +365,15 @@ impl KeyBinding {
         }
     }
 
+    pub const fn shift(key: BindingKey) -> Self {
+        Self {
+            key,
+            ctrl: false,
+            alt: false,
+            shift: true,
+        }
+    }
+
     /// Caption such as `Ctrl+O`, `Alt+Left` or `Page Down`.
     pub fn label(&self) -> String {
         let mut out = String::new();
@@ -375,13 +395,13 @@ impl KeyBinding {
         self.key == other.key
             && self.ctrl == other.ctrl
             && self.alt == other.alt
-            && (self.shift == other.shift || !self.shift || !other.shift)
+            && self.shift == other.shift
     }
 }
 
 impl ShortcutCommand {
     /// Canonical order: settings list, sanitize priority and matching order.
-    pub const ALL: [ShortcutCommand; 16] = [
+    pub const ALL: [ShortcutCommand; 21] = [
         Self::Library,
         Self::OpenFile,
         Self::ToggleContents,
@@ -398,6 +418,11 @@ impl ShortcutCommand {
         Self::StopReading,
         Self::VolumeDown,
         Self::VolumeUp,
+        Self::Search,
+        Self::Bookmark,
+        Self::NextMatch,
+        Self::PreviousMatch,
+        Self::ToggleFullscreen,
     ];
 
     /// Translation key of the command name.
@@ -419,6 +444,11 @@ impl ShortcutCommand {
             Self::StopReading => "shortcut.stop_reading",
             Self::VolumeDown => "shortcut.volume_down",
             Self::VolumeUp => "shortcut.volume_up",
+            Self::Search => "shortcut.search",
+            Self::Bookmark => "shortcut.bookmark",
+            Self::NextMatch => "shortcut.next_match",
+            Self::PreviousMatch => "shortcut.previous_match",
+            Self::ToggleFullscreen => "shortcut.toggle_fullscreen",
         }
     }
 
@@ -444,6 +474,11 @@ impl ShortcutCommand {
             Self::StopReading => vec![KeyBinding::ctrl(BindingKey::S)],
             Self::VolumeDown => vec![KeyBinding::ctrl(BindingKey::ArrowDown)],
             Self::VolumeUp => vec![KeyBinding::ctrl(BindingKey::ArrowUp)],
+            Self::Search => vec![KeyBinding::ctrl(BindingKey::F)],
+            Self::Bookmark => vec![KeyBinding::ctrl(BindingKey::B)],
+            Self::NextMatch => vec![KeyBinding::new(BindingKey::F3)],
+            Self::PreviousMatch => vec![KeyBinding::shift(BindingKey::F3)],
+            Self::ToggleFullscreen => vec![KeyBinding::new(BindingKey::F11)],
         }
     }
 }
@@ -756,6 +791,16 @@ pub enum Action {
     PositionReset,
     /// Settings window Escape/close request (no state change in the coordinator).
     CloseSettings,
+    /// Open the in-book search dialog.
+    Search,
+    /// Set a bookmark at the first visible text position.
+    Bookmark,
+    /// Jump to the next search match.
+    NextMatch,
+    /// Jump to the previous search match.
+    PreviousMatch,
+    /// Toggle fullscreen and restore the previous window view on exit.
+    ToggleFullscreen,
 }
 
 // ---------------------------------------------------------------------------
@@ -1341,6 +1386,26 @@ mod tests {
             kb.keys_for(ShortcutCommand::Library),
             &[KeyBinding::ctrl(BindingKey::L)]
         );
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::Search),
+            &[KeyBinding::ctrl(BindingKey::F)]
+        );
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::Bookmark),
+            &[KeyBinding::ctrl(BindingKey::B)]
+        );
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::NextMatch),
+            &[KeyBinding::new(BindingKey::F3)]
+        );
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::PreviousMatch),
+            &[KeyBinding::shift(BindingKey::F3)]
+        );
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::ToggleFullscreen),
+            &[KeyBinding::new(BindingKey::F11)]
+        );
 
         // No default binding claims the same key presses twice.
         let mut all = Vec::new();
@@ -1388,14 +1453,27 @@ mod tests {
             &[KeyBinding::new(BindingKey::Space)],
             "conflicting assignment must not change anything"
         );
-        // Shift is only significant when the binding requires it.
+        // Shift distinguishes bindings: F3 and Shift+F3 coexist, identical
+        // combinations still conflict.
         assert!(
             KeyBinding::ctrl(BindingKey::Equals).conflicts_with(&KeyBinding {
                 key: BindingKey::Equals,
                 ctrl: true,
                 alt: false,
+                shift: false,
+            })
+        );
+        assert!(
+            !KeyBinding::ctrl(BindingKey::Equals).conflicts_with(&KeyBinding {
+                key: BindingKey::Equals,
+                ctrl: true,
+                alt: false,
                 shift: true,
             })
+        );
+        assert!(!KeyBinding::new(BindingKey::F3).conflicts_with(&KeyBinding::shift(BindingKey::F3)));
+        assert!(
+            KeyBinding::shift(BindingKey::F3).conflicts_with(&KeyBinding::shift(BindingKey::F3))
         );
         assert!(!KeyBinding::ctrl(BindingKey::O).conflicts_with(&KeyBinding::alt(BindingKey::O)));
         // Clearing a slot shrinks the list; removing past the end is a no-op.
@@ -1477,6 +1555,58 @@ mod tests {
         let before = kb.clone();
         kb.sanitize();
         assert_eq!(kb, before);
+    }
+
+    #[test]
+    fn update_from_0_5_keeps_custom_bindings_and_adds_new_defaults() {
+        // A 0.5 state: only the old commands, custom bindings, one unbound command.
+        let old = r#"{"keyboard": {"entries": [
+            {"command": "OpenFile", "keys": [{"key": "K", "ctrl": true}]},
+            {"command": "ToggleContents", "keys": [{"key": "F", "ctrl": true}]},
+            {"command": "PageDown", "keys": []}
+        ]}}"#;
+        let mut prefs: Preferences = serde_json::from_str(old).unwrap();
+        prefs.sanitize();
+
+        // Existing choices survive the update.
+        assert_eq!(
+            prefs.keyboard.keys_for(ShortcutCommand::OpenFile),
+            &[KeyBinding::ctrl(BindingKey::K)]
+        );
+        assert_eq!(
+            prefs.keyboard.keys_for(ShortcutCommand::ToggleContents),
+            &[KeyBinding::ctrl(BindingKey::F)]
+        );
+        assert!(prefs
+            .keyboard
+            .keys_for(ShortcutCommand::PageDown)
+            .is_empty());
+        // A new default that the user already occupied stays free; the old
+        // command keeps Ctrl+F.
+        assert!(prefs.keyboard.keys_for(ShortcutCommand::Search).is_empty());
+        // All other new commands get their factory bindings.
+        assert_eq!(
+            prefs.keyboard.keys_for(ShortcutCommand::Bookmark),
+            &[KeyBinding::ctrl(BindingKey::B)]
+        );
+        assert_eq!(
+            prefs.keyboard.keys_for(ShortcutCommand::NextMatch),
+            &[KeyBinding::new(BindingKey::F3)]
+        );
+        assert_eq!(
+            prefs.keyboard.keys_for(ShortcutCommand::PreviousMatch),
+            &[KeyBinding::shift(BindingKey::F3)]
+        );
+        assert_eq!(
+            prefs.keyboard.keys_for(ShortcutCommand::ToggleFullscreen),
+            &[KeyBinding::new(BindingKey::F11)]
+        );
+        // Missing old commands fall back to their defaults.
+        assert_eq!(
+            prefs.keyboard.keys_for(ShortcutCommand::Library),
+            &[KeyBinding::ctrl(BindingKey::L)]
+        );
+        assert_eq!(prefs.keyboard.entries.len(), ShortcutCommand::ALL.len());
     }
 
     #[test]

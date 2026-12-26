@@ -620,7 +620,8 @@ fn long_title_truncates_in_narrow_header() {
         "full title is exposed as accessible name"
     );
 
-    let mut wide = Harness::new(1200.0, 700.0);
+    // Fullscreen and the always-present contents button take header space.
+    let mut wide = Harness::new(1500.0, 700.0);
     let r = wide.warm(&scene, 4);
     let texts = text_shapes(&r.shapes);
     let title = texts
@@ -629,7 +630,7 @@ fn long_title_truncates_in_narrow_header() {
         .expect("title is drawn");
     assert!(!title.elided, "wide window shows the full title");
     assert!(
-        (title.rect.center().x - 600.0).abs() < 90.0,
+        (title.rect.center().x - 750.0).abs() < 90.0,
         "title is roughly centred: {:?}",
         title.rect
     );
@@ -749,6 +750,46 @@ fn active_toc_change_auto_expands_ancestors() {
 }
 
 #[test]
+fn fullscreen_stays_between_speech_and_settings_at_minimum_width() {
+    use crate::tts::Playback;
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    for language in [Language::De, Language::En, Language::Fr, Language::Es] {
+        let mut h = Harness::new(360., 420.);
+        h.prefs.sidebar_open = false;
+        h.i18n = I18n::load(LanguagePref::System, language);
+        for playback in [
+            Playback::Idle,
+            Playback::Loading,
+            Playback::Playing,
+            Playback::Paused,
+        ] {
+            h.chrome.speech.playback = playback;
+            let r = h.warm(&scene, 4);
+            let list = nodes(&r.ak, r.ppp);
+            let rect = |key| only_button(&list, &h.i18n.tr(key)).rect.unwrap();
+            let speak = rect(if playback == Playback::Idle {
+                "header.read_aloud"
+            } else {
+                "header.stop"
+            });
+            let full = rect("fullscreen.button");
+            let settings = rect("header.settings_tooltip");
+            assert!(
+                speak.right() <= full.left()
+                    && full.right() <= settings.left()
+                    && settings.right() <= 360.5,
+                "{language:?} {playback:?}: {speak:?} {full:?} {settings:?}"
+            );
+            assert_eq!(
+                h.click(&scene, full.center()).actions,
+                vec![Action::ToggleFullscreen]
+            );
+        }
+    }
+}
+
+#[test]
 fn header_navigation_buttons_and_settings_entry() {
     let book = sample_book();
     let index = &book.index;
@@ -795,15 +836,16 @@ fn header_navigation_buttons_and_settings_entry() {
 }
 
 #[test]
-fn single_chapter_without_toc_has_no_extra_chrome() {
+fn single_chapter_without_toc_still_has_bookmark_access() {
     let mut index = sample_book().index;
     index.chapters.truncate(1);
     index.toc = None;
     let mut h = Harness::new(1000.0, 720.0);
+    h.prefs.sidebar_open = false;
     let scene = Scene::reading(&index, 0);
     let r = h.warm(&scene, 3);
     let list = nodes(&r.ak, r.ppp);
-    assert!(by_label(&list, "Contents").is_empty());
+    assert!(!by_label(&list, "Contents").is_empty());
     assert!(by_label(&list, "Previous chapter").is_empty());
     assert!(by_label(&list, "Next chapter").is_empty());
     let call = r.reader_calls.last().unwrap();
@@ -1261,7 +1303,7 @@ fn keyboard_focus_and_activation() {
     let r = h.frame(key_events(Key::Enter), &scene);
     assert_eq!(r.actions, vec![Action::OpenDialog]);
 
-    // Overlay: initial focus is the close button; Tab moves to the first TOC
+    // Overlay: initial focus is the close button; Tab crosses both tabs to the first TOC
     // row, which shows an accent focus ring; Enter jumps.
     let book = sample_book();
     let index = &book.index;
@@ -1274,6 +1316,12 @@ fn keyboard_focus_and_activation() {
         .find(|n| n.focused)
         .expect("overlay close button focused");
     assert_eq!(focused.label.as_deref(), Some("Close contents"));
+    for tab in ["Table of contents", "Bookmarks"] {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        assert!(nodes(&r.ak, r.ppp)
+            .iter()
+            .any(|n| n.focused && n.label.as_deref() == Some(tab)));
+    }
     let r = h.frame(key_events(Key::Tab), &scene);
     let list = nodes(&r.ak, r.ppp);
     let focused = list

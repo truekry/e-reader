@@ -1,8 +1,10 @@
 //! egui glue for the configurable keyboard shortcuts stored in `Preferences`.
 //!
-//! Matching rules: Ctrl and Alt must match exactly; Shift only matters when
-//! the binding asks for it (so `Ctrl+=` still works as `Ctrl++` on layouts
-//! where `+` needs Shift, and Shift+PageDown keeps paging).
+//! Matching rules: Ctrl and Alt must match exactly. A binding without Shift
+//! still matches an extra Shift press (so `Ctrl+=` works as `Ctrl++` on
+//! layouts where `+` needs Shift and Shift+PageDown keeps paging), unless a
+//! binding with an explicit Shift for the same key exists; that one wins (so
+//! `F3` and `Shift+F3` can both be bound).
 
 use eframe::egui::{self, Event, InputState, Key};
 
@@ -34,6 +36,8 @@ pub fn key_to_binding_key(key: Key) -> Option<BindingKey> {
         Key::Plus => BindingKey::Plus,
         Key::Equals => BindingKey::Equals,
         Key::Minus => BindingKey::Minus,
+        Key::F3 => BindingKey::F3,
+        Key::F11 => BindingKey::F11,
         Key::A => BindingKey::A,
         Key::B => BindingKey::B,
         Key::C => BindingKey::C,
@@ -81,6 +85,8 @@ pub fn binding_key_to_egui(key: BindingKey) -> Key {
         BindingKey::Plus => Key::Plus,
         BindingKey::Equals => Key::Equals,
         BindingKey::Minus => Key::Minus,
+        BindingKey::F3 => Key::F3,
+        BindingKey::F11 => Key::F11,
         BindingKey::A => Key::A,
         BindingKey::B => Key::B,
         BindingKey::C => Key::C,
@@ -136,6 +142,27 @@ fn binding_pressed(input: &InputState, binding: &KeyBinding, allow_repeat: bool)
     })
 }
 
+/// Whether an explicit Shift binding of any command claims the same combination
+/// as the Shift-neutral `binding`, so a plain `F3` does not fire on `Shift+F3`.
+fn explicit_shift_claims(
+    input: &InputState,
+    shortcuts: &KeyboardShortcuts,
+    binding: &KeyBinding,
+) -> bool {
+    if binding.shift {
+        return false;
+    }
+    shortcuts.entries.iter().any(|entry| {
+        entry.keys.iter().any(|other| {
+            other.shift
+                && other.key == binding.key
+                && other.ctrl == binding.ctrl
+                && other.alt == binding.alt
+                && binding_pressed(input, other, true)
+        })
+    })
+}
+
 /// Whether any binding of `command` was triggered in this frame's input.
 pub fn command_pressed(
     input: &InputState,
@@ -144,10 +171,10 @@ pub fn command_pressed(
 ) -> bool {
     use ShortcutCommand::{PauseReading, StartReading, StopReading};
     let allow_repeat = !matches!(command, StartReading | PauseReading | StopReading);
-    shortcuts
-        .keys_for(command)
-        .iter()
-        .any(|binding| binding_pressed(input, binding, allow_repeat))
+    shortcuts.keys_for(command).iter().any(|binding| {
+        binding_pressed(input, binding, allow_repeat)
+            && !explicit_shift_claims(input, shortcuts, binding)
+    })
 }
 
 /// All commands triggered this frame, in [`ShortcutCommand::ALL`] order.
@@ -328,6 +355,8 @@ mod tests {
             BindingKey::Plus,
             BindingKey::Equals,
             BindingKey::Minus,
+            BindingKey::F3,
+            BindingKey::F11,
             BindingKey::A,
             BindingKey::B,
             BindingKey::C,
@@ -432,6 +461,28 @@ mod tests {
         assert_eq!(
             press(&ctx, Key::ArrowUp, Modifiers::NONE),
             vec![ShortcutCommand::LineUp]
+        );
+        assert_eq!(press(&ctx, Key::F, ctrl), vec![ShortcutCommand::Search]);
+        assert_eq!(press(&ctx, Key::B, ctrl), vec![ShortcutCommand::Bookmark]);
+        assert_eq!(
+            press(&ctx, Key::F3, Modifiers::NONE),
+            vec![ShortcutCommand::NextMatch]
+        );
+        assert_eq!(
+            press(
+                &ctx,
+                Key::F3,
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::NONE
+                }
+            ),
+            vec![ShortcutCommand::PreviousMatch],
+            "explicit Shift binding wins over shift-neutral F3"
+        );
+        assert_eq!(
+            press(&ctx, Key::F11, Modifiers::NONE),
+            vec![ShortcutCommand::ToggleFullscreen]
         );
 
         // Modifiers must match: Ctrl+O is not Alt+O or plain O, Ctrl+Alt+O is not Ctrl+O.
@@ -585,7 +636,32 @@ mod tests {
             capture(&ctx, vec![key_event(Key::Delete, true, none)]),
             Some(Capture::Clear)
         );
-        // Function keys are not part of the bindable key set.
+        // Only F3 and F11 are bindable function keys.
+        assert_eq!(
+            capture(&ctx, vec![key_event(Key::F3, true, none)]),
+            Some(Capture::Key(KeyBinding::new(BindingKey::F3)))
+        );
+        assert_eq!(
+            capture(
+                &ctx,
+                vec![
+                    key_event(Key::F3, false, none),
+                    key_event(
+                        Key::F3,
+                        true,
+                        Modifiers {
+                            shift: true,
+                            ..Modifiers::NONE
+                        }
+                    )
+                ]
+            ),
+            Some(Capture::Key(KeyBinding::shift(BindingKey::F3)))
+        );
+        assert_eq!(
+            capture(&ctx, vec![key_event(Key::F11, true, none)]),
+            Some(Capture::Key(KeyBinding::new(BindingKey::F11)))
+        );
         assert_eq!(capture(&ctx, vec![key_event(Key::F5, true, none)]), None);
     }
 }

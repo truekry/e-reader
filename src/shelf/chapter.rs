@@ -7,18 +7,33 @@ use egui::{
     ViewportCommand,
 };
 
-pub(crate) fn gesture(ui: &mut Ui, language: Language) -> bool {
+pub(crate) fn document_id() -> Id {
+    Id::unique("chapter-actions")
+}
+
+pub(crate) fn gesture(
+    ui: &mut Ui,
+    i18n: &crate::platform::I18n,
+    actions: &mut Vec<crate::model::Action>,
+) -> bool {
+    use crate::model::Action;
     let mut area = ui.available_rect_before_wrap();
     area.max.x -= ui.spacing().scroll.bar_width + 5.;
-    let response = ui.interact(
-        area,
-        ui.make_persistent_id("chapter-actions"),
-        Sense::click(),
-    );
-    let label = strings(language).edit_chapter;
+    let response = ui.interact(area, document_id(), Sense::click());
+    let label = strings(i18n.language()).edit_chapter;
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let mut edit = response.double_clicked();
     response.context_menu(|ui| {
+        for (key, action) in [
+            ("search.open", Action::Search),
+            ("bookmark.add", Action::Bookmark),
+        ] {
+            if ui.button(i18n.tr(key)).clicked() {
+                actions.push(action);
+                ui.close();
+            }
+        }
+        ui.separator();
         if ui.button(label).clicked() {
             edit = true;
             ui.close();
@@ -258,7 +273,9 @@ mod tests {
         let mut edit = false;
         let full = ctx.run_ui(input(events), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                edit |= gesture(ui, Language::En);
+                let i18n =
+                    crate::platform::I18n::load(crate::model::LanguagePref::En, Language::En);
+                edit |= gesture(ui, &i18n, &mut Vec::new());
             });
         });
         let mut rects = Vec::new();

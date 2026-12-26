@@ -4,10 +4,10 @@ use eframe::egui::{self, vec2, Align, Label, Layout, RichText, Spinner, Stroke, 
 
 use crate::model::{Action, Preferences, ShortcutCommand};
 use crate::platform::shortcuts::first_binding_label;
-use crate::platform::I18n;
+use crate::platform::{I18n, Palette};
 use crate::tts::{Command as SpeechCommand, Playback, SpeechUi};
 
-use super::widgets::{glyph_button, icon_button, nav_button, Icon};
+use super::widgets::{glyph_button, icon_button, lerp_color, nav_button, with_alpha, Icon};
 use super::ChromeState;
 
 pub(crate) struct HeaderOutcome {
@@ -111,6 +111,75 @@ fn voice_controls(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechUi, w
     }
 }
 
+/// Fullscreen toggle painted like the header icon buttons: corner brackets
+/// point outward in window mode and inward in fullscreen.
+fn fullscreen_button(
+    ui: &mut Ui,
+    palette: &Palette,
+    name: &str,
+    tip: &str,
+    active: bool,
+) -> egui::Response {
+    let (_id, rect) = ui.allocate_space(vec2(32.0, 32.0));
+    let id = ui.make_persistent_id(("fullscreen-button", name));
+    let resp = ui
+        .interact(rect, id, egui::Sense::click())
+        .on_hover_text(tip);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, name));
+    let hot = resp.hovered() || resp.has_focus();
+    let held = resp.is_pointer_button_down_on();
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(resp.id.with("hover"), hot, 0.12);
+    let painter = ui.painter();
+    let radius = egui::CornerRadius::same(8);
+    if active || held || t > 0.0 {
+        let fill = if active || held {
+            palette.selection
+        } else {
+            lerp_color(palette.panel, palette.selection, t)
+        };
+        painter.rect_filled(rect, radius, fill);
+    }
+    if active {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            radius,
+            Stroke::new(1.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    } else if t > 0.0 {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            radius,
+            Stroke::new(1.0, with_alpha(palette.accent, (t * 220.0) as u8)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            radius,
+            Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if active {
+        palette.accent
+    } else {
+        lerp_color(palette.muted, palette.text, t)
+    };
+    let stroke = Stroke::new(1.6, color);
+    let c = rect.center();
+    let (corner, arm) = if active { (2.0, 3.6) } else { (5.6, -3.6) };
+    for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let p = c + vec2(sx * corner, sy * corner);
+        painter.line_segment([p, p + vec2(sx * arm, 0.0)], stroke);
+        painter.line_segment([p, p + vec2(0.0, sy * arm)], stroke);
+    }
+    resp
+}
+
 /// Render the top panel. Returns its outer rect and whether the settings
 /// button was activated.
 pub(crate) fn show_header(
@@ -159,26 +228,24 @@ pub(crate) fn show_header(
                     actions.push(Action::Library);
                 }
 
-                if let Some((index, _)) = reading {
-                    if index.has_toc() {
-                        let contents_tip = command_tooltip(
-                            i18n,
-                            state.prefs,
-                            ShortcutCommand::ToggleContents,
-                            "header.contents_tooltip_plain",
-                            "header.contents_tooltip_shortcut",
-                        );
-                        let contents = nav_button(
-                            ui,
-                            palette,
-                            Icon::Contents,
-                            &i18n.tr("header.contents"),
-                            Some(state.prefs.sidebar_open),
-                            &contents_tip,
-                        );
-                        if contents.clicked() {
-                            actions.push(Action::ToggleSidebar);
-                        }
+                if reading.is_some() {
+                    let contents_tip = command_tooltip(
+                        i18n,
+                        state.prefs,
+                        ShortcutCommand::ToggleContents,
+                        "header.contents_tooltip_plain",
+                        "header.contents_tooltip_shortcut",
+                    );
+                    let contents = nav_button(
+                        ui,
+                        palette,
+                        Icon::Contents,
+                        &i18n.tr("header.contents"),
+                        Some(state.prefs.sidebar_open),
+                        &contents_tip,
+                    );
+                    if contents.clicked() {
+                        actions.push(Action::ToggleSidebar);
                     }
                 }
 
@@ -221,6 +288,28 @@ pub(crate) fn show_header(
                     );
                     if settings.clicked() {
                         open_settings = true;
+                    }
+
+                    if reading.is_some() {
+                        let fullscreen_tip = command_tooltip(
+                            i18n,
+                            state.prefs,
+                            ShortcutCommand::ToggleFullscreen,
+                            "fullscreen.tooltip_plain",
+                            "fullscreen.tooltip_shortcut",
+                        );
+                        let fullscreen =
+                            ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+                        let button = fullscreen_button(
+                            ui,
+                            palette,
+                            &i18n.tr("fullscreen.button"),
+                            &fullscreen_tip,
+                            fullscreen,
+                        );
+                        if button.clicked() {
+                            actions.push(Action::ToggleFullscreen);
+                        }
                     }
 
                     if reading.is_some() {

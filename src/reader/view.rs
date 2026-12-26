@@ -607,6 +607,9 @@ impl SmoothScroll {
 
 /// Stateful reading surface.
 pub struct ReaderView {
+    /// Active search hit as `(block, start, end)` in plain-text character
+    /// offsets; highlighted in addition to the spoken sentence.
+    pub(crate) search_hit: Option<(usize, usize, usize)>,
     loaded: bool,
     book_id: String,
     chapter_path: String,
@@ -638,6 +641,7 @@ impl Default for ReaderView {
 impl ReaderView {
     pub fn new() -> Self {
         Self {
+            search_hit: None,
             loaded: false,
             book_id: String::new(),
             chapter_path: String::new(),
@@ -659,6 +663,26 @@ impl ReaderView {
         }
     }
 
+    pub(crate) fn parsed(&self) -> &ParsedChapter {
+        &self.parsed
+    }
+
+    /// Jump to `(block, char_offset)` (search hits, bookmarks, ...). A manual
+    /// jump ends speech follow mode so a newly spoken sentence is highlighted
+    /// but no longer pulls the view away from the chosen place.
+    pub(crate) fn seek(&mut self, block: usize, char_offset: usize) {
+        self.follow_speech = false;
+        self.reveal_marked = false;
+        self.scroll_anim = None;
+        if let Some(layout) = &self.layout {
+            let max_scroll = (layout.total_height - self.viewport_h).max(0.0);
+            self.scroll = layout.scroll_for_offset(block, char_offset).min(max_scroll);
+        } else {
+            self.pending_start = PendingScroll::Saved { block, char_offset };
+            self.needs_start = true;
+        }
+    }
+
     /// Force the next `show` call to rebuild the layout with the current
     /// palette (the reading position is captured and restored).
     pub fn invalidate_layout(&mut self) {
@@ -667,6 +691,7 @@ impl ReaderView {
     }
 
     pub fn clear(&mut self) {
+        self.search_hit = None;
         self.loaded = false;
         self.book_id.clear();
         self.chapter_path.clear();
@@ -709,6 +734,7 @@ impl ReaderView {
         self.chapter_path = chapter_path.to_owned();
         self.parsed = parsed;
         self.loaded = true;
+        self.search_hit = None;
 
         // Free textures and payloads of the previous chapter.
         self.images.clear();
@@ -1203,6 +1229,7 @@ impl ReaderView {
 
         let scroll_offset = self.scroll;
         let marked = self.marked.as_ref();
+        let search_hit = self.search_hit;
         let layout = self.layout.as_ref().expect("layout was built above");
         let output = egui::ScrollArea::vertical()
             .id_salt("reader-scroll")
@@ -1289,6 +1316,17 @@ impl ReaderView {
                                     egui::StrokeKind::Inside,
                                 );
                             }
+                        }
+                    }
+                    // Active search hit: temporary highlight in addition to
+                    // the spoken sentence highlight above.
+                    if let Some((lo, hi)) = search_hit
+                        .filter(|hit| hit.0 == bi)
+                        .map(|(_, lo, hi)| (lo, hi))
+                    {
+                        for rect in block_sentence_rects(block, lo, hi, view_top, view_bottom) {
+                            let rect = rect.translate(Vec2::new(col_left, content_top));
+                            painter.rect_filled(rect, 2.0, palette.warning.gamma_multiply(0.32));
                         }
                     }
                     if let Some(galley) = &block.galley {
@@ -3898,5 +3936,123 @@ mod tests {
         assert!(rig.view.follow_speech);
         let (_, full) = rig.show(Vec::new());
         assert!(highlight_rects(&full, &rig.palette).is_empty());
+    }
+
+    #[test]
+    fn search_seek_disables_follow_and_highlights_hit_beside_spoken_sentence() {
+        let body = &format!(
+            "<p>Erster Absatz mit einem Satz.</p><p>Zweiter Absatz mit einem weiteren Satz. {}</p>",
+            "Genug Text zum Scrollen. ".repeat(120)
+        );
+        let mut rig = Rig::synthetic(body, StartPosition::ChapterStart);
+        rig.plain();
+        assert_eq!(rig.view.parsed().blocks.len(), 2);
+
+        // Manual seek jumps to the block and switches speech follow off.
+        rig.view.follow_speech = true;
+        rig.view.seek(1, 0);
+        assert!(!rig.view.follow_speech);
+        assert!(!rig.view.reveal_marked);
+        assert!(rig.view.scroll_anim.is_none());
+        let expected = rig.layout().scroll_for_offset(1, 0);
+        assert!((rig.view.scroll - expected).abs() < 0.01);
+        let position = rig.view.current_position().expect("position");
+        assert_eq!(position.book_id, "test-book");
+        assert_eq!(position.chapter, "OEBPS/text/ch.xhtml");
+        assert_eq!((position.block, position.char_offset), (1, 0));
+
+        // Spoken sentence and search hit are highlighted together.
+        let spoken = Sentence {
+            block: 1,
+            start: 0,
+            end: 7,
+            text: "Zweiter".to_owned(),
+            pause: crate::tts::sentence::Pause::Sentence,
+        };
+        let hit_range = Sentence {
+            block: 1,
+            start: 8,
+            end: 14,
+            text: "Absatz".to_owned(),
+            pause: crate::tts::sentence::Pause::Sentence,
+        };
+        rig.view.search_hit = Some((1, 8, 14));
+        rig.view.mark_sentence(Some(&spoken));
+        assert!(!rig.view.reveal_marked, "manual seek keeps follow off");
+        let scroll_before = rig.view.scroll;
+        let (_, full) = rig.show(Vec::new());
+        assert!(
+            (rig.view.scroll - scroll_before).abs() < 0.01,
+            "a spoken sentence does not undo the manual seek"
+        );
+        assert_highlight_matches(&rig, &full, &spoken);
+
+        let hit_color = rig.palette.warning.gamma_multiply(0.32);
+        let mut hits: Vec<Rect> = full
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r) if r.fill == hit_color => Some(r.rect),
+                _ => None,
+            })
+            .collect();
+        let mut expected_hits: Vec<Rect> = expected_sentence_rects(rig.layout(), &hit_range)
+            .into_iter()
+            .filter(|r| {
+                r.max.y >= rig.view.scroll && r.min.y <= rig.view.scroll + rig.view.viewport_h
+            })
+            .map(|r| r.translate(Vec2::new(rig.col_left(), -rig.view.scroll)))
+            .collect();
+        let order = |a: &Rect, b: &Rect| {
+            a.min
+                .y
+                .total_cmp(&b.min.y)
+                .then(a.min.x.total_cmp(&b.min.x))
+        };
+        hits.sort_by(order);
+        expected_hits.sort_by(order);
+        assert!(!expected_hits.is_empty());
+        assert_eq!(
+            hits.len(),
+            expected_hits.len(),
+            "search hit highlight lines: {hits:?}"
+        );
+        for (actual, expected) in hits.iter().zip(expected_hits.iter()) {
+            assert!(
+                approx_rect(*actual, *expected),
+                "{actual:?} != {expected:?}"
+            );
+        }
+
+        // Seeking before the first layout starts at the requested place.
+        let parsed = parse_doc(body);
+        let mut fresh = ReaderView::new();
+        fresh.set_chapter(
+            "test-book",
+            "OEBPS/text/ch.xhtml",
+            parsed,
+            ImagePayload::new(),
+            StartPosition::ChapterStart,
+        );
+        fresh.seek(1, 0);
+        assert!(!fresh.follow_speech);
+        let mut rig = Rig::synthetic(body, StartPosition::ChapterStart);
+        rig.view = fresh;
+        rig.plain();
+        assert_eq!(rig.view.current_position().unwrap().block, 1);
+
+        // Chapter switch and clear drop the search highlight.
+        rig.view.search_hit = Some((1, 0, 6));
+        rig.view.set_chapter(
+            "test-book",
+            "OEBPS/text/ch2.xhtml",
+            parse_doc("<p>Neu.</p>"),
+            ImagePayload::new(),
+            StartPosition::ChapterStart,
+        );
+        assert!(rig.view.search_hit.is_none());
+        rig.view.search_hit = Some((0, 0, 3));
+        rig.view.clear();
+        assert!(rig.view.search_hit.is_none());
     }
 }

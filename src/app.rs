@@ -25,6 +25,7 @@ use crate::shelf::chapter::{self, Editor};
 use crate::shelf::{Command, Shelf};
 use crate::ui::{Chrome, ChromeState, Phase};
 mod collection;
+mod fullscreen;
 mod speech;
 mod titlebar;
 use collection::file_dialog;
@@ -228,6 +229,7 @@ pub struct ReaderApp {
     palette_apply_pending: bool,
     font_apply_pending: bool,
     chrome: Chrome,
+    fullscreen: fullscreen::Fullscreen,
     speech: Option<speech::Session>,
     speech_seq: u64,
     reader: ReaderView,
@@ -306,6 +308,7 @@ impl ReaderApp {
             palette_apply_pending: false,
             font_apply_pending: false,
             chrome: Chrome::new(),
+            fullscreen: fullscreen::Fullscreen::default(),
             speech: None,
             speech_seq: 0,
             reader: ReaderView::new(),
@@ -680,6 +683,11 @@ impl ReaderApp {
             parsed,
             images,
         } = chapter;
+        self.chrome.close_tools();
+        self.chrome.search = Default::default();
+        self.chrome.bookmarks = Default::default();
+        self.chrome.destination = None;
+        self.chrome.source = Some(book.clone());
         self.reader
             .set_chapter(&index.id, &chapter_path, parsed, images, start);
         self.view.book = Some(LoadedBook {
@@ -894,9 +902,80 @@ impl ReaderApp {
         }
     }
 
+    fn sync_bookmarks(&mut self) {
+        if let Some(book) = &self.view.book {
+            if self.chrome.bookmarks.sync(
+                &mut self.data,
+                &book.index,
+                book.chapter_idx,
+                self.reader.parsed(),
+            ) {
+                self.persist();
+            }
+        }
+    }
+
+    fn go_to_position(&mut self, pos: ReadingPosition) {
+        let Some(book) = self
+            .view
+            .book
+            .as_ref()
+            .filter(|b| b.index.id == pos.book_id)
+        else {
+            return;
+        };
+        let Some(index) = book.index.chapter_index(&pos.chapter) else {
+            return;
+        };
+        let local = index == book.chapter_idx;
+        self.close_sidebar_if_overlay();
+        self.pending_toc_pin = None;
+        self.toc_pin = None;
+        self.pending_anchor_notice = false;
+        if local {
+            self.chapter_seq += 1;
+            self.view.pending_chapter = None;
+            self.reader.seek(pos.block, pos.char_offset);
+        } else {
+            self.request_chapter(ChapterRequest {
+                index,
+                start: StartPosition::Saved {
+                    block: pos.block,
+                    char_offset: pos.char_offset,
+                },
+            });
+        }
+        self.ctx.request_repaint();
+    }
+
     fn handle_action(&mut self, action: Action) {
         match action {
+            Action::Search => {
+                if self.view.book.is_some() {
+                    self.close_sidebar_if_overlay();
+                    self.chrome.bookmarks.close();
+                    self.chrome.search.open();
+                    self.ctx.request_repaint();
+                }
+            }
+            Action::Bookmark => {
+                if let Some(pos) = self.reader.current_position() {
+                    self.close_sidebar_if_overlay();
+                    self.chrome.search.close();
+                    self.chrome.bookmarks.add(pos, self.reader.parsed());
+                    self.sync_bookmarks();
+                    self.ctx.request_repaint();
+                }
+            }
+            Action::NextMatch => self.chrome.search.step(true),
+            Action::PreviousMatch => self.chrome.search.step(false),
             Action::Library => {
+                if self.fullscreen.active() {
+                    self.fullscreen.toggle(&self.ctx);
+                }
+                self.chrome.close_tools();
+                self.chrome.source = None;
+                self.chrome.search = Default::default();
                 self.stop_speech();
                 self.save_reading_now();
                 self.open_seq += 1;
@@ -915,12 +994,7 @@ impl ReaderApp {
             Action::SetPreferences(prefs) => self.apply_preferences(prefs),
             Action::ResetPreferences => self.apply_preferences(Preferences::default()),
             Action::ToggleSidebar => {
-                let has_toc = self
-                    .view
-                    .book
-                    .as_ref()
-                    .is_some_and(|book| book.index.has_toc());
-                if has_toc {
+                if self.view.book.is_some() {
                     let mut prefs = self.data.preferences.clone();
                     prefs.sidebar_open = !prefs.sidebar_open;
                     self.apply_preferences(prefs);
@@ -952,6 +1026,11 @@ impl ReaderApp {
                 self.show_notice(Notice::key(0, Severity::Info, "notice.position_reset"));
             }
             Action::CloseSettings => {}
+            Action::ToggleFullscreen => {
+                if self.view.book.is_some() || self.fullscreen.active() {
+                    self.fullscreen.toggle(&self.ctx);
+                }
+            }
         }
     }
 
@@ -979,7 +1058,7 @@ impl ReaderApp {
             || self.chrome.settings_open()
             || self.dialog_in_flight
             || self.library_busy
-            || ctx.text_edit_focused()
+            || (ctx.text_edit_focused() && !self.chrome.tools_open())
             || self.shelf.editing()
             || self.library_error.is_some()
         {
@@ -988,6 +1067,14 @@ impl ReaderApp {
         use crate::model::ShortcutCommand::*;
         use crate::tts::{Command as SpeechCommand, Playback};
         for command in platform::pressed_commands(ctx, &self.data.preferences.keyboard) {
+            if ctx.text_edit_focused()
+                && !matches!(
+                    command,
+                    Search | Bookmark | NextMatch | PreviousMatch | ToggleFullscreen
+                )
+            {
+                continue;
+            }
             match command {
                 Library => self.handle_action(Action::Library),
                 OpenFile => self.open_dialog(),
@@ -996,6 +1083,11 @@ impl ReaderApp {
                 ZoomOut => self.adjust_font_size(-1.0),
                 PrevChapter => self.handle_action(Action::PrevChapter),
                 NextChapter => self.handle_action(Action::NextChapter),
+                Search => self.handle_action(Action::Search),
+                Bookmark => self.handle_action(Action::Bookmark),
+                NextMatch => self.handle_action(Action::NextMatch),
+                PreviousMatch => self.handle_action(Action::PreviousMatch),
+                ToggleFullscreen => self.handle_action(Action::ToggleFullscreen),
                 VolumeUp => self.adjust_volume(5),
                 VolumeDown => self.adjust_volume(-5),
                 StartReading if self.speech.is_none() => {
@@ -1027,9 +1119,26 @@ impl eframe::App for ReaderApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.update_system_theme(&ctx);
+        self.sync_bookmarks();
+        let search_was_open = self.chrome.search.is_open();
+        if self.editor.is_none()
+            && !self.chrome.settings_open()
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            if egui::Popup::is_any_open(&ctx) {
+                egui::Popup::close_all(&ctx);
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            } else if self.chrome.tools_open() {
+                self.chrome.close_tools();
+                ctx.memory_mut(|m| m.stop_text_input());
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            }
+        }
         self.handle_shortcuts(&ctx);
 
-        let bar = self.titlebar(ui);
+        let bars_visible = self.fullscreen.bars_visible(&ctx, self.chrome.tools_open());
+        self.chrome.set_bars_visible(bars_visible);
+        let bar = bars_visible.then(|| self.titlebar(ui));
         let actions = if self.editor.is_some() {
             self.show_chapter_editor(ui);
             Vec::new()
@@ -1093,6 +1202,16 @@ impl eframe::App for ReaderApp {
                 active_toc: active_toc.as_deref(),
             };
             let mut edit = false;
+            let mut menu = Vec::new();
+            reader.search_hit = chrome
+                .search
+                .active()
+                .filter(|h| {
+                    view.book
+                        .as_ref()
+                        .is_some_and(|b| b.chapter_idx == h.chapter)
+                })
+                .map(|h| (h.block, h.start, h.end));
             let mut callback = |ui: &mut egui::Ui,
                                 texts: &ReaderTexts,
                                 has_prev: bool,
@@ -1100,7 +1219,7 @@ impl eframe::App for ReaderApp {
                                 input_enabled: bool|
              -> ReaderOutput {
                 if input_enabled && !busy {
-                    edit = chapter::gesture(ui, i18n.language());
+                    edit = chapter::gesture(ui, i18n, &mut menu);
                 }
                 reader.show(
                     ui,
@@ -1112,11 +1231,21 @@ impl eframe::App for ReaderApp {
                     input_enabled,
                 )
             };
-            let actions = chrome.show(ui, state, &mut callback);
+            let mut actions = chrome.show(ui, state, &mut callback);
+            if search_was_open && !chrome.tools_open() && !chrome.settings_open() {
+                ctx.memory_mut(|m| m.request_focus(chapter::document_id()));
+            }
+            actions.extend(menu);
             if chrome.settings_open() {
                 ctx.request_discard("opening settings");
             }
-            self.reading_status(ui, bar);
+            if let Some(bar) = bar {
+                self.reading_status(ui, bar);
+            }
+            self.sync_bookmarks();
+            if let Some(pos) = self.chrome.destination.take() {
+                self.go_to_position(pos);
+            }
             if edit && actions.is_empty() && !self.dialog_in_flight && !self.chrome.settings_open()
             {
                 self.edit_current_chapter();
@@ -1124,7 +1253,18 @@ impl eframe::App for ReaderApp {
             actions
         };
 
-        titlebar::resize(&ctx);
+        // Escape leaves fullscreen after popups, dialogs and settings had their turn.
+        if self.fullscreen.active()
+            && self.editor.is_none()
+            && !self.chrome.settings_open()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.fullscreen.toggle(&ctx);
+        }
+
+        if !self.fullscreen.active() {
+            titlebar::resize(&ctx);
+        }
         self.update_toc_pin();
 
         for action in actions {
@@ -1297,6 +1437,107 @@ const _: () = {
 mod tests {
     use super::*;
     use crate::model::toc_child_key;
+
+    #[test]
+    fn reader_tools_escape_order_and_persistence_across_languages() {
+        use crate::model::LanguagePref::*;
+        use eframe::App;
+        use egui::{Key, Modifiers};
+        let root = std::env::temp_dir().join(format!("reader-tools-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let ctx = egui::Context::default();
+        let storage = Storage::with_paths(&root, Some(&root));
+        let mut app = ReaderApp::with_storage(ctx.clone(), storage.clone(), None);
+        let WorkerResult::Library(result) = app.rx.recv_timeout(Duration::from_secs(10)).unwrap()
+        else {
+            panic!()
+        };
+        app.finish_library(result);
+        let path = PathBuf::from("tests/fixtures/epub2_nested.epub");
+        let book = EpubBook::open(&path).unwrap();
+        let id = book.index().id.clone();
+        app.finish_open(path, open_book_worker(book, &app.data.positions).unwrap());
+        app.data.preferences.sidebar_open = false;
+        let mut frame = eframe::Frame::_new_kittest();
+        for (language, width, scale) in [
+            (De, 480., 2.),
+            (En, 1050., 1.),
+            (Fr, 540., 1.5),
+            (Es, 720., 1.25),
+        ] {
+            app.i18n = I18n::load(language, app.system_lang);
+            let mut render = |app: &mut ReaderApp, events| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 600.),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                ctx.run_ui(input, |ui| app.ui(ui, &mut frame))
+                    .drop_without_applying_deltas();
+            };
+            let mut press = |app: &mut ReaderApp, key, modifiers| {
+                for pressed in [true, false] {
+                    render(
+                        app,
+                        vec![egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers,
+                        }],
+                    );
+                }
+                if key == Key::F && language == De {
+                    render(
+                        app,
+                        vec![egui::Event::Text("EPUB2-ZIELSATZ-KAPITEL".into())],
+                    );
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while app.chrome.search.active().is_none() {
+                        assert!(Instant::now() < deadline, "no initial search hit");
+                        render(app, vec![]);
+                    }
+                }
+                if key == Key::F3 {
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    while app.view.pending_chapter.is_some() {
+                        assert!(Instant::now() < deadline, "chapter load timed out");
+                        render(app, vec![]);
+                    }
+                }
+            };
+            press(&mut app, Key::F11, Modifiers::NONE);
+            assert!(app.fullscreen.active());
+            press(&mut app, Key::F, Modifiers::CTRL);
+            assert!(app.chrome.search.is_open());
+            for (modifiers, chapter) in [(Modifiers::NONE, 1), (Modifiers::SHIFT, 0)] {
+                press(&mut app, Key::F3, modifiers);
+                assert_eq!(app.chrome.search.active().unwrap().chapter, chapter);
+                assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, chapter);
+            }
+            press(&mut app, Key::Escape, Modifiers::NONE);
+            assert!(!app.chrome.tools_open() && app.fullscreen.active());
+            assert!(ctx.memory(|m| m.has_focus(chapter::document_id())));
+            press(&mut app, Key::B, Modifiers::CTRL);
+            assert!(app.chrome.bookmarks.is_open());
+            assert!(storage.load().bookmarks.contains_key(&id));
+            press(&mut app, Key::Escape, Modifiers::NONE);
+            assert!(!app.chrome.tools_open() && app.fullscreen.active());
+            press(&mut app, Key::Escape, Modifiers::NONE);
+            assert!(!app.fullscreen.active());
+        }
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn shelf_and_reading_page_settle_without_a_repaint_timer() {

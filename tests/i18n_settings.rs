@@ -1,6 +1,6 @@
 //! Integration tests for the public i18n and settings/storage APIs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -79,7 +79,7 @@ fn sample_data() -> AppData {
             sidebar_width: 320.0,
             ..Preferences::default()
         },
-        positions: BTreeMap::new(),
+        ..AppData::default()
     };
     data.positions.insert(
         "book-a".into(),

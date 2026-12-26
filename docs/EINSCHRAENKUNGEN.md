@@ -1,5 +1,9 @@
 # Grenzen des Readers
 
+- Die Suche findet Text innerhalb eines Absatzes und zeigt bis zu 10.000
+  Treffer. Nicht lesbare Kapitel liefern keine Treffer. Bei manuellen
+  Kapitelwechseln endet die laufende Sprachausgabe.
+
 - Vorlesen unterstützt die lokalen Varianten `english` und `german`. Die
   Satzgrenzen werden geschätzt. Abkürzungen und sehr lange Sätze können
   unpassende Pausen verursachen. Die tatsächliche Aussprache hängt von der

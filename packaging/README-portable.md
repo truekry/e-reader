@@ -22,6 +22,9 @@ wird sie ebenfalls importiert und direkt angezeigt.
   schlichter Klartext. Die Originaldatei bleibt erhalten. Exportiere das
   Original oder die aktuelle Lesefassung als EPUB. Beim Löschen entfallen
   beide Kopien im Regal.
+- **Navigation:** Strg+F sucht, F3 und Umschalt+F3 wechseln den Treffer.
+  Strg+B setzt ein Lesezeichen. Unter Inhalt → Lesezeichen öffnet ein
+  Doppelklick die Stelle. F11 schaltet Vollbild um, Esc schließt zuerst Dialoge.
 - **Lesen:** Die Pfeiltasten hoch/runter scrollen weich und zeilenweise,
   Bild hoch/runter seitenweise. Alt+Links/Rechts wechselt das Kapitel. Unter
   den Einstellungen kannst du Tasten, Schrift, Zeilenabstand, Textbreite,
@@ -46,6 +49,10 @@ wird sie ebenfalls importiert und direkt angezeigt.
 
 ## English
 
+Ctrl+F searches, F3 and Shift+F3 move between matches. Ctrl+B adds a
+bookmark. Double-click a bookmark in the sidebar to jump to it. F11 toggles
+full screen. Esc closes dialogs first.
+
 Extract the ZIP to a writable folder and run `e-reader.exe`. Import or drop
 books onto the shelf. EPUB, text PDFs, DOCX, ODT, TXT, Markdown and HTML are
 supported. Click a cover to read, right-click for book actions. Adjust cover
@@ -64,6 +71,10 @@ of the chapter. Ctrl+Up and Ctrl+Down change it in 5% steps and can be rebound
 under Settings → Keyboard shortcuts.
 
 ## Français
+
+Ctrl+F lance la recherche, F3 et Maj+F3 parcourent les résultats. Ctrl+B
+ajoute un signet. Double-cliquez sur un signet du panneau latéral pour le
+rejoindre. F11 active ou quitte le plein écran. Échap ferme d’abord les boîtes de dialogue.
 
 Décompressez le ZIP dans un dossier accessible en écriture et lancez
 `e-reader.exe`. Importez ou déposez les livres dans la bibliothèque (EPUB,
@@ -85,6 +96,10 @@ Ctrl+Haut et Ctrl+Bas le modifient par pas de 5 %, avec des raccourcis
 modifiables dans les réglages.
 
 ## Español
+
+Ctrl+F abre la búsqueda, F3 y Mayús+F3 recorren los resultados. Ctrl+B añade
+un marcador. Haz doble clic en un marcador del panel lateral para ir a él.
+F11 alterna la pantalla completa. Esc cierra primero los cuadros de diálogo.
 
 Extrae el ZIP en una carpeta con permiso de escritura y ejecuta `e-reader.exe`.
 Importa o arrastra libros a la biblioteca (EPUB, PDF con texto, DOCX, ODT,

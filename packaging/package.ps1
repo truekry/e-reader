@@ -94,7 +94,7 @@ try {
     Assert-File (Join-Path $scriptDir 'README-portable.md')
     Assert-File (Join-Path $docsDir 'SYSTEMVORAUSSETZUNGEN.md')
     Assert-File (Join-Path $docsDir 'EINSCHRAENKUNGEN.md')
-    Assert-File (Join-Path $docsDir 'RELEASE-0.5.0.md')
+    Assert-File (Join-Path $docsDir "RELEASE-$version.md")
 
     # ------------------------------------------------------------------
     # Stage folder and ZIP paths
@@ -150,7 +150,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $iconDir 'e-reader.ico') -Destination (Join-Path $stageIcon 'e-reader.ico')
     Copy-Item -LiteralPath (Join-Path $docsDir 'SYSTEMVORAUSSETZUNGEN.md') -Destination (Join-Path $stageDocs 'SYSTEMVORAUSSETZUNGEN.md')
     Copy-Item -LiteralPath (Join-Path $docsDir 'EINSCHRAENKUNGEN.md') -Destination (Join-Path $stageDocs 'EINSCHRAENKUNGEN.md')
-    Copy-Item -LiteralPath (Join-Path $docsDir 'RELEASE-0.5.0.md') -Destination (Join-Path $stageDocs 'RELEASE-0.5.0.md')
+    Copy-Item -LiteralPath (Join-Path $docsDir "RELEASE-$version.md") -Destination $stageDocs
     $ttsFiles = @('tts/pocket-tts.exe','tts/LICENSE-pocket-tts.txt',
                   'tts/config/english.yaml','tts/config/german.yaml','tts/languages/README.md')
     $engineHash = '813cabfc2f8fc7a4e5310deda6025426b3164610dd9f3c3098a6078e5cc1895a'
@@ -310,7 +310,7 @@ try {
         'e-reader.exe', 'portable.flag', 'README.md', 'LICENSES.md',
         'assets/fonts/OFL.txt', 'assets/icon/e-reader.ico',
         'assets/i18n/en.json', 'assets/i18n/de.json', 'assets/i18n/fr.json', 'assets/i18n/es.json',
-        'docs/SYSTEMVORAUSSETZUNGEN.md', 'docs/EINSCHRAENKUNGEN.md', 'docs/RELEASE-0.5.0.md'
+        'docs/SYSTEMVORAUSSETZUNGEN.md', 'docs/EINSCHRAENKUNGEN.md', "docs/RELEASE-$version.md"
     ) + $ttsFiles
     foreach ($f in $fontFiles) { $required += "assets/fonts/$f" }
     $zipStream = [System.IO.File]::Open($zipPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite)

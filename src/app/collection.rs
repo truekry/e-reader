@@ -165,7 +165,8 @@ impl ReaderApp {
             Ok(LibraryResult::Deleted(id)) => {
                 self.shelf.invalidate();
                 self.entries.retain(|e| e.id != id);
-                if self.data.positions.remove(&id).is_some() {
+                let removed_bookmarks = self.data.bookmarks.remove(&id).is_some();
+                if self.data.positions.remove(&id).is_some() || removed_bookmarks {
                     self.persist();
                 }
             }

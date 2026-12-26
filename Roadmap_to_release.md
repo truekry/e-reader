@@ -17,13 +17,17 @@ Die Punkte 6 (persönliche Textmarkierungen und Notizen) und 11 (Wortbedeutungen
 
 ## 0.6.0 – Priorität 1: Suche, Lesezeichen und Vollbild
 
+Stand: **0.6.0-alpha.3**. Häkchen in den Alpha-Abschnitten kennzeichnen die
+Umsetzung. Die gemeinsame Abnahme ist noch offen.
+[Prüfprotokoll](docs/TESTPROTOKOLL-0.6.0-alpha.3.md) · [Update und Rückkehr](docs/RELEASE-0.6.0-alpha.3.md)
+
 ### 0.6.0-alpha.1 – Bedienung und Vollbild (4)
 
-- [ ] Im geöffneten Buch öffnet ein Rechtsklick auf die Lesefläche ein gemeinsames Kontextmenü mit **Suche** und **Lesezeichen**. Die beiden Befehle werden in den nächsten Schritten angebunden.
-- [ ] Den **Vollbild**-Knopf in der oberen Menüleiste genau zwischen **Vorlesen** und **Einstellungen** platzieren. Die Reihenfolge bleibt auch bei laufender Wiedergabe, fehlender Stimme und schmalem Fenster erhalten.
-- [ ] Knopf und `F11` schalten zwischen Vollbild und der vorherigen Fensteransicht um. Im Vollbild die Leisten ausblenden und am oberen Bildschirmrand wieder einblenden. Bei offenem Suchdialog bleibt die Menüleiste sichtbar.
-- [ ] `Esc` schließt zuerst das vorderste Menü oder den Dialog, danach das Vollbild. Fenstergröße und Maximierungszustand wiederherstellen.
-- [ ] Neue Befehle in die frei belegbaren Tastenkürzel samt Konfliktprüfung aufnehmen. Bestehende Belegungen bei einem Update erhalten.
+- [x] Im geöffneten Buch öffnet ein Rechtsklick auf die Lesefläche ein gemeinsames Kontextmenü mit **Suche** und **Lesezeichen**. Die beiden Befehle werden in den nächsten Schritten angebunden.
+- [x] Den **Vollbild**-Knopf in der oberen Menüleiste genau zwischen **Vorlesen** und **Einstellungen** platzieren. Die Reihenfolge bleibt auch bei laufender Wiedergabe, fehlender Stimme und schmalem Fenster erhalten.
+- [x] Knopf und `F11` schalten zwischen Vollbild und der vorherigen Fensteransicht um. Im Vollbild die Leisten ausblenden und am oberen Bildschirmrand wieder einblenden. Bei offenem Suchdialog bleibt die Menüleiste sichtbar.
+- [x] `Esc` schließt zuerst das vorderste Menü oder den Dialog, danach das Vollbild. Fenstergröße und Maximierungszustand wiederherstellen.
+- [x] Neue Befehle in die frei belegbaren Tastenkürzel samt Konfliktprüfung aufnehmen. Bestehende Belegungen bei einem Update erhalten.
 
 Alle Menüs, Dialoge, Tooltips, Tastenkürzelbeschreibungen, Status- und Fehlermeldungen über die vorhandenen Sprachdateien bereitstellen. Vorgeschlagene Menütexte:
 
@@ -38,31 +42,31 @@ Alle Menüs, Dialoge, Tooltips, Tastenkürzelbeschreibungen, Status- und Fehlerm
 
 ### 0.6.0-alpha.2 – Volltextsuche (1)
 
-- [ ] `Strg + F` und **Rechtsklick → Suche** öffnen denselben kleinen Dialog, der von der oberen Menüleiste nach unten ausklappt. Der Fokus liegt sofort im Suchfeld. Erneutes Öffnen aktiviert das vorhandene Feld.
-- [ ] Standardmäßig im gesamten Buch suchen, einschließlich der bearbeiteten Lesefassung. Optional auf das aktuelle Kapitel einschränken. Optionen für ganze Wörter und Groß-/Kleinschreibung anbieten.
-- [ ] Im Dialog Suchfeld, Trefferzähler (z. B. `3 von 17`), zwei Pfeilknöpfe und Schließen anzeigen. Eine ausklappbare Trefferliste zeigt Kapitel und kurzen Textausschnitt.
-- [ ] **← / `Umschalt + F3`** springt zum vorherigen, **→ / `F3`** zum nächsten Treffer, auch über Kapitelgrenzen hinweg. Am Ende wieder zum ersten Treffer wechseln und umgekehrt. Die Pfeiltasten der Tastatur bleiben im Eingabefeld für den Cursor verfügbar.
-- [ ] Aktiven Treffer sichtbar machen und vorübergehend hervorheben. Bei leerem Suchfeld oder null Treffern die Navigation deaktivieren und die Leseposition beibehalten.
-- [ ] `Esc` oder Schließen entfernt die Trefferanzeige und gibt den Fokus an den Buchtext zurück. Die zuletzt angesprungene Stelle bleibt sichtbar.
+- [x] `Strg + F` und **Rechtsklick → Suche** öffnen denselben kleinen Dialog, der von der oberen Menüleiste nach unten ausklappt. Der Fokus liegt sofort im Suchfeld. Erneutes Öffnen aktiviert das vorhandene Feld.
+- [x] Standardmäßig im gesamten Buch suchen, einschließlich der bearbeiteten Lesefassung. Optional auf das aktuelle Kapitel einschränken. Optionen für ganze Wörter und Groß-/Kleinschreibung anbieten.
+- [x] Im Dialog Suchfeld, Trefferzähler (z. B. `3 von 17`), zwei Pfeilknöpfe und Schließen anzeigen. Eine ausklappbare Trefferliste zeigt Kapitel und kurzen Textausschnitt.
+- [x] **← / `Umschalt + F3`** springt zum vorherigen, **→ / `F3`** zum nächsten Treffer, auch über Kapitelgrenzen hinweg. Am Ende wieder zum ersten Treffer wechseln und umgekehrt. Die Pfeiltasten der Tastatur bleiben im Eingabefeld für den Cursor verfügbar.
+- [x] Aktiven Treffer sichtbar machen und vorübergehend hervorheben. Bei leerem Suchfeld oder null Treffern die Navigation deaktivieren und die Leseposition beibehalten.
+- [x] `Esc` oder Schließen entfernt die Trefferanzeige und gibt den Fokus an den Buchtext zurück. Die zuletzt angesprungene Stelle bleibt sichtbar.
 
 **Abnahme:** In einem mehrkapiteligen Buch per Maus und Tastatur vorwärts und rückwärts suchen. Umlaute, wiederholte Begriffe, leere Eingabe, fehlende Treffer, schnelle Eingabe und Buchwechsel während der Suche prüfen. Große Bücher dürfen die Bedienung nicht blockieren.
 
 ### 0.6.0-alpha.3 – Lesezeichen (2)
 
-- [ ] `Strg + B` oder **Rechtsklick → Lesezeichen** setzt unmittelbar ein Lesezeichen an der aktuellen Leseposition. Als Bezugspunkt dient die erste sichtbare Textstelle, unabhängig von der Mausposition.
-- [ ] Analog zur Suche klappt unter der Menüleiste ein kleiner Dialog auf. Er bestätigt das gesetzte Lesezeichen und bietet einen optionalen Namen an. Ohne Eingabe bleibt das Lesezeichen mit Kapitelname und kurzem Textauszug gespeichert.
-- [ ] Im Seitenbereich **Inhalt** die Untertabs **Inhaltsverzeichnis** und **Lesezeichen** anbieten. Lesezeichen des aktuellen Buchs in Lesereihenfolge anzeigen.
-- [ ] **Doppelklick** auf einen Eintrag springt direkt zur gespeicherten Stelle. **Rechtsklick** öffnet **Springen**, **Umbenennen** und **Löschen**. Löschen erfordert eine Bestätigung.
-- [ ] Lesezeichen dauerhaft pro Buch speichern. Die vorhandene Positionslogik für Kapitel, Textblock und Zeichenposition nutzen. Nach Kapiteländerungen nicht mehr eindeutig auffindbare Stellen kenntlich machen.
+- [x] `Strg + B` oder **Rechtsklick → Lesezeichen** setzt unmittelbar ein Lesezeichen an der aktuellen Leseposition. Als Bezugspunkt dient die erste sichtbare Textstelle, unabhängig von der Mausposition.
+- [x] Analog zur Suche klappt unter der Menüleiste ein kleiner Dialog auf. Er bestätigt das gesetzte Lesezeichen und bietet einen optionalen Namen an. Ohne Eingabe bleibt das Lesezeichen mit Kapitelname und kurzem Textauszug gespeichert.
+- [x] Im Seitenbereich **Inhalt** die Untertabs **Inhaltsverzeichnis** und **Lesezeichen** anbieten. Lesezeichen des aktuellen Buchs in Lesereihenfolge anzeigen.
+- [x] **Doppelklick** auf einen Eintrag springt direkt zur gespeicherten Stelle. **Rechtsklick** öffnet **Springen**, **Umbenennen** und **Löschen**. Löschen erfordert eine Bestätigung.
+- [x] Lesezeichen dauerhaft pro Buch speichern. Die vorhandene Positionslogik für Kapitel, Textblock und Zeichenposition nutzen. Nach Kapiteländerungen nicht mehr eindeutig auffindbare Stellen kenntlich machen.
 
 **Abnahme:** Mehrere Lesezeichen in verschiedenen Kapiteln setzen, umbenennen, anspringen und einzeln löschen. Nach Neustart, Buchwechsel, Änderung von Schrift und Fensterbreite sowie Kapitelbearbeitung prüfen. Die Lesezeichen anderer Bücher bleiben unverändert.
 
 ### 0.6.0-rc.1 → 0.6.0 – Gemeinsame Freigabe
 
-- [ ] Update mit einer Kopie einer vorhandenen 0.5.0-Bibliothek prüfen. Originale, bearbeitete Fassungen, Lesepositionen, Einstellungen und Ausspracheregeln erhalten. Datensicherung und Rückkehr zur vorherigen Version dokumentieren.
+- [x] Update mit einer Kopie einer vorhandenen 0.5.0-Bibliothek prüfen. Originale, bearbeitete Fassungen, Lesepositionen, Einstellungen und Ausspracheregeln erhalten. Datensicherung und Rückkehr zur vorherigen Version dokumentieren.
 - [ ] Alle drei Funktionen in DE, EN, FR und ES mit Maus und Tastatur prüfen, auch bei schmalem Fenster, hoher Windows-Skalierung und im Vollbild.
 - [ ] Suche und Lesezeichen bei aktiver und pausierter Sprachausgabe testen. Das automatische Mitführen darf einen bewussten Sprung nicht rückgängig machen.
-- [ ] Automatisierte Tests für Trefferreihenfolge, Positionsspeicherung, Tastenkonflikte und vollständige Sprachdateien ergänzen. Windows-Probelauf und bekannte Grenzen dokumentieren.
+- [x] Automatisierte Tests für Trefferreihenfolge, Positionsspeicherung, Tastenkonflikte und vollständige Sprachdateien ergänzen. Windows-Probelauf und bekannte Grenzen dokumentieren.
 
 ## 0.7.0 – Textinteraktion (3)
 

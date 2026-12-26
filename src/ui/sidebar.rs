@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use eframe::egui::{
-    self, pos2, text::LayoutJob, vec2, Align, CornerRadius, CursorIcon, Frame, Label, Layout,
-    Margin, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    self, pos2, text::LayoutJob, vec2, Align, CornerRadius, CursorIcon, FontId, Frame, Key, Label,
+    Layout, Margin, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
 };
 
 use crate::model::{
@@ -78,10 +78,11 @@ fn reading_index<'a>(state: &ChromeState<'a>) -> Option<&'a BookIndex> {
     }
 }
 
-/// Whether the TOC sidebar should be shown in this frame.
+/// Whether the contents sidebar should be shown in this frame. Books without
+/// a table of contents still show it for their bookmarks tab.
 pub(crate) fn should_show<'a>(state: &ChromeState<'a>) -> Option<&'a BookIndex> {
     let index = reading_index(state)?;
-    (index.has_toc() && state.prefs.sidebar_open).then_some(index)
+    state.prefs.sidebar_open.then_some(index)
 }
 
 /// Docked sidebar beside the reader. Returns the panel rect (for the resize
@@ -302,36 +303,146 @@ fn sidebar_contents(
         .hline(separator_x, separator_y, Stroke::new(1.0, palette.border));
     ui.add_space(9.0);
 
+    // Books without a table of contents open on the bookmarks tab.
+    let default_tab = if index.has_toc() {
+        SidebarTab::Toc
+    } else {
+        SidebarTab::Bookmarks
+    };
+    let tab_key = ui.make_persistent_id(("sidebar-tab", index.id.as_str()));
+    let mut tab = ui
+        .data(|data| data.get_temp::<SidebarTab>(tab_key))
+        .unwrap_or(default_tab);
+    let toc_tab_label = i18n.tr("bookmark.tab_contents");
+    let bookmark_tab_label = i18n.tr("bookmark.tab_bookmarks");
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+        if sidebar_tab_button(ui, palette, "toc", &toc_tab_label, tab == SidebarTab::Toc) {
+            tab = SidebarTab::Toc;
+        }
+        if sidebar_tab_button(
+            ui,
+            palette,
+            "bookmarks",
+            &bookmark_tab_label,
+            tab == SidebarTab::Bookmarks,
+        ) {
+            tab = SidebarTab::Bookmarks;
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(tab_key, tab));
+    ui.add_space(6.0);
+
     let list_height = ui.available_height().max(40.0);
-    ScrollArea::vertical()
-        .id_salt(if overlay {
-            "toc-scroll-overlay"
-        } else {
-            "toc-scroll-docked"
-        })
-        .auto_shrink([false, false])
-        .max_height(list_height)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
-            let toc = index.toc.as_deref().unwrap_or(&[]);
-            if toc.is_empty() {
-                let empty = i18n.tr("toc.empty");
-                wrapped_label(ui, &empty, palette.muted, true);
+    match tab {
+        SidebarTab::Toc => {
+            ScrollArea::vertical()
+                .id_salt(if overlay {
+                    "toc-scroll-overlay"
+                } else {
+                    "toc-scroll-docked"
+                })
+                .auto_shrink([false, false])
+                .max_height(list_height)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
+                    let toc = index.toc.as_deref().unwrap_or(&[]);
+                    if toc.is_empty() {
+                        let empty = i18n.tr("toc.empty");
+                        wrapped_label(ui, &empty, palette.muted, true);
+                    } else {
+                        toc_nodes_ui(
+                            ui,
+                            toc,
+                            "",
+                            0,
+                            state.active_toc,
+                            &mut chrome.expanded_toc,
+                            i18n,
+                            palette,
+                            overlay,
+                            actions,
+                        );
+                    }
+                });
+        }
+        SidebarTab::Bookmarks => {
+            ScrollArea::vertical()
+                .id_salt(if overlay {
+                    "bookmark-scroll-overlay"
+                } else {
+                    "bookmark-scroll-docked"
+                })
+                .auto_shrink([false, false])
+                .max_height(list_height)
+                .show(ui, |ui| {
+                    chrome
+                        .bookmarks
+                        .sidebar_entries(ui, state, overlay, actions);
+                });
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarTab {
+    Toc,
+    Bookmarks,
+}
+
+/// Segmented tab inside the sidebar header; mirrors the settings tab style.
+fn sidebar_tab_button(
+    ui: &mut Ui,
+    palette: &Palette,
+    id: &str,
+    label: &str,
+    selected: bool,
+) -> bool {
+    let font = FontId::proportional(13.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, palette.text);
+    let width = (galley.size().x + 20.0).ceil().max(44.0);
+    let t = ui.ctx().animate_bool_with_time(
+        ui.make_persistent_id(("sidebar-tab-button", id)),
+        selected,
+        0.12,
+    );
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
+    let activated = resp.clicked()
+        || (resp.has_focus()
+            && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)));
+    let hovered = resp.hovered();
+    let fill = if hovered && !selected {
+        lerp_color(palette.panel_alt, palette.accent, 0.18)
+    } else {
+        lerp_color(palette.panel_alt, palette.accent, t)
+    };
+    let border = if resp.has_focus() {
+        Stroke::new(
+            2.0,
+            if selected {
+                palette.on_accent
             } else {
-                toc_nodes_ui(
-                    ui,
-                    toc,
-                    "",
-                    0,
-                    state.active_toc,
-                    &mut chrome.expanded_toc,
-                    i18n,
-                    palette,
-                    overlay,
-                    actions,
-                );
-            }
-        });
+                palette.accent
+            },
+        )
+    } else if selected || hovered {
+        Stroke::new(1.0, palette.accent)
+    } else {
+        Stroke::new(1.0, palette.border)
+    };
+    let fg = lerp_color(palette.text, palette.on_accent, t);
+    let painter = ui.painter();
+    painter.rect(rect, 8.0, fill, border, StrokeKind::Inside);
+    let galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(13.0), fg);
+    let pos = pos2(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    painter.galley(pos, galley, fg);
+    activated
 }
 
 #[allow(clippy::too_many_arguments)]

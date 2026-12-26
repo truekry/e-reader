@@ -10,13 +10,70 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{ErrorKind, Preferences, ReaderError, ReadingPosition, SETTINGS_VERSION};
 
-/// Persisted state: schema version, preferences and reading positions by book id.
+/// Longest accepted bookmark name in Unicode scalar values.
+pub const BOOKMARK_NAME_MAX: usize = 120;
+/// Longest stored automatic bookmark excerpt in Unicode scalar values
+/// (a single trailing `…` is added when the text is cut).
+pub const BOOKMARK_EXCERPT_MAX: usize = 90;
+
+/// One persistent bookmark of a book.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub position: ReadingPosition,
+    /// Optional user-given name; `None` falls back to chapter title and excerpt.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Short excerpt at the stored position (empty when unavailable).
+    #[serde(default)]
+    pub excerpt: String,
+}
+
+/// Trim a bookmark name, enforce the length limit and drop empty names.
+pub fn clean_bookmark_name(name: Option<String>) -> Option<String> {
+    let trimmed = name?.trim().to_owned();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut clean: String = trimmed.chars().take(BOOKMARK_NAME_MAX).collect();
+    clean.truncate(clean.trim_end().len());
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// Normalize a bookmark excerpt: single line, trimmed, capped with `…`.
+pub fn clean_bookmark_excerpt(excerpt: &str) -> String {
+    let flat: String = excerpt
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = flat.trim();
+    if trimmed.chars().count() > BOOKMARK_EXCERPT_MAX {
+        let mut cut: String = trimmed.chars().take(BOOKMARK_EXCERPT_MAX).collect();
+        cut.truncate(cut.trim_end().len());
+        cut.push('…');
+        cut
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn valid_position(key: &str, pos: &ReadingPosition) -> bool {
+    !key.is_empty()
+        && key == pos.book_id
+        && !pos.chapter.trim().is_empty()
+        && !pos.chapter.contains('\0')
+        && pos.block < usize::MAX
+        && pos.char_offset < usize::MAX
+}
+
+/// Persisted state: schema version, preferences, reading positions and
+/// bookmarks by book id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppData {
     pub version: u32,
     pub preferences: Preferences,
     pub positions: BTreeMap<String, ReadingPosition>,
+    pub bookmarks: BTreeMap<String, Vec<Bookmark>>,
 }
 
 impl Default for AppData {
@@ -25,21 +82,28 @@ impl Default for AppData {
             version: SETTINGS_VERSION,
             preferences: Preferences::default(),
             positions: BTreeMap::new(),
+            bookmarks: BTreeMap::new(),
         }
     }
 }
 
 impl AppData {
-    /// Clamp preferences and drop unusable positions.
+    /// Clamp preferences and drop unusable positions and bookmarks.
     pub fn sanitize(&mut self) {
         self.preferences.sanitize();
-        self.positions.retain(|key, pos| {
-            !key.is_empty()
-                && key == &pos.book_id
-                && !pos.chapter.trim().is_empty()
-                && !pos.chapter.contains('\0')
-                && pos.block < usize::MAX
-                && pos.char_offset < usize::MAX
+        self.positions.retain(|key, pos| valid_position(key, pos));
+        self.bookmarks.retain(|key, list| {
+            list.retain(|bookmark| valid_position(key, &bookmark.position));
+            let mut seen = std::collections::BTreeSet::new();
+            list.retain(|bookmark| {
+                let pos = &bookmark.position;
+                seen.insert((pos.chapter.clone(), pos.block, pos.char_offset))
+            });
+            for bookmark in list.iter_mut() {
+                bookmark.name = clean_bookmark_name(bookmark.name.take());
+                bookmark.excerpt = clean_bookmark_excerpt(&bookmark.excerpt);
+            }
+            !list.is_empty()
         });
     }
 }
@@ -288,7 +352,7 @@ mod tests {
                 cover_width: 215.0,
                 ..Preferences::default()
             },
-            positions: BTreeMap::new(),
+            ..AppData::default()
         };
         data.positions.insert(
             "book-a".into(),
@@ -411,7 +475,7 @@ mod tests {
                 sidebar_width: 5.0,
                 ..Preferences::default()
             },
-            positions: BTreeMap::new(),
+            ..AppData::default()
         };
         data.positions
             .insert("book-a".into(), sample_position("book-a", "a.xhtml", 1, 2));
@@ -508,7 +572,7 @@ mod tests {
                     sidebar_width: sidebar,
                     ..Preferences::default()
                 },
-                positions: BTreeMap::new(),
+                ..AppData::default()
             };
             storage.save(&data).unwrap();
             assert_eq!(storage.load(), data);
@@ -858,5 +922,140 @@ mod tests {
         assert_eq!(cleared.preferences.highlight_rgb, None);
         assert_eq!(cleared.preferences.voice_id, None);
         assert_eq!(cleared.positions.len(), 2);
+    }
+
+    fn sample_bookmark(book_id: &str, chapter: &str, block: usize, offset: usize) -> Bookmark {
+        Bookmark {
+            position: sample_position(book_id, chapter, block, offset),
+            name: Some("My spot".into()),
+            excerpt: "Short excerpt".into(),
+        }
+    }
+
+    #[test]
+    fn bookmarks_save_load_roundtrip_and_legacy_files_default_empty() {
+        let dir = TestDir::new("bookmarks");
+        let exe = dir.exe_dir();
+        fs::write(exe.join("portable.flag"), b"").unwrap();
+        let mut storage = Storage::with_paths(&exe, None);
+
+        let mut data = sample_data();
+        assert!(data.bookmarks.is_empty());
+        data.bookmarks.insert(
+            "book-a".into(),
+            vec![
+                sample_bookmark("book-a", "OEBPS/ch1.xhtml", 4, 17),
+                Bookmark {
+                    position: sample_position("book-a", "OEBPS/ch2.xhtml", 0, 0),
+                    name: None,
+                    excerpt: "First words".into(),
+                },
+            ],
+        );
+        storage.save(&data).unwrap();
+        let raw = fs::read_to_string(storage.path().unwrap()).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["bookmarks"]["book-a"].as_array().unwrap().len(), 2);
+        assert_eq!(storage.load(), data);
+
+        // Files written before bookmarks existed load with an empty map.
+        let state_path = storage.path().unwrap().to_path_buf();
+        let legacy = r#"{
+            "version": 1,
+            "preferences": { "font_size": 24.0 },
+            "positions": {}
+        }"#;
+        fs::write(&state_path, legacy).unwrap();
+        let loaded = storage.load();
+        assert_eq!(loaded.preferences.font_size, 24.0);
+        assert!(loaded.bookmarks.is_empty());
+    }
+
+    #[test]
+    fn sanitize_drops_bad_and_duplicate_bookmarks_and_cleans_text_fields() {
+        let mut data = AppData::default();
+        let mut long_excerpt = "Word ".repeat(40);
+        long_excerpt.push('\n');
+        long_excerpt.push_str("tail");
+        let long_name = format!("  {}  ", "x".repeat(500));
+        data.bookmarks.insert(
+            "book-a".into(),
+            vec![
+                Bookmark {
+                    position: sample_position("book-a", "a.xhtml", 1, 2),
+                    name: Some(long_name),
+                    excerpt: long_excerpt,
+                },
+                // Exact duplicate position is dropped.
+                Bookmark {
+                    position: sample_position("book-a", "a.xhtml", 1, 2),
+                    name: Some("Second".into()),
+                    excerpt: "Second".into(),
+                },
+                // Blank name falls back to the excerpt.
+                Bookmark {
+                    position: sample_position("book-a", "a.xhtml", 2, 0),
+                    name: Some("   ".into()),
+                    excerpt: "  Clean me\t ".into(),
+                },
+                // Mismatched book id, blank chapter and max values are dropped.
+                Bookmark {
+                    position: sample_position("other", "a.xhtml", 0, 0),
+                    name: None,
+                    excerpt: String::new(),
+                },
+                Bookmark {
+                    position: sample_position("book-a", "  ", 0, 0),
+                    name: None,
+                    excerpt: String::new(),
+                },
+                Bookmark {
+                    position: sample_position("book-a", "a.xhtml", usize::MAX, 0),
+                    name: None,
+                    excerpt: String::new(),
+                },
+            ],
+        );
+        data.bookmarks.insert("book-empty".into(), Vec::new());
+        data.sanitize();
+
+        assert!(!data.bookmarks.contains_key("book-empty"));
+        let list = &data.bookmarks["book-a"];
+        assert_eq!(list.len(), 2);
+        let name = list[0].name.as_deref().unwrap();
+        assert_eq!(name.chars().count(), BOOKMARK_NAME_MAX);
+        assert!(!name.starts_with(' ') && !name.ends_with(' '));
+        assert!(list[0].excerpt.ends_with('…'));
+        assert!(list[0].excerpt.chars().count() <= BOOKMARK_EXCERPT_MAX + 1);
+        assert!(!list[0].excerpt.contains('\n'));
+        assert_eq!(list[1].name, None);
+        assert_eq!(list[1].excerpt, "Clean me");
+
+        let after = data.clone();
+        data.sanitize();
+        assert_eq!(data, after, "sanitize must be idempotent");
+    }
+
+    #[test]
+    fn bookmark_text_helpers_trim_and_cap_values() {
+        assert_eq!(
+            clean_bookmark_name(Some("  Name  ".into())),
+            Some("Name".into())
+        );
+        assert_eq!(clean_bookmark_name(Some("   ".into())), None);
+        assert_eq!(clean_bookmark_name(None), None);
+        let capped = clean_bookmark_name(Some("y".repeat(999))).unwrap();
+        assert_eq!(capped.chars().count(), BOOKMARK_NAME_MAX);
+
+        assert_eq!(clean_bookmark_excerpt("  a\tb  "), "a b");
+        let long = "z".repeat(300);
+        let cut = clean_bookmark_excerpt(&long);
+        assert_eq!(cut.chars().count(), BOOKMARK_EXCERPT_MAX + 1);
+        assert!(cut.ends_with('…'));
+        assert_eq!(
+            clean_bookmark_excerpt(&cut),
+            cut,
+            "already capped text stays"
+        );
     }
 }
