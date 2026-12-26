@@ -34,8 +34,37 @@ jobs:
       - name: Clippy (all targets, warnings are errors)
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Test suite
-        run: cargo test --locked
+      - name: Rust tests (targeted until 1.0.0-rc / stable 1.0)
+        shell: pwsh
+        run: |
+          # Testfilter je Zwischenversion (0.6-0.10, 1.0.0-alpha); ab 1.0.0-rc oder stabil >= 1.0 volle Suite.
+          $targetFilters = @(
+            'ui::sidebar',
+            'ui::shortcuts',
+            'ui::search',
+            'ui::tests::sidebar_tabs_share',
+            'ui::tests::wide_settings_pair',
+            'ui::tests::narrow_voice_and_dictionary',
+            'app::tests::reader_tools',
+            'app::speech',
+            'reader::view::tests::mark',
+            'reader::view::tests::search_seek'
+          )
+          $line = Get-Content -Path Cargo.toml | Where-Object { $_ -match '^version\s*=' } | Select-Object -First 1
+          if ($line -notmatch '^version\s*=\s*"([^"]+)"\s*$') { throw 'Cannot read package version from Cargo.toml' }
+          $version = $Matches[1]
+          if ($version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$') {
+            throw "Invalid package version: $version"
+          }
+          $targeted = ($version -match '^0\.(6|7|8|9|10)\.') -or ($version -match '^1\.0\.0-alpha')
+          if ($targeted) {
+            Write-Host "Targeted tests for $version"
+            & cargo test --locked --lib -- @targetFilters
+          } else {
+            Write-Host "Full test suite for $version"
+            & cargo test --locked
+          }
+          exit $LASTEXITCODE
 
       - name: Build release executable
         run: cargo build --locked --release

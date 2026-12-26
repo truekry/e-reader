@@ -73,6 +73,8 @@ enum Msg {
 
 /// Transient full-text search state (dialog open, query, options, hits).
 pub(crate) struct Search {
+    /// Screen rects of the visible highlighted hit lines (union), supplied by the reader.
+    pub(crate) highlight: Option<Rect>,
     open: bool,
     query: String,
     case_sensitive: bool,
@@ -95,6 +97,7 @@ pub(crate) struct Search {
 impl Default for Search {
     fn default() -> Self {
         Self {
+            highlight: None,
             open: false,
             query: String::new(),
             case_sensitive: false,
@@ -135,9 +138,15 @@ impl Search {
         self.open
     }
 
+    /// True while a debounce, worker or unread batches may still add hits.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.searching || self.restart_at.is_some() || self.rx.is_some()
+    }
+
     /// Close the dialog and remove the active hit (highlight). The query and
     /// hits are kept for the next open; the reading position is untouched.
     pub(crate) fn close(&mut self) {
+        self.highlight = None;
         self.open = false;
         self.focus_requested = false;
         self.pending_jump = false;
@@ -249,8 +258,11 @@ impl Search {
         let rest = ui.available_rect_before_wrap();
         let width = (rest.width() - 16.0).clamp(280.0, 620.0);
         let left = rest.center().x - width * 0.5;
-        let top = rest.top();
         let hit_id = Id::unique(AREA_ID);
+        let height = ctx
+            .memory(|m| m.area_rect(hit_id))
+            .map_or(0., |r| r.height());
+        let top = dialog_top(rest, left, width, height, self.highlight);
 
         let dialog = egui::Area::new(hit_id)
             .order(egui::Order::Foreground)
@@ -355,8 +367,11 @@ impl Search {
                             }
                         });
                         if self.show_list {
+                            let room = (rest.height() * 0.5 - (ui.cursor().top() - top) - 36.)
+                                .max(LIST_ROW_HEIGHT);
                             result_list(
                                 ui,
+                                room,
                                 &self.results,
                                 self.selected,
                                 self.searching || self.restart_at.is_some(),
@@ -370,11 +385,15 @@ impl Search {
                     });
             });
 
-        // Reserve the dialog height in the given area so content laid out
-        // below (the reading surface) starts under the dialog and never hides
-        // the active hit behind it.
-        let dialog_height = dialog.response.rect.height() + 8.0;
-        let _ = ui.allocate_space(vec2(ui.available_width(), dialog_height));
+        if dialog.response.rect.height() != height {
+            ctx.request_repaint();
+        }
+        // The result list consumes its own wheel input first; anything left
+        // over the dialog must not scroll the chapter underneath.
+        let pointer = ctx.input(|input| input.pointer.hover_pos());
+        if pointer.is_some_and(|pos| dialog.response.rect.contains(pos)) {
+            ctx.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
+        }
 
         if close_clicked {
             ctx.memory_mut(|memory| memory.surrender_focus(field_id));
@@ -428,7 +447,7 @@ impl Search {
                 }
             }
         }
-        if self.searching || self.restart_at.is_some() {
+        if self.is_busy() {
             ctx.request_repaint_after(Duration::from_millis(30));
         }
 
@@ -441,6 +460,7 @@ impl Search {
 
     fn reset_for_book(&mut self, book_id: Option<String>) {
         self.cancel_worker();
+        self.highlight = None;
         self.book_id = book_id;
         self.query.clear();
         self.results.clear();
@@ -517,6 +537,22 @@ impl Search {
     }
 }
 
+/// Top edge of the floating dialog: under the header unless that would cover
+/// the active hit and the bottom edge is free.
+fn dialog_top(rest: Rect, left: f32, width: f32, height: f32, highlight: Option<Rect>) -> f32 {
+    let height = height.clamp(0.0, rest.height().max(0.0));
+    let bottom_top = rest.bottom() - height;
+    let upper = Rect::from_min_size(pos2(left, rest.top()), vec2(width, height));
+    let lower = Rect::from_min_size(pos2(left, bottom_top), vec2(width, height));
+    let covers_hit = highlight.is_some_and(|hit| hit.intersects(upper));
+    let bottom_free = highlight.is_none_or(|hit| !hit.intersects(lower));
+    if covers_hit && bottom_free {
+        bottom_top
+    } else {
+        rest.top()
+    }
+}
+
 /// Consume a plain Left/Right arrow press (no modifiers). Returns `Some(true)`
 /// for Right and `Some(false)` for Left.
 fn take_plain_arrow(ctx: &egui::Context) -> Option<bool> {
@@ -556,6 +592,7 @@ fn take_plain_arrow(ctx: &egui::Context) -> Option<bool> {
 #[allow(clippy::too_many_arguments)]
 fn result_list(
     ui: &mut Ui,
+    room: f32,
     results: &[Found],
     selected: Option<usize>,
     searching: bool,
@@ -585,7 +622,9 @@ fn result_list(
         return;
     }
     let rows = results.len();
-    let height = (rows as f32 * LIST_ROW_HEIGHT).min(LIST_MAX_HEIGHT);
+    let height = (rows as f32 * LIST_ROW_HEIGHT)
+        .min(LIST_MAX_HEIGHT)
+        .min(room);
     // Reserve the list rect in the dialog first: the auto-sized Area starts
     // with the previous frame's height, which would otherwise squeeze the
     // scroll area on the first passes.
@@ -914,7 +953,10 @@ mod tests {
     use super::*;
     use crate::model::{Language, LanguagePref, Preferences, ThemeMode};
     use eframe::egui::accesskit;
-    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Shape};
+    use eframe::egui::{
+        Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, RawInput, Shape,
+        TouchPhase,
+    };
     use std::io::{Cursor, Write};
     use zip::write::SimpleFileOptions;
     use zip::{CompressionMethod, ZipWriter};
@@ -997,6 +1039,19 @@ mod tests {
         ]
     }
 
+    fn wheel_event(pos: Pos2, delta: egui::Vec2) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(pos),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta,
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers: Modifiers::NONE,
+            },
+        ]
+    }
+
     #[derive(Clone, Debug)]
     struct Node {
         label: Option<String>,
@@ -1018,6 +1073,9 @@ mod tests {
         ak: Option<accesskit::TreeUpdate>,
         ppp: f32,
         reserved_top: f32,
+        backdrop: bool,
+        backdrop_clicks: usize,
+        scroll_leftover: egui::Vec2,
     }
 
     impl Rig {
@@ -1040,6 +1098,9 @@ mod tests {
                 ak: None,
                 ppp: 1.0,
                 reserved_top: HEADER,
+                backdrop: false,
+                backdrop_clicks: 0,
+                scroll_leftover: egui::Vec2::ZERO,
             }
         }
 
@@ -1067,6 +1128,9 @@ mod tests {
                 ak,
                 ppp,
                 reserved_top,
+                backdrop,
+                backdrop_clicks,
+                scroll_leftover,
             } = self;
             let index = book.index();
             let mut hit = None;
@@ -1085,8 +1149,16 @@ mod tests {
                 };
                 let rest = Rect::from_min_max(pos2(0.0, HEADER), pos2(WINDOW_WIDTH, WINDOW_HEIGHT));
                 ui.scope_builder(UiBuilder::new().max_rect(rest), |ui| {
+                    if *backdrop {
+                        let response =
+                            ui.interact(rest, Id::unique("search-test-backdrop"), Sense::click());
+                        if response.clicked() {
+                            *backdrop_clicks += 1;
+                        }
+                    }
                     hit = search.show(ui, &state, book);
                     *reserved_top = ui.available_rect_before_wrap().top();
+                    *scroll_leftover = ctx.input(|input| input.smooth_scroll_delta);
                 });
             });
             *shapes = std::mem::take(&mut output.shapes);
@@ -1233,6 +1305,12 @@ mod tests {
 
         fn field_focused(&self) -> bool {
             self.ctx.memory(|m| m.has_focus(Id::unique(FIELD_ID)))
+        }
+
+        fn dialog_rect(&self) -> Rect {
+            self.ctx
+                .memory(|m| m.area_rect(Id::unique(AREA_ID)))
+                .expect("dialog area rect")
         }
     }
 
@@ -1641,32 +1719,194 @@ mod tests {
     }
 
     #[test]
-    fn open_dialog_reserves_its_height_below_the_header() {
-        let book = sample_book();
-        let mut rig = Rig::new(book);
+    fn search_and_results_overlay_leave_the_reading_area_unchanged() {
+        let mut rig = Rig::new(sample_book());
         assert_eq!(rig.reserved_top, HEADER);
         rig.open_and_type("fuchs");
         rig.wait_idle();
-        assert!(
-            rig.reserved_top > HEADER + 50.0,
-            "dialog height must be reserved in the area: top={}",
-            rig.reserved_top
-        );
-        let _ = rig.frame(key_event(Key::F3, Modifiers::NONE));
-        assert!(rig.reserved_top > HEADER + 50.0, "reserved while open");
-        // With the list expanded the reservation grows with the dialog.
-        let expanded_before = rig.reserved_top;
+        assert_eq!(rig.reserved_top, HEADER);
+        let initial = rig.dialog_rect();
+        assert_eq!(initial.top(), HEADER);
         let _ = rig.click_button("Results");
         let _ = rig.frame(Vec::new());
-        assert!(
-            rig.reserved_top > expanded_before + 20.0,
-            "list height is part of the reservation: {} -> {}",
-            expanded_before,
-            rig.reserved_top
+        let expanded = rig.dialog_rect();
+        assert!(expanded.height() > initial.height());
+        assert_eq!(
+            expanded.top(),
+            HEADER,
+            "expanding keeps the dialog under the header"
         );
+        assert_eq!(
+            rig.reserved_top, HEADER,
+            "expanding reserves no reader space"
+        );
+
+        // An active hit under the top dialog moves it to the bottom, where the
+        // hit stays visible and the dialog stays put on later frames.
+        let hit = Rect::from_min_size(
+            pos2(initial.center().x - 40.0, HEADER + 8.0),
+            vec2(80.0, 16.0),
+        );
+        rig.search.highlight = Some(hit);
+        let _ = rig.frame(Vec::new());
+        let bottom = rig.dialog_rect();
+        assert!(
+            !bottom.intersects(hit),
+            "active hit is covered: {bottom:?} {hit:?}"
+        );
+        assert!(
+            (bottom.bottom() - WINDOW_HEIGHT).abs() <= 1.0,
+            "dialog sits at the bottom: {bottom:?}"
+        );
+        for _ in 0..4 {
+            let _ = rig.frame(Vec::new());
+            assert_eq!(rig.dialog_rect(), bottom, "dialog position stays stable");
+        }
+        assert_eq!(rig.reserved_top, HEADER);
+
+        // A hit far from the top dialog brings it back under the header.
+        rig.search.highlight = Some(Rect::from_min_size(
+            pos2(initial.center().x - 40.0, WINDOW_HEIGHT - 30.0),
+            vec2(80.0, 16.0),
+        ));
+        let _ = rig.frame(Vec::new());
+        assert_eq!(rig.dialog_rect().top(), HEADER);
+
         rig.search.close();
         let _ = rig.frame(Vec::new());
         assert_eq!(rig.reserved_top, HEADER, "nothing reserved after close");
+    }
+
+    #[test]
+    fn dialog_position_prefers_the_header_and_bottoms_only_when_free() {
+        let rest = Rect::from_min_max(pos2(0.0, HEADER), pos2(WINDOW_WIDTH, WINDOW_HEIGHT));
+        let left = 140.0;
+        let width = 620.0;
+        let height = 200.0;
+        let hit = |y: f32| Some(Rect::from_min_size(pos2(300.0, y), vec2(80.0, 20.0)));
+        // Nothing to avoid: pinned below the header.
+        assert_eq!(dialog_top(rest, left, width, height, None), HEADER);
+        // Hit beside the dialog horizontally does not push it down.
+        let beside = Some(Rect::from_min_size(
+            pos2(10.0, HEADER + 10.0),
+            vec2(80.0, 20.0),
+        ));
+        assert_eq!(dialog_top(rest, left, width, height, beside), HEADER);
+        // Hit under the top dialog and clear of the bottom one: move down.
+        assert_eq!(
+            dialog_top(rest, left, width, height, hit(HEADER + 8.0)),
+            500.0
+        );
+        // Hit near the bottom edge: top dialog hides nothing.
+        assert_eq!(dialog_top(rest, left, width, height, hit(640.0)), HEADER);
+        // Hit overlapping both possible places: stay under the header.
+        assert_eq!(
+            dialog_top(
+                rest,
+                left,
+                width,
+                height,
+                Some(Rect::from_min_size(
+                    pos2(300.0, HEADER + 8.0),
+                    vec2(80.0, 600.0)
+                ))
+            ),
+            HEADER
+        );
+        // First sizing pass has no height yet; tall dialogs clamp inside rest.
+        assert_eq!(
+            dialog_top(rest, left, width, 0.0, hit(HEADER + 8.0)),
+            HEADER
+        );
+        assert_eq!(
+            dialog_top(rest, left, width, 900.0, hit(HEADER + 8.0)),
+            HEADER
+        );
+    }
+
+    #[test]
+    fn clicks_on_the_dialog_do_not_reach_the_reader_behind_it() {
+        let mut rig = Rig::new(sample_book());
+        rig.backdrop = true;
+        rig.open_and_type("fuchs");
+        rig.wait_idle();
+        let dialog = rig.dialog_rect();
+        let outside = pos2(dialog.left() - 20.0, HEADER + 20.0);
+        let _ = rig.click(outside);
+        assert_eq!(
+            rig.backdrop_clicks, 1,
+            "backdrop receives clicks outside the dialog"
+        );
+        let inside = pos2(dialog.left() + 4.0, dialog.center().y);
+        let _ = rig.click(inside);
+        assert_eq!(
+            rig.backdrop_clicks, 1,
+            "click must not pass through the dialog"
+        );
+        let _ = rig.frame(Vec::new());
+        assert_eq!(
+            rig.backdrop_clicks, 1,
+            "click must not pass through the dialog"
+        );
+    }
+
+    #[test]
+    fn result_list_scrolls_instead_of_the_chapter_and_dialog_swallows_wheel() {
+        let body = format!("<p>{}</p>", "Fuchs und Äpfel. ".repeat(40));
+        let mut rig = Rig::new(test_book(&[("many", body.as_str())]));
+        rig.open_and_type("fuchs");
+        let jumps = rig.wait_idle();
+        assert_eq!(jumps.len(), 1);
+        assert_eq!(rig.search.results.len(), 40);
+        let _ = rig.click_button("Results");
+        for _ in 0..3 {
+            let _ = rig.frame(Vec::new());
+        }
+        let dialog = rig.dialog_rect();
+        let row_tops = |rig: &Rig| -> Vec<f32> {
+            rig.nodes()
+                .into_iter()
+                .filter(|node| {
+                    node.role == accesskit::Role::Button
+                        && node
+                            .label
+                            .as_deref()
+                            .is_some_and(|label| label.contains("Fuchs"))
+                })
+                .filter_map(|node| node.rect.map(|rect| rect.top()))
+                .collect()
+        };
+        let before = row_tops(&rig);
+        assert!(!before.is_empty(), "visible result rows");
+        let list_pos = pos2(dialog.center().x, dialog.bottom() - 100.0);
+        let mut moved = false;
+        for _ in 0..12 {
+            let _ = rig.frame(wheel_event(list_pos, vec2(0.0, -40.0)));
+            assert_eq!(
+                rig.scroll_leftover,
+                egui::Vec2::ZERO,
+                "wheel over the list leaked to the chapter"
+            );
+            if row_tops(&rig) != before {
+                moved = true;
+            }
+        }
+        assert!(moved, "wheel over the result list scrolls its rows");
+        assert_eq!(
+            rig.dialog_rect(),
+            dialog,
+            "scrolling the list keeps the dialog in place"
+        );
+        assert_eq!(rig.reserved_top, HEADER);
+
+        // Wheel over the dialog controls is also swallowed instead of scrolling
+        // the chapter behind it.
+        for _ in 0..20 {
+            let _ = rig.frame_dt(Vec::new(), 0.05);
+        }
+        let header_pos = pos2(dialog.left() + 6.0, dialog.top() + 6.0);
+        let _ = rig.frame(wheel_event(header_pos, vec2(0.0, -40.0)));
+        assert_eq!(rig.scroll_leftover, egui::Vec2::ZERO);
     }
 
     #[test]

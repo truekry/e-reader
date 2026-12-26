@@ -373,4 +373,126 @@ mod tests {
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn speech_sentence_updates_do_not_undo_search_or_bookmark_jumps_in_chapter() {
+        use crate::app::open_book_worker;
+        use crate::epub::EpubBook;
+        use crate::model::ReadingPosition;
+        use eframe::App;
+        use std::path::PathBuf;
+
+        let dir = std::env::temp_dir().join(format!("reader-speech-jump-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let mut app =
+            ReaderApp::with_storage(ctx.clone(), Storage::with_paths(&dir, Some(&dir)), None);
+        let WorkerResult::Library(result) = app.rx.recv_timeout(Duration::from_secs(10)).unwrap()
+        else {
+            panic!()
+        };
+        app.finish_library(result);
+        app.data.preferences.sidebar_open = false;
+        app.data.preferences.font_size = 20.0;
+        app.data.preferences.line_height = 1.6;
+        let path = PathBuf::from("tests/fixtures/epub2_nested.epub");
+        let book = EpubBook::open(&path).unwrap();
+        app.finish_open(path, open_book_worker(book, &app.data.positions).unwrap());
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut render = |app: &mut ReaderApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(380.0, 260.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.ui(ui, &mut frame))
+                .drop_without_applying_deltas();
+        };
+        for _ in 0..3 {
+            render(&mut app, Vec::new());
+        }
+        let origin = app.reader.current_position().expect("chapter loaded");
+        let parsed = app.reader.parsed();
+        let search_block = parsed
+            .blocks
+            .iter()
+            .position(|b| b.plain_text.contains("EPUB2-ZIELSATZ-UNTERKAPITEL"))
+            .expect("search target paragraph");
+        let bookmark_block = parsed
+            .blocks
+            .iter()
+            .position(|b| b.plain_text.contains("zweiter Absatz"))
+            .expect("bookmark target paragraph");
+        assert_ne!(search_block, bookmark_block);
+
+        let control = Arc::new(Control::default());
+        let sentences: Arc<[Sentence]> = app.reader.speech_sentences().into();
+        assert!(
+            sentences.len() >= 3,
+            "need several sentences to report new ones"
+        );
+        app.speech = Some(Session {
+            preview: false,
+            control: control.clone(),
+            sentences,
+        });
+        app.speech_seq = 11;
+        app.chrome.speech.playback = Playback::Playing;
+        app.speech_event(11, Event::Playing);
+        app.speech_event(11, Event::SegmentStarted(0));
+        render(&mut app, Vec::new());
+        assert_eq!(app.chrome.speech.playback, Playback::Playing);
+
+        // Both the search panel and the bookmarks panel hand a ReadingPosition
+        // to `destination`, which `ui` applies via `go_to_position`.
+        let in_chapter = |block: usize| ReadingPosition {
+            book_id: origin.book_id.clone(),
+            chapter: origin.chapter.clone(),
+            block,
+            char_offset: 0,
+        };
+        app.chrome.destination = Some(in_chapter(search_block));
+        render(&mut app, Vec::new());
+        render(&mut app, Vec::new());
+        let search_pos = app.reader.current_position().unwrap();
+        assert_ne!(search_pos, origin, "search jump moves within the chapter");
+        assert_eq!(search_pos.chapter, origin.chapter);
+        app.speech_event(11, Event::SegmentStarted(1));
+        render(&mut app, Vec::new());
+        render(&mut app, Vec::new());
+        assert_eq!(
+            app.reader.current_position().as_ref(),
+            Some(&search_pos),
+            "new sentence during playback must not undo the search jump"
+        );
+
+        app.chrome.speech.command = Some(Command::Toggle);
+        app.handle_speech();
+        assert!(control.paused.load(Ordering::Acquire));
+        assert_eq!(app.chrome.speech.playback, Playback::Paused);
+        app.chrome.destination = Some(in_chapter(bookmark_block));
+        render(&mut app, Vec::new());
+        render(&mut app, Vec::new());
+        let bookmark_pos = app.reader.current_position().unwrap();
+        assert_ne!(
+            bookmark_pos, search_pos,
+            "bookmark jump moves within the chapter"
+        );
+        assert_eq!(bookmark_pos.chapter, origin.chapter);
+        app.speech_event(11, Event::SegmentStarted(2));
+        app.speech_event(11, Event::Playing);
+        render(&mut app, Vec::new());
+        render(&mut app, Vec::new());
+        assert_eq!(
+            app.reader.current_position().as_ref(),
+            Some(&bookmark_pos),
+            "new sentence while paused must not undo the bookmark jump"
+        );
+        assert_eq!(app.chrome.speech.playback, Playback::Paused);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -610,6 +610,8 @@ pub struct ReaderView {
     /// Active search hit as `(block, start, end)` in plain-text character
     /// offsets; highlighted in addition to the spoken sentence.
     pub(crate) search_hit: Option<(usize, usize, usize)>,
+    /// Screen rect of the visible highlighted search hit lines this frame.
+    pub(crate) search_rect: Option<Rect>,
     loaded: bool,
     book_id: String,
     chapter_path: String,
@@ -642,6 +644,7 @@ impl ReaderView {
     pub fn new() -> Self {
         Self {
             search_hit: None,
+            search_rect: None,
             loaded: false,
             book_id: String::new(),
             chapter_path: String::new(),
@@ -692,6 +695,7 @@ impl ReaderView {
 
     pub fn clear(&mut self) {
         self.search_hit = None;
+        self.search_rect = None;
         self.loaded = false;
         self.book_id.clear();
         self.chapter_path.clear();
@@ -735,6 +739,7 @@ impl ReaderView {
         self.parsed = parsed;
         self.loaded = true;
         self.search_hit = None;
+        self.search_rect = None;
 
         // Free textures and payloads of the previous chapter.
         self.images.clear();
@@ -1230,6 +1235,7 @@ impl ReaderView {
         let scroll_offset = self.scroll;
         let marked = self.marked.as_ref();
         let search_hit = self.search_hit;
+        self.search_rect = None;
         let layout = self.layout.as_ref().expect("layout was built above");
         let output = egui::ScrollArea::vertical()
             .id_salt("reader-scroll")
@@ -1326,6 +1332,8 @@ impl ReaderView {
                     {
                         for rect in block_sentence_rects(block, lo, hi, view_top, view_bottom) {
                             let rect = rect.translate(Vec2::new(col_left, content_top));
+                            self.search_rect =
+                                Some(self.search_rect.map_or(rect, |union| union.union(rect)));
                             painter.rect_filled(rect, 2.0, palette.warning.gamma_multiply(0.32));
                         }
                     }
@@ -4023,6 +4031,16 @@ mod tests {
                 "{actual:?} != {expected:?}"
             );
         }
+        let expected_rect = expected_hits
+            .iter()
+            .copied()
+            .reduce(|a, b| a.union(b))
+            .expect("visible hit rect");
+        assert!(
+            approx_rect(rig.view.search_rect.expect("search rect"), expected_rect),
+            "search rect reported for the overlay: {:?}",
+            rig.view.search_rect
+        );
 
         // Seeking before the first layout starts at the requested place.
         let parsed = parse_doc(body);
@@ -4051,8 +4069,10 @@ mod tests {
             StartPosition::ChapterStart,
         );
         assert!(rig.view.search_hit.is_none());
+        assert!(rig.view.search_rect.is_none());
         rig.view.search_hit = Some((0, 0, 3));
         rig.view.clear();
         assert!(rig.view.search_hit.is_none());
+        assert!(rig.view.search_rect.is_none());
     }
 }

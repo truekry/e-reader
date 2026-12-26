@@ -1232,6 +1232,10 @@ impl eframe::App for ReaderApp {
                 )
             };
             let mut actions = chrome.show(ui, state, &mut callback);
+            if chrome.search.is_open() && chrome.search.highlight != self.reader.search_rect {
+                chrome.search.highlight = self.reader.search_rect;
+                ctx.request_repaint();
+            }
             if search_was_open && !chrome.tools_open() && !chrome.settings_open() {
                 ctx.memory_mut(|m| m.request_focus(chapter::document_id()));
             }
@@ -1502,8 +1506,8 @@ mod tests {
                         vec![egui::Event::Text("EPUB2-ZIELSATZ-KAPITEL".into())],
                     );
                     let deadline = Instant::now() + Duration::from_secs(5);
-                    while app.chrome.search.active().is_none() {
-                        assert!(Instant::now() < deadline, "no initial search hit");
+                    while app.chrome.search.active().is_none() || app.chrome.search.is_busy() {
+                        assert!(Instant::now() < deadline, "search did not finish");
                         render(app, vec![]);
                     }
                 }

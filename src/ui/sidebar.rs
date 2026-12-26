@@ -3,8 +3,10 @@
 use std::collections::HashSet;
 
 use eframe::egui::{
-    self, pos2, text::LayoutJob, vec2, Align, CornerRadius, CursorIcon, FontId, Frame, Key, Label,
-    Layout, Margin, Rect, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    self, pos2,
+    text::{LayoutJob, TextFormat, TextWrapping},
+    vec2, Align, CornerRadius, CursorIcon, FontId, Frame, Key, Layout, Margin, Rect, Role,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
 };
 
 use crate::model::{
@@ -277,32 +279,6 @@ fn sidebar_contents(
     let i18n = state.i18n;
     let palette = state.palette;
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 7.0;
-        // Small teal bookmark bar marking the panel title.
-        let (_bar_id, bar) = ui.allocate_space(vec2(3.0, 16.0));
-        ui.painter()
-            .rect_filled(bar, CornerRadius::same(2), palette.accent);
-        let title = i18n.tr("toc.title");
-        ui.add(Label::new(RichText::new(title).color(palette.text)).selectable(false));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let tip = i18n.tr("toc.close");
-            let close = icon_button(ui, palette, Icon::Close, &tip, &tip, true, vec2(28.0, 28.0));
-            if focus_close {
-                close.request_focus();
-            }
-            if close.clicked() {
-                actions.push(Action::CloseSidebar);
-            }
-        });
-    });
-
-    let separator_y = ui.cursor().top() + 2.0;
-    let separator_x = ui.available_rect_before_wrap().x_range();
-    ui.painter()
-        .hline(separator_x, separator_y, Stroke::new(1.0, palette.border));
-    ui.add_space(9.0);
-
     // Books without a table of contents open on the bookmarks tab.
     let default_tab = if index.has_toc() {
         SidebarTab::Toc
@@ -313,25 +289,14 @@ fn sidebar_contents(
     let mut tab = ui
         .data(|data| data.get_temp::<SidebarTab>(tab_key))
         .unwrap_or(default_tab);
-    let toc_tab_label = i18n.tr("bookmark.tab_contents");
-    let bookmark_tab_label = i18n.tr("bookmark.tab_bookmarks");
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-        if sidebar_tab_button(ui, palette, "toc", &toc_tab_label, tab == SidebarTab::Toc) {
-            tab = SidebarTab::Toc;
-        }
-        if sidebar_tab_button(
-            ui,
-            palette,
-            "bookmarks",
-            &bookmark_tab_label,
-            tab == SidebarTab::Bookmarks,
-        ) {
-            tab = SidebarTab::Bookmarks;
-        }
-    });
+    sidebar_header(ui, i18n, palette, &mut tab, focus_close, actions);
     ui.data_mut(|data| data.insert_temp(tab_key, tab));
-    ui.add_space(6.0);
+
+    let separator_y = ui.cursor().top() + 2.0;
+    let separator_x = ui.available_rect_before_wrap().x_range();
+    ui.painter()
+        .hline(separator_x, separator_y, Stroke::new(1.0, palette.border));
+    ui.add_space(9.0);
 
     let list_height = ui.available_height().max(40.0);
     match tab {
@@ -390,26 +355,165 @@ enum SidebarTab {
     Bookmarks,
 }
 
+const TAB_FONT: f32 = 13.0;
+const TAB_HEIGHT: f32 = 28.0;
+const TAB_GAP: f32 = 6.0;
+const TAB_PAD_X: f32 = 10.0;
+const TAB_PAD_X_COMPACT: f32 = 4.0;
+const TAB_MIN_WIDTH: f32 = 34.0;
+const HEADER_CLOSE_SIZE: f32 = 28.0;
+const HEADER_GAP: f32 = 7.0;
+
+/// Sizes both header tabs next to the close button. Regular padding while both
+/// fit, compact padding at about 256 pt, then the wider tab shrinks with an
+/// ellipsis before both split the remaining width.
+fn fit_tab_widths(avail: f32, text_w: [f32; 2]) -> ([f32; 2], f32) {
+    let width = |pad_x: f32, i: usize| (text_w[i] + 2.0 * pad_x).ceil().max(44.0);
+    let regular = [width(TAB_PAD_X, 0), width(TAB_PAD_X, 1)];
+    if regular[0] + regular[1] + TAB_GAP <= avail {
+        return (regular, TAB_PAD_X);
+    }
+    let compact = [width(TAB_PAD_X_COMPACT, 0), width(TAB_PAD_X_COMPACT, 1)];
+    let total = (avail - TAB_GAP).max(0.0);
+    if compact[0] + compact[1] <= total {
+        return (compact, TAB_PAD_X_COMPACT);
+    }
+    let [mut a, mut b] = compact;
+    let mut excess = a + b - total;
+    for i in if a >= b { [0, 1] } else { [1, 0] } {
+        let cur = if i == 0 { a } else { b };
+        let take = excess.min(cur - TAB_MIN_WIDTH.min(cur));
+        if i == 0 {
+            a -= take;
+        } else {
+            b -= take;
+        }
+        excess -= take;
+    }
+    if excess > 0.0 && total > 0.0 {
+        let scale = (total / (a + b).max(f32::MIN_POSITIVE)).min(1.0);
+        a *= scale;
+        b *= scale;
+    }
+    ([a, b], TAB_PAD_X_COMPACT)
+}
+
+/// Sidebar header: contents/bookmarks tabs on the left (where the title used
+/// to be) and the close button on the right. Close is added first so it keeps
+/// initial keyboard focus and Tab reaches the tabs next.
+fn sidebar_header(
+    ui: &mut Ui,
+    i18n: &I18n,
+    palette: &Palette,
+    tab: &mut SidebarTab,
+    focus_close: bool,
+    actions: &mut Vec<Action>,
+) {
+    let toc_label = i18n.tr("bookmark.tab_contents");
+    let bookmark_label = i18n.tr("bookmark.tab_bookmarks");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = HEADER_GAP;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let tip = i18n.tr("toc.close");
+            let close = icon_button(
+                ui,
+                palette,
+                Icon::Close,
+                &tip,
+                &tip,
+                true,
+                vec2(HEADER_CLOSE_SIZE, HEADER_CLOSE_SIZE),
+            );
+            if focus_close {
+                close.request_focus();
+            }
+            if close.clicked() {
+                actions.push(Action::CloseSidebar);
+            }
+            let tabs_avail = ui.available_width().max(1.0);
+            ui.allocate_ui_with_layout(
+                vec2(tabs_avail, TAB_HEIGHT),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = TAB_GAP;
+                    let font = FontId::proportional(TAB_FONT);
+                    let text_w = [toc_label.as_str(), bookmark_label.as_str()].map(|label| {
+                        ui.painter()
+                            .layout_no_wrap(label.to_owned(), font.clone(), palette.text)
+                            .size()
+                            .x
+                    });
+                    let ([toc_w, bookmark_w], pad_x) = fit_tab_widths(tabs_avail, text_w);
+                    if sidebar_tab_button(
+                        ui,
+                        palette,
+                        "toc",
+                        &toc_label,
+                        *tab == SidebarTab::Toc,
+                        toc_w,
+                        pad_x,
+                    ) {
+                        *tab = SidebarTab::Toc;
+                    }
+                    if sidebar_tab_button(
+                        ui,
+                        palette,
+                        "bookmarks",
+                        &bookmark_label,
+                        *tab == SidebarTab::Bookmarks,
+                        bookmark_w,
+                        pad_x,
+                    ) {
+                        *tab = SidebarTab::Bookmarks;
+                    }
+                },
+            );
+        });
+    });
+}
+
 /// Segmented tab inside the sidebar header; mirrors the settings tab style.
+/// Truncates visually with an ellipsis when narrow; the accessible name and
+/// hover tooltip always carry the full label.
 fn sidebar_tab_button(
     ui: &mut Ui,
     palette: &Palette,
     id: &str,
     label: &str,
     selected: bool,
+    width: f32,
+    pad_x: f32,
 ) -> bool {
-    let font = FontId::proportional(13.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, palette.text);
-    let width = (galley.size().x + 20.0).ceil().max(44.0);
     let t = ui.ctx().animate_bool_with_time(
         ui.make_persistent_id(("sidebar-tab-button", id)),
         selected,
         0.12,
     );
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, TAB_HEIGHT), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
+    let fg = lerp_color(palette.text, palette.on_accent, t);
+    let text_w = (rect.width() - 2.0 * pad_x).max(1.0);
+    let mut job = LayoutJob::single_section(
+        label.to_owned(),
+        TextFormat {
+            font_id: FontId::proportional(TAB_FONT),
+            color: fg,
+            ..Default::default()
+        },
+    );
+    job.wrap = TextWrapping {
+        max_width: text_w,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.painter().layout_job(job);
+    // Only elided labels need a tooltip; the accessible name is always full.
+    let resp = if galley.elided {
+        resp.on_hover_text(label)
+    } else {
+        resp
+    };
     let activated = resp.clicked()
         || (resp.has_focus()
             && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)));
@@ -433,10 +537,8 @@ fn sidebar_tab_button(
     } else {
         Stroke::new(1.0, palette.border)
     };
-    let fg = lerp_color(palette.text, palette.on_accent, t);
     let painter = ui.painter();
     painter.rect(rect, 8.0, fill, border, StrokeKind::Inside);
-    let galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(13.0), fg);
     let pos = pos2(
         rect.center().x - galley.size().x * 0.5,
         rect.center().y - galley.size().y * 0.5,
@@ -658,6 +760,10 @@ fn paint_disclosure_arrow(
         .collect();
     painter.line(points, Stroke::new(1.7, color));
 }
+
+#[cfg(test)]
+#[path = "sidebar_tests.rs"]
+mod sidebar_tests;
 
 #[cfg(test)]
 mod tests {

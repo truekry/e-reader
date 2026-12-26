@@ -9,7 +9,7 @@ Die Punkte 6 (persönliche Textmarkierungen und Notizen) und 11 (Wortbedeutungen
 | Version | Schwerpunkt | Inhalt |
 |---|---|---|
 | **0.6.0** | Lesen und Navigation | Volltextsuche, Lesezeichen, Vollbild |
-| **0.7.0** | Textinteraktion | Textauswahl, Kopieren, Kontextmenü erweitern |
+| **0.7.0** | Textinteraktion | Textauswahl, Kopieren, Kontextmenü erweitern, Vorlesevorschau auf 120 Zeichen begrenzen, einheitliches Zahnrad für Einstellungen |
 | **0.8.0** | Vorlesen 2.0 | Kapitelwechsel, Geschwindigkeit, Satznavigation, Einschlaftimer, Hörposition |
 | **0.9.0** | Lesekomfort | Seitenmodus, Doppelseiten, Navigationsverlauf, Lesefortschritt, Restlesezeit, Typografie |
 | **0.10.0** | Bibliothek | Sammlungen, Favoriten, Buchreihen, Lesestatus, Datensicherung |
@@ -17,9 +17,9 @@ Die Punkte 6 (persönliche Textmarkierungen und Notizen) und 11 (Wortbedeutungen
 
 ## 0.6.0 – Priorität 1: Suche, Lesezeichen und Vollbild
 
-Stand: **0.6.0-alpha.3**. Häkchen in den Alpha-Abschnitten kennzeichnen die
+Stand: **0.6.0-rc.1**. Häkchen in den Alpha-Abschnitten kennzeichnen die
 Umsetzung. Die gemeinsame Abnahme ist noch offen.
-[Prüfprotokoll](docs/TESTPROTOKOLL-0.6.0-alpha.3.md) · [Update und Rückkehr](docs/RELEASE-0.6.0-alpha.3.md)
+Vorheriges Protokoll (0.6.0-alpha.3): [Prüfprotokoll](docs/TESTPROTOKOLL-0.6.0-alpha.3.md) · Aktuell (0.6.0-rc.1): [Prüfprotokoll](docs/TESTPROTOKOLL-0.6.0-rc.1.md) · [Update und Rückkehr](docs/RELEASE-0.6.0-rc.1.md)
 
 ### 0.6.0-alpha.1 – Bedienung und Vollbild (4)
 
@@ -73,8 +73,10 @@ Alle Menüs, Dialoge, Tooltips, Tastenkürzelbeschreibungen, Status- und Fehlerm
 - [ ] **Text auswählen:** Mit der Maus über Zeilen und Absätze hinweg auswählen. Doppelklick wählt ein Wort, Dreifachklick einen Absatz.
 - [ ] **Kontextmenü erweitern:** Bei aktiver Auswahl **Kopieren** anbieten. Rechtsklick in die Auswahl erhält diese. **Suche** und **Lesezeichen** bleiben erreichbar.
 - [ ] **Kopieren:** `Strg + C` und der Menüeintrag übernehmen denselben Klartext in die Zwischenablage. `Esc` hebt die Auswahl auf.
+- [ ] **Vorlesevorschau begrenzen:** In **Einstellungen → Vorlesen → Vorschau** den Testsatz auf höchstens 120 Zeichen begrenzen, auch beim Einfügen. Umlaute zählen dabei als ein Zeichen und nicht als mehrere Bytes.
+- [ ] **Einstellungen einheitlich öffnen:** Überall, wo **Aa** die Einstellungen öffnet, durch ein einheitliches Zahnradsymbol ersetzen, insbesondere in der Menüleiste im Buch, in der schmalen Bibliotheksansicht und an weiteren Vorkommen. Tooltips und zugängliche Namen in DE, EN, FR und ES bereitstellen.
 
-**Abnahme:** Mehrere Absätze mit Umlauten und Links kopieren. Absatzumbrüche erhalten, reine Bildschirmumbrüche auslassen. Nach erneutem Öffnen des Buchs ist die Auswahl aufgehoben.
+**Abnahme:** Mehrere Absätze mit Umlauten und Links kopieren. Absatzumbrüche erhalten, reine Bildschirmumbrüche auslassen. Nach erneutem Öffnen des Buchs ist die Auswahl aufgehoben. In der Vorlesevorschau mehr als 120 Zeichen eintippen und mit Umlauten und eingefügtem Text prüfen, dass höchstens 120 Zeichen angenommen werden. Zahnrad statt **Aa** an allen Einstiegspunkten in DE, EN, FR und ES mit Tooltip und zugänglichem Namen prüfen.
 
 ## 0.8.0 – Vorlesen 2.0 (5)
 

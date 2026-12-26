@@ -2,13 +2,13 @@
 //! dictionary preview with playback and the inline pronunciation dictionary.
 
 use eframe::egui::{
-    pos2, vec2, Align, Align2, Button, Color32, ComboBox, Frame, Id, Key, Label, Layout, Margin,
-    Modal, Rect, RichText, Role, ScrollArea, Sense, Slider, Spinner, Stroke, TextEdit, Ui,
-    WidgetInfo,
+    pos2, vec2, Align, Align2, Button, Color32, ComboBox, CornerRadius, Frame, Id, Key, Label,
+    Layout, Margin, Modal, Rect, RichText, Role, ScrollArea, Sense, Slider, Spinner, Stroke,
+    StrokeKind, TextEdit, Ui, WidgetInfo,
 };
 
 use super::settings::{column, panel, panel_title, parse_leading_number};
-use super::widgets::{nav_button, wrapped_label, Icon};
+use super::widgets::{nav_button, with_alpha, wrapped_label, Icon};
 use super::Chrome;
 use crate::model::{Action, Preferences};
 use crate::platform::{I18n, Palette};
@@ -21,9 +21,19 @@ const VOICES_URL: &str =
     "https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/tree/main/languages";
 /// Upper bound for the sentence, line and paragraph pauses in milliseconds.
 const PAUSE_MAX_MS: u32 = 5000;
+/// Gap between the two dictionary columns.
+const DICTIONARY_GAP: f32 = 16.0;
+/// Minimum card width for the single-row (wide) rule form.
+const RULE_WIDE_MIN: f32 = 720.0;
+/// Horizontal inner margin (10 pt) plus stroke (1 pt) on both sides of a rule card.
+const RULE_CARD_INSET: f32 = 22.0;
+/// Two dictionary columns only when both cards keep their wide single-row form.
+const DICTIONARY_TWO_COLUMN_MIN: f32 = 2.0 * (RULE_WIDE_MIN + RULE_CARD_INSET) + DICTIONARY_GAP;
+/// Egui memory key for the preview's natural content height.
+const PREVIEW_HEIGHT_KEY: &str = "speech-preview-natural-height";
 
-/// Read-aloud controls: voice and pauses top left, preview top right (stacked
-/// on narrow windows), dictionary inline below over the full width.
+/// Read-aloud controls: voice and preview side by side with equal height
+/// (stacked on narrow windows), dictionary below in one or two columns.
 pub(super) fn controls(
     ui: &mut Ui,
     prefs: &mut Preferences,
@@ -54,22 +64,48 @@ pub(super) fn controls(
         *synced = speech.rules.clone();
     }
 
+    let stored_preview_height = ui
+        .data(|data| data.get_temp::<f32>(Id::unique(PREVIEW_HEIGHT_KEY)))
+        .unwrap_or(0.0);
     if ui.available_width() >= 860.0 {
         let gap = 16.0;
         let col_w = ((ui.available_width() - gap) * 0.5).max(120.0);
+        let mut voice_height = 0.0;
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             column(ui, col_w, |ui| {
-                voice_panel(ui, prefs, i18n, palette, speech, speech_info_open);
+                let natural = voice_panel(
+                    ui,
+                    prefs,
+                    i18n,
+                    palette,
+                    speech,
+                    speech_info_open,
+                    stored_preview_height,
+                );
+                voice_height = natural.max(stored_preview_height);
             });
             column(ui, col_w, |ui| {
-                preview_panel(ui, prefs, i18n, palette, speech, test, draft);
+                let natural =
+                    preview_panel(ui, prefs, i18n, palette, speech, test, draft, voice_height);
+                ui.data_mut(|data| {
+                    data.insert_temp(Id::unique(PREVIEW_HEIGHT_KEY), natural);
+                });
+                if natural != stored_preview_height {
+                    ui.ctx().request_repaint();
+                }
             });
         });
     } else {
-        voice_panel(ui, prefs, i18n, palette, speech, speech_info_open);
+        voice_panel(ui, prefs, i18n, palette, speech, speech_info_open, 0.0);
         ui.add_space(12.0);
-        preview_panel(ui, prefs, i18n, palette, speech, test, draft);
+        let natural = preview_panel(ui, prefs, i18n, palette, speech, test, draft, 0.0);
+        ui.data_mut(|data| {
+            data.insert_temp(Id::unique(PREVIEW_HEIGHT_KEY), natural);
+        });
+        if natural != stored_preview_height {
+            ui.ctx().request_repaint();
+        }
     }
     ui.add_space(12.0);
     dictionary_panel(ui, i18n, palette, draft, speech);
@@ -213,6 +249,57 @@ fn info_button(ui: &mut Ui, palette: &Palette, label: &str) -> bool {
     activated
 }
 
+/// Self-drawn trash can button with localized tooltip and accessible name.
+fn delete_button(ui: &mut Ui, palette: &Palette, label: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    let response = response.on_hover_text(label).on_disabled_hover_text(label);
+    let activated = enabled
+        && (response.clicked()
+            || (response.has_focus()
+                && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space))));
+    let hot = enabled && (response.hovered() || response.has_focus());
+    let color = if !enabled {
+        with_alpha(palette.muted, 120)
+    } else if hot {
+        palette.error
+    } else {
+        palette.muted
+    };
+    let painter = ui.painter();
+    if hot {
+        painter.rect_filled(rect.shrink(0.5), CornerRadius::same(6), palette.selection);
+    }
+    if enabled && response.has_focus() {
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            CornerRadius::same(6),
+            Stroke::new(2.0, palette.accent),
+            StrokeKind::Inside,
+        );
+    }
+    let c = rect.center();
+    let stroke = Stroke::new(1.5, color);
+    let top = c.y - 4.4;
+    painter.line_segment([pos2(c.x - 6.0, top), pos2(c.x + 6.0, top)], stroke);
+    painter.line_segment(
+        [pos2(c.x - 2.2, top - 2.4), pos2(c.x + 2.2, top - 2.4)],
+        stroke,
+    );
+    painter.line_segment([pos2(c.x - 2.2, top - 2.4), pos2(c.x - 2.2, top)], stroke);
+    painter.line_segment([pos2(c.x + 2.2, top - 2.4), pos2(c.x + 2.2, top)], stroke);
+    let body = Rect::from_min_max(pos2(c.x - 4.4, top + 1.8), pos2(c.x + 4.4, c.y + 6.4));
+    painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
+    for dx in [-1.5, 1.5] {
+        painter.line_segment(
+            [pos2(c.x + dx, top + 3.4), pos2(c.x + dx, c.y + 4.2)],
+            Stroke::new(1.2, color),
+        );
+    }
+    activated
+}
+
 /// Localized display name for a model language tag; unknown tags are capitalised.
 pub(crate) fn language_label(i18n: &I18n, code: &str) -> String {
     match code {
@@ -295,6 +382,24 @@ fn pause_slider(ui: &mut Ui, label_text: &str, value: &mut u32) {
     .labelled_by(label.id);
 }
 
+/// Panel card that is at least `min_height` of content tall and reports its
+/// natural content height, so side-by-side cards can match the taller one.
+fn card<R>(
+    ui: &mut Ui,
+    palette: &Palette,
+    min_height: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, f32) {
+    panel(ui, palette, |ui| {
+        ui.set_min_height(min_height);
+        ui.scope(|ui| {
+            let ret = add(ui);
+            (ret, ui.min_rect().height())
+        })
+        .inner
+    })
+}
+
 /// Top left: voice selection, rescan and pause options. The circled "i" in the
 /// title row opens the installation status popup.
 fn voice_panel(
@@ -304,8 +409,9 @@ fn voice_panel(
     palette: &Palette,
     speech: &mut SpeechUi,
     info_open: &mut bool,
-) {
-    panel(ui, palette, |ui| {
+    min_height: f32,
+) -> f32 {
+    card(ui, palette, min_height, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let (bar, _) = ui.allocate_exact_size(vec2(3.5, 16.0), Sense::hover());
@@ -443,7 +549,8 @@ fn voice_panel(
         pause_slider(ui, &pause_line, &mut prefs.line_pause_ms);
         let pause_paragraph = i18n.tr("settings.pause_paragraph");
         pause_slider(ui, &pause_paragraph, &mut prefs.paragraph_pause_ms);
-    });
+    })
+    .1
 }
 
 /// Installation status contents shared by the popup.
@@ -572,6 +679,7 @@ fn speech_info_popup(
 
 /// Top right: dictionary preview with an empty test sentence (no example, no
 /// hint), preview playback and the Stop button.
+#[allow(clippy::too_many_arguments)]
 fn preview_panel(
     ui: &mut Ui,
     prefs: &Preferences,
@@ -580,8 +688,9 @@ fn preview_panel(
     speech: &mut SpeechUi,
     test: &mut String,
     draft: &[Rule],
-) {
-    panel(ui, palette, |ui| {
+    min_height: f32,
+) -> f32 {
+    card(ui, palette, min_height, |ui| {
         panel_title(ui, &i18n.tr("settings.dictionary_preview"), palette);
         let test_label_text = i18n.tr("settings.dictionary_test");
         let test_label = ui.label(&test_label_text);
@@ -668,7 +777,8 @@ fn preview_panel(
                 );
             }
         });
-    });
+    })
+    .1
 }
 
 // ---------------------------------------------------------------------------
@@ -727,7 +837,6 @@ fn rule_row(
     ui: &mut Ui,
     index: usize,
     rule: &mut Rule,
-    wide: bool,
     i18n: &I18n,
     palette: &Palette,
     remove: &mut Option<usize>,
@@ -738,7 +847,9 @@ fn rule_row(
         .corner_radius(10)
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            let width = ui.available_width();
+            ui.set_min_width(width);
+            let wide = width >= RULE_WIDE_MIN;
             let phrase_label_text = i18n.tr("settings.dictionary_phrase");
             let spoken_label_text = i18n.tr("settings.dictionary_spoken");
             let language_label_text = i18n.tr("settings.dictionary_language");
@@ -748,7 +859,7 @@ fn rule_row(
             let phrase_id = Id::unique(("dictionary-phrase", index));
             let spoken_id = Id::unique(("dictionary-spoken", index));
             if wide {
-                let field_w = ((ui.available_width() - 440.0) * 0.5).clamp(150.0, 300.0);
+                let field_w = ((width - 480.0) * 0.5).clamp(115.0, 300.0);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
                     ui.vertical(|ui| {
@@ -777,15 +888,17 @@ fn rule_row(
                     });
                     ui.vertical(|ui| {
                         ui.add_space(18.0);
-                        ui.checkbox(&mut rule.case_sensitive, &case_text);
-                        if ui.add(Button::new(&delete_text)).clicked() {
-                            *remove = Some(index);
-                        }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.checkbox(&mut rule.case_sensitive, &case_text);
+                            if delete_button(ui, palette, &delete_text) {
+                                *remove = Some(index);
+                            }
+                        });
                     });
                 });
             } else {
                 let label = ui.label(&phrase_label_text);
-                let width = ui.available_width();
                 let edit = ui.add(
                     TextEdit::singleline(&mut rule.phrase)
                         .id(phrase_id)
@@ -795,7 +908,6 @@ fn rule_row(
                 edit.labelled_by(label.id);
                 ui.add_space(4.0);
                 let label = ui.label(&spoken_label_text);
-                let width = ui.available_width();
                 let edit = ui.add(
                     TextEdit::singleline(&mut rule.spoken)
                         .id(spoken_id)
@@ -810,15 +922,19 @@ fn rule_row(
                     let combo_w = (ui.available_width() - 8.0).clamp(110.0, 200.0);
                     rule_language_combo(ui, index, rule, i18n, combo_w);
                 });
-                ui.checkbox(&mut rule.case_sensitive, &case_text);
-                if ui.add(Button::new(&delete_text)).clicked() {
-                    *remove = Some(index);
-                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.checkbox(&mut rule.case_sensitive, &case_text);
+                    if delete_button(ui, palette, &delete_text) {
+                        *remove = Some(index);
+                    }
+                });
             }
         });
 }
 
-/// Inline dictionary below the voice and preview columns, full width.
+/// Inline dictionary below the voice and preview cards, one or two columns
+/// depending on the available width.
 fn dictionary_panel(
     ui: &mut Ui,
     i18n: &I18n,
@@ -878,11 +994,27 @@ fn dictionary_panel(
             wrapped_label(ui, &i18n.tr(key), palette.error, false);
         }
         ui.add_space(4.0);
-        let wide_row = ui.available_width() >= 840.0;
+        let two_columns = ui.available_width() >= DICTIONARY_TWO_COLUMN_MIN;
         let mut remove: Option<usize> = None;
         ui.add_enabled_ui(!saving, |ui| {
-            for (index, rule) in draft.iter_mut().enumerate() {
-                rule_row(ui, index, rule, wide_row, i18n, palette, &mut remove);
+            let mut start = 0;
+            while start < draft.len() {
+                if two_columns {
+                    let gap = DICTIONARY_GAP;
+                    let col_w = ((ui.available_width() - gap) * 0.5).max(120.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for index in start..(start + 2).min(draft.len()) {
+                            column(ui, col_w, |ui| {
+                                rule_row(ui, index, &mut draft[index], i18n, palette, &mut remove);
+                            });
+                        }
+                    });
+                    start += 2;
+                } else {
+                    rule_row(ui, start, &mut draft[start], i18n, palette, &mut remove);
+                    start += 1;
+                }
                 ui.add_space(4.0);
             }
         });

@@ -2568,6 +2568,98 @@ fn dictionary_add_save_preview_and_delete_rules() {
 }
 
 #[test]
+fn sidebar_tabs_share_the_close_row_and_search_preserves_both_panels() {
+    let book =
+        crate::epub::EpubBook::open(std::path::Path::new("tests/fixtures/epub2_nested.epub"))
+            .unwrap();
+    let scene = Scene::reading(book.index(), 0);
+    for language in [Language::De, Language::En, Language::Fr, Language::Es] {
+        let mut h = Harness::new(1200., 800.);
+        h.i18n = I18n::load(LanguagePref::System, language);
+        h.prefs.sidebar_width = 256.;
+        h.chrome.source = Some(book.clone());
+        let r = h.warm(&scene, 5);
+        let before = r.reader_calls.last().unwrap().max_rect;
+        let list = nodes(&r.ak, r.ppp);
+        let tab = |key| only_button(&list, &h.i18n.tr(key)).rect.unwrap();
+        let toc = tab("bookmark.tab_contents");
+        let marks = tab("bookmark.tab_bookmarks");
+        let close = tab("toc.close");
+        assert!(toc.right() <= marks.left() && marks.right() <= close.left());
+        assert!((toc.center().y - close.center().y).abs() < 3.);
+        assert!((marks.center().y - close.center().y).abs() < 3.);
+        h.chrome.search.open();
+        let r = h.warm(&scene, 4);
+        assert_eq!(before, r.reader_calls.last().unwrap().max_rect);
+        let list = nodes(&r.ak, r.ppp);
+        assert_eq!(
+            only_button(&list, &h.i18n.tr("toc.close")).rect,
+            Some(close)
+        );
+    }
+}
+
+#[test]
+fn wide_settings_pair_shortcuts_and_dictionary_entries_and_align_voice_cards() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    let mut h = Harness::new(1650., 1100.);
+    h.chrome.speech.rules = ["First", "Second", "Third"]
+        .map(|phrase| Rule {
+            phrase: phrase.into(),
+            spoken: "example".into(),
+            ..Default::default()
+        })
+        .to_vec();
+    h.chrome.open_settings();
+    h.warm(&scene, 3);
+    click_settings_tab(&mut h, &scene, "Keyboard shortcuts");
+    let r = h.warm(&scene, 3);
+    let texts = text_shapes(&r.shapes);
+    let label = |s| texts.iter().find(|t| t.text == s).unwrap().rect;
+    let first = label("Back to library");
+    let second = label("Open file");
+    assert!(first.right() < second.left() && (first.center().y - second.center().y).abs() < 3.);
+    click_settings_tab(&mut h, &scene, "Read aloud");
+    let r = h.warm(&scene, 5);
+    let list = nodes(&r.ak, r.ppp);
+    let mut deletes: Vec<_> = by_label(&list, "Delete")
+        .iter()
+        .map(|n| n.rect.unwrap())
+        .collect();
+    assert_eq!(deletes.len(), 3);
+    deletes.sort_by(|a, b| {
+        a.top()
+            .total_cmp(&b.top())
+            .then(a.left().total_cmp(&b.left()))
+    });
+    assert!(
+        deletes[0].right() < deletes[1].left() && (deletes[0].top() - deletes[1].top()).abs() < 2.
+    );
+    assert!(deletes[2].top() > deletes[0].bottom());
+    assert!(!text_shapes(&r.shapes).iter().any(|t| t.text == "Delete"));
+    let cards: Vec<_> = rect_strokes(&r.shapes)
+        .into_iter()
+        .map(|(r, _)| r)
+        .filter(|r| (700.0..830.).contains(&r.width()) && r.height() > 150.)
+        .collect();
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    assert!(
+        (cards[0].height() - cards[1].height()).abs() < 1.,
+        "{cards:?}"
+    );
+    let _ = h.click(&scene, deletes[1].center());
+    assert_eq!(
+        h.chrome
+            .dictionary_draft
+            .iter()
+            .map(|r| r.phrase.as_str())
+            .collect::<Vec<_>>(),
+        ["First", "Third"]
+    );
+}
+
+#[test]
 fn narrow_voice_and_dictionary_pages_fit_german_labels() {
     let book = sample_book();
     let index = &book.index;

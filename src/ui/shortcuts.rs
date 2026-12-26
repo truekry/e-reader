@@ -29,6 +29,8 @@ const BINDING_GAP: f32 = 8.0;
 const ADD_W: f32 = KEYCAP_MIN_W;
 const ROW_FONT: f32 = 13.5;
 const ROW_RADIUS: u8 = 9;
+/// Command rows sit in two columns once the list is at least this wide.
+const TWO_COLUMN_MIN_WIDTH: f32 = 720.0;
 
 pub(super) fn shortcuts_panel(
     ui: &mut Ui,
@@ -93,9 +95,19 @@ pub(super) fn shortcuts_controls(
     }
 
     let font = FontId::proportional(KEYCAP_FONT);
-    for command in ShortcutCommand::ALL {
-        shortcut_row(ui, command, keyboard, i18n, palette, chrome, &font);
-        ui.add_space(6.0);
+    if ui.available_width() >= TWO_COLUMN_MIN_WIDTH {
+        ui.columns(2, |cols| {
+            for (i, command) in ShortcutCommand::ALL.into_iter().enumerate() {
+                let col = &mut cols[i % 2];
+                shortcut_row(col, command, keyboard, i18n, palette, chrome, &font);
+                col.add_space(6.0);
+            }
+        });
+    } else {
+        for command in ShortcutCommand::ALL {
+            shortcut_row(ui, command, keyboard, i18n, palette, chrome, &font);
+            ui.add_space(6.0);
+        }
     }
 }
 
@@ -610,6 +622,10 @@ fn paint_glyph(painter: &Painter, c: egui::Pos2, glyph: Glyph, color: Color32) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "shortcuts_tests.rs"]
+mod shortcuts_tests;
 
 #[cfg(test)]
 mod tests {
