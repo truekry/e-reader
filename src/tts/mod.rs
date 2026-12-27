@@ -4,6 +4,7 @@ pub mod dictionary;
 mod player;
 pub mod sentence;
 mod server;
+mod stretch;
 mod transport;
 pub mod voices;
 
@@ -42,6 +43,7 @@ impl Control {
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(crate) enum Event {
+    /// Index into the full `sentences` slice passed to [`run`], also with `start > 0`.
     SegmentStarted(usize),
     Buffering,
     Playing,
@@ -111,22 +113,27 @@ fn unpad(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn synthesize(
     root: &Path,
     voice: &Voice,
     sentences: &[Sentence],
     rules: &[Rule],
     pauses: Pauses,
+    rate: f32,
+    start: usize,
     control: &Control,
     tx: mpsc::SyncSender<Chunk>,
 ) -> Result<(), &'static str> {
     let dictionary = dictionary::Dictionary::prepare(rules, &voice.language);
     let server = server::Server::start(root, voice, control)?;
-    for (sentence, original) in sentences.iter().enumerate() {
-        let mut send = |pcm| {
+    for (sentence, original) in sentences.iter().enumerate().skip(start) {
+        let mut send_raw = |pcm: Vec<i16>| {
             tx.send(Chunk { sentence, pcm })
                 .map_err(|_| "tts.error_audio")
         };
+        let mut stretch = stretch::Stretcher::new(rate);
+        let mut send = |pcm: Vec<i16>| stretch.push(&pcm, &mut send_raw);
         let spoken = dictionary.apply(&original.text);
         for part in sentence::split_long(&spoken) {
             if control.stopped.load(Ordering::Acquire) {
@@ -138,26 +145,34 @@ fn synthesize(
             })?;
             silence(pending.saturating_sub(4800), &mut send)?;
         }
+        drop(send);
+        stretch.finish(&mut send_raw)?;
         if sentence + 1 < sentences.len() {
-            silence(pauses.frames(original.pause), &mut send)?;
+            silence(pauses.frames(original.pause), &mut send_raw)?;
         }
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     root: &Path,
     voice: Voice,
     sentences: Arc<[Sentence]>,
     rules: Vec<Rule>,
     pauses: Pauses,
+    rate: f32,
+    start: usize,
     control: &Control,
     emit: impl Fn(Event),
 ) {
     let (tx, rx) = mpsc::sync_channel(24);
     let result = std::thread::scope(|scope| {
-        let producer =
-            scope.spawn(move || synthesize(root, &voice, &sentences, &rules, pauses, control, tx));
+        let producer = scope.spawn(move || {
+            synthesize(
+                root, &voice, &sentences, &rules, pauses, rate, start, control, tx,
+            )
+        });
         let played = player::play(rx, control, &emit);
         if played.is_err() {
             control.stopped.store(true, Ordering::Release);
@@ -187,6 +202,8 @@ pub enum Command {
     Save(Vec<Rule>),
     Toggle,
     Stop,
+    /// Jump to the previous (-1) or next (+1) sentence of the active session.
+    StepSentence(i32),
 }
 
 #[derive(Default, Debug)]
@@ -199,6 +216,10 @@ pub struct SpeechUi {
     pub saving: bool,
     pub playback: Playback,
     pub command: Option<Command>,
+    /// Effective voice for the open book; falls back to the global preference.
+    pub active_voice_id: Option<String>,
+    /// Wall-clock instant when the sleep timer pauses playback.
+    pub sleep_deadline: Option<std::time::Instant>,
 }
 
 impl SpeechUi {
@@ -206,8 +227,22 @@ impl SpeechUi {
         if self.catalog.unavailable.is_some() || self.scanning {
             return None;
         }
-        let id = prefs.voice_id.as_ref()?;
+        let id = self.active_voice_id.as_ref().or(prefs.voice_id.as_ref())?;
         self.catalog.voices.iter().find(|voice| &voice.id == id)
+    }
+
+    pub fn sleep_remaining(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        self.sleep_deadline
+            .map(|deadline| deadline.saturating_duration_since(now))
+    }
+
+    pub fn start_sleep_timer(&mut self, now: std::time::Instant, minutes: u32) {
+        self.sleep_deadline =
+            now.checked_add(std::time::Duration::from_secs(u64::from(minutes) * 60));
+    }
+
+    pub fn cancel_sleep_timer(&mut self) {
+        self.sleep_deadline = None;
     }
 }
 
@@ -242,6 +277,25 @@ mod tests {
         silence(pauses.frames(Pause::Line), &mut send).unwrap();
         assert_eq!(output.len(), 2957);
         assert_eq!(output[..5], [2, 0, 0, 0, 4]);
+    }
+
+    #[test]
+    fn sleep_timer_counts_down_and_can_be_cancelled() {
+        let now = Instant::now();
+        let mut ui = SpeechUi::default();
+        assert_eq!(ui.sleep_remaining(now), None);
+        ui.start_sleep_timer(now, 15);
+        assert_eq!(ui.sleep_remaining(now), Some(Duration::from_secs(15 * 60)));
+        assert_eq!(
+            ui.sleep_remaining(now + Duration::from_secs(60)),
+            Some(Duration::from_secs(14 * 60))
+        );
+        assert_eq!(
+            ui.sleep_remaining(now + Duration::from_secs(16 * 60)),
+            Some(Duration::ZERO)
+        );
+        ui.cancel_sleep_timer();
+        assert_eq!(ui.sleep_remaining(now), None);
     }
 
     #[test]
@@ -284,6 +338,8 @@ mod tests {
                     vec![sentence; 10].into(),
                     vec![],
                     Pauses::from(&Preferences::default()),
+                    1.0,
+                    0,
                     &control,
                     |event| {
                         tx.send(event).unwrap();
@@ -351,6 +407,8 @@ mod tests {
                         sentences,
                         rules,
                         Pauses::from(&Preferences::default()),
+                        1.0,
+                        0,
                         &control,
                         |event| {
                             tx.send(event).unwrap();

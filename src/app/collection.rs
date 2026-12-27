@@ -166,7 +166,10 @@ impl ReaderApp {
                 self.shelf.invalidate();
                 self.entries.retain(|e| e.id != id);
                 let removed_bookmarks = self.data.bookmarks.remove(&id).is_some();
-                if self.data.positions.remove(&id).is_some() || removed_bookmarks {
+                let removed_position = self.data.positions.remove(&id).is_some();
+                let removed_voice = self.data.book_voices.remove(&id).is_some();
+                let removed_speech = self.data.speech_positions.remove(&id).is_some();
+                if removed_position || removed_bookmarks || removed_voice || removed_speech {
                     self.persist();
                 }
             }
@@ -327,9 +330,10 @@ impl ReaderApp {
     }
 
     pub(super) fn settings_and_notices(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
+        let prefs = self.current_preferences();
         let state = ChromeState {
             phase: Phase::Start,
-            prefs: &self.data.preferences,
+            prefs: &prefs,
             palette: &self.palette,
             i18n: &self.i18n,
             notice: self.notice.as_ref(),

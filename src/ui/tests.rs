@@ -2225,6 +2225,7 @@ fn settings_voice_dropdown_selects_and_preselects_single_voice() {
         "Volume",
         "Quiet",
         "Loud",
+        "Speech rate",
         "End of sentence (ms)",
         "End of line (ms)",
         "End of paragraph (ms)",
@@ -2240,7 +2241,11 @@ fn settings_voice_dropdown_selects_and_preselects_single_voice() {
             .rect
     };
     let sliders = sorted_sliders(&list);
-    assert_eq!(sliders.len(), 4, "volume plus three pause sliders");
+    assert_eq!(
+        sliders.len(),
+        5,
+        "volume, speech rate and three pause sliders"
+    );
     let volume = sliders[0].rect.unwrap();
     assert!(
         text_rect("Quiet").right() < volume.left(),
@@ -2264,8 +2269,8 @@ fn settings_voice_dropdown_selects_and_preselects_single_voice() {
     let r = h.warm(&scene, 2);
     let list = nodes(&r.ak, r.ppp);
     let pauses = sorted_sliders(&list);
-    assert_eq!(pauses.len(), 4);
-    for (index, slider) in pauses[1..].iter().enumerate() {
+    assert_eq!(pauses.len(), 5);
+    for (index, slider) in pauses[2..].iter().enumerate() {
         let rect = slider.rect.unwrap();
         let r = h.click(&scene, pos2(rect.right() - 1.0, rect.center().y));
         let prefs = set_pref_action(&r.actions).expect("pause setting");
@@ -2340,6 +2345,78 @@ fn settings_voice_dropdown_selects_and_preselects_single_voice() {
         selected = set_pref_action(&r.actions).and_then(|p| p.voice_id.clone());
     }
     assert_eq!(selected.as_deref(), Some("english/alba"));
+}
+
+#[test]
+fn book_active_voice_matches_dropdown_warning_preview_and_global_fallback() {
+    let book = sample_book();
+    let index = &book.index;
+    let scene = Scene::reading(index, 0);
+    let mut h = Harness::new(1100.0, 760.0);
+    h.prefs.sidebar_open = false;
+    let _ = h.warm(&scene, 3);
+    h.chrome.speech.catalog = Catalog {
+        voices: vec![
+            voice("english/alba", "english", "alba"),
+            voice("german/juergen", "german", "juergen"),
+        ],
+        problems: Vec::new(),
+        unavailable: None,
+        root: PathBuf::from("C:/app/tts"),
+    };
+    h.chrome.open_settings();
+    let _ = h.warm(&scene, 2);
+    let _ = click_settings_tab(&mut h, &scene, "Read aloud");
+
+    // Global English A, book German B: the dropdown shows B like the preview.
+    h.prefs.voice_id = Some("english/alba".into());
+    h.chrome.speech.active_voice_id = Some("german/juergen".into());
+    h.chrome.dictionary_test = "Hallo.".into();
+    let r = h.frame(Vec::new(), &scene);
+    let list = nodes(&r.ak, r.ppp);
+    let combo = only_combo(&list).clone();
+    assert_eq!(combo.value.as_deref(), Some("German · juergen"));
+    assert!(
+        !only_button(&list, "Play test sentence").disabled,
+        "preview uses the active book voice"
+    );
+
+    // Switching from effective book B back to global A emits A when the app
+    // supplies effective preferences (voice B) to the settings page.
+    h.prefs.voice_id = Some("german/juergen".into());
+    let r = h.frame(Vec::new(), &scene);
+    let combo = only_combo(&nodes(&r.ak, r.ppp)).clone();
+    let _ = h.click(&scene, node_center(&combo));
+    let r = h.frame(Vec::new(), &scene);
+    let english = only_button(&nodes(&r.ak, r.ppp), "English · alba").clone();
+    let r = h.click(&scene, node_center(&english));
+    let prefs = set_pref_action(&r.actions).expect("switching back to global English");
+    assert_eq!(prefs.voice_id.as_deref(), Some("english/alba"));
+    assert_eq!(
+        prefs.speech_rate, h.prefs.speech_rate,
+        "other preferences stay unchanged"
+    );
+
+    // A missing stored book voice B is warned about even while global A exists.
+    h.prefs.voice_id = Some("english/alba".into());
+    h.chrome.speech.active_voice_id = Some("german/removed".into());
+    let r = h.frame(Vec::new(), &scene);
+    let list = nodes(&r.ak, r.ppp);
+    let combo = only_combo(&list).clone();
+    assert_eq!(combo.value.as_deref(), Some("Select a voice…"));
+    assert!(has_text(
+        &list,
+        "The previously selected voice is not available: german/removed"
+    ));
+    assert!(!has_text(
+        &list,
+        "The previously selected voice is not available: english/alba"
+    ));
+    assert!(has_text(&list, "Play test sentence"));
+    assert!(
+        only_button(&list, "Play test sentence").disabled,
+        "missing active book voice disables the preview like playback"
+    );
 }
 
 #[test]
@@ -2484,7 +2561,13 @@ fn narrow_header_keeps_voice_controls_inside_the_window() {
         unavailable: None,
         root: PathBuf::from("C:/app/tts"),
     };
-    for playback in [Playback::Idle, Playback::Playing, Playback::Loading] {
+    for playback in [
+        Playback::Idle,
+        Playback::Playing,
+        Playback::Paused,
+        Playback::Loading,
+        Playback::Buffering,
+    ] {
         h.chrome.speech.playback = playback;
         let scene = Scene::reading(index, 0);
         let r = h.frame(Vec::new(), &scene);
@@ -2499,6 +2582,253 @@ fn narrow_header_keeps_voice_controls_inside_the_window() {
             }
         }
     }
+}
+
+#[test]
+fn header_sentence_step_buttons_emit_step_commands() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    let mut h = Harness::new(1000.0, 720.0);
+    h.prefs.sidebar_open = false;
+    h.prefs.voice_id = Some("english/alba".into());
+    h.chrome.speech.catalog = Catalog {
+        voices: vec![voice("english/alba", "english", "alba")],
+        problems: Vec::new(),
+        unavailable: None,
+        root: PathBuf::from("C:/app/tts"),
+    };
+    for playback in [Playback::Playing, Playback::Paused] {
+        h.chrome.speech.playback = playback;
+        let r = h.frame(Vec::new(), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        let prev = only_button(&list, "Previous sentence").clone();
+        let next = only_button(&list, "Next sentence").clone();
+        assert!(!prev.disabled && !next.disabled);
+        let _ = h.click(&scene, node_center(&prev));
+        assert!(matches!(
+            h.chrome.speech.command.take(),
+            Some(SpeechCommand::StepSentence(-1))
+        ));
+        let _ = h.click(&scene, node_center(&next));
+        assert!(matches!(
+            h.chrome.speech.command.take(),
+            Some(SpeechCommand::StepSentence(1))
+        ));
+    }
+    h.chrome.speech.playback = Playback::Idle;
+    let r = h.frame(Vec::new(), &scene);
+    let list = nodes(&r.ak, r.ppp);
+    assert!(by_label(&list, "Previous sentence").is_empty());
+    assert!(by_label(&list, "Next sentence").is_empty());
+}
+
+#[test]
+fn header_sentence_controls_fit_all_languages_at_narrow_and_wide_widths() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    for language in [Language::En, Language::De, Language::Fr, Language::Es] {
+        for width in [360.0, 420.0, 640.0, 720.0, 840.0, 1000.0] {
+            let mut h = Harness::new(width, 720.0);
+            h.prefs.sidebar_open = false;
+            h.i18n = I18n::load(LanguagePref::System, language);
+            h.chrome.speech.catalog = Catalog {
+                voices: vec![voice("english/alba", "english", "alba")],
+                problems: Vec::new(),
+                unavailable: None,
+                root: PathBuf::from("C:/app/tts"),
+            };
+            for playback in [
+                Playback::Playing,
+                Playback::Paused,
+                Playback::Loading,
+                Playback::Buffering,
+            ] {
+                h.chrome.speech.playback = playback;
+                let r = h.warm(&scene, 2);
+                let list = nodes(&r.ak, r.ppp);
+                if matches!(playback, Playback::Playing | Playback::Paused) {
+                    assert!(only_button(&list, &h.i18n.tr("header.prev_sentence"))
+                        .rect
+                        .is_some());
+                    assert!(only_button(&list, &h.i18n.tr("header.next_sentence"))
+                        .rect
+                        .is_some());
+                }
+                for node in &list {
+                    if let Some(rect) = node.rect {
+                        assert!(
+                            rect.left() >= -0.5 && rect.right() <= width + 0.5,
+                            "{language:?} {width} {playback:?}: {:?} exceeds header: {rect:?}",
+                            node.label
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_header_sleep_timer_starts_shows_remaining_and_cancels_in_every_language() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    for language in [Language::En, Language::De, Language::Fr, Language::Es] {
+        let mut h = Harness::new(420.0, 700.0);
+        h.prefs.sidebar_open = false;
+        h.prefs.voice_id = Some("english/alba".into());
+        h.i18n = I18n::load(LanguagePref::System, language);
+        h.chrome.speech.catalog = Catalog {
+            voices: vec![voice("english/alba", "english", "alba")],
+            problems: Vec::new(),
+            unavailable: None,
+            root: PathBuf::from("C:/app/tts"),
+        };
+        h.chrome.speech.playback = Playback::Playing;
+        let r = h.warm(&scene, 3);
+        let list = nodes(&r.ak, r.ppp);
+        for node in &list {
+            if let Some(rect) = node.rect {
+                assert!(
+                    rect.left() >= -0.5 && rect.right() <= 420.5,
+                    "{language:?}: {:?} exceeds narrow header: {rect:?}",
+                    node.label
+                );
+            }
+        }
+        let timer_label = h.i18n.tr("header.sleep_timer");
+        let timer = only_button(&list, &timer_label).clone();
+        let _ = h.click(&scene, node_center(&timer));
+        let mut r = h.frame(Vec::new(), &scene);
+        for _ in 0..3 {
+            r = h.frame(Vec::new(), &scene);
+        }
+        let list = nodes(&r.ak, r.ppp);
+        let five_label = h.i18n.tr_args("header.sleep_minutes", &[("minutes", "5")]);
+        let five = only_button(&list, &five_label).clone();
+        let popup_rect = five.rect.expect("popup item bounds");
+        assert!(
+            popup_rect.left() >= -0.5 && popup_rect.right() <= 420.5,
+            "{language:?}: sleep timer popup exceeds narrow window: {popup_rect:?}"
+        );
+        let _ = h.click(&scene, node_center(&five));
+        let remaining = h
+            .chrome
+            .speech
+            .sleep_remaining(std::time::Instant::now())
+            .expect("sleep timer started");
+        assert!(
+            remaining > std::time::Duration::from_secs(4 * 60)
+                && remaining <= std::time::Duration::from_secs(5 * 60),
+            "{language:?}: {remaining:?}"
+        );
+        let mut r = h.frame(Vec::new(), &scene);
+        for _ in 0..2 {
+            r = h.frame(Vec::new(), &scene);
+        }
+        let list = nodes(&r.ak, r.ppp);
+        let active = list
+            .iter()
+            .find(|n| {
+                n.role == accesskit::Role::Button
+                    && n.label
+                        .as_deref()
+                        .is_some_and(|label| label.contains(':') && label != timer_label)
+            })
+            .cloned()
+            .expect("active sleep timer shows remaining time");
+        let active_rect = active.rect.unwrap();
+        assert!(
+            active_rect.left() >= -0.5 && active_rect.right() <= 420.5,
+            "{language:?}: active timer exceeds narrow header: {active_rect:?}"
+        );
+        assert!(
+            text_shapes(&r.shapes).iter().any(|t| t.text.contains(':')),
+            "{language:?}: remaining time is visible"
+        );
+        let _ = h.click(&scene, node_center(&active));
+        let mut r = h.frame(Vec::new(), &scene);
+        for _ in 0..3 {
+            r = h.frame(Vec::new(), &scene);
+        }
+        let list = nodes(&r.ak, r.ppp);
+        let cancel = only_button(&list, &h.i18n.tr("header.sleep_cancel")).clone();
+        let _ = h.click(&scene, node_center(&cancel));
+        assert!(
+            h.chrome.speech.sleep_deadline.is_none(),
+            "{language:?}: cancel clears the timer"
+        );
+        let r = h.frame(Vec::new(), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        assert!(only_button(&list, &timer_label).rect.is_some());
+    }
+}
+
+#[test]
+fn header_sleep_timer_is_keyboard_reachable_and_enter_opens_menu() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    let mut h = Harness::new(1000.0, 720.0);
+    h.prefs.sidebar_open = false;
+    h.prefs.voice_id = Some("english/alba".into());
+    h.chrome.speech.catalog = Catalog {
+        voices: vec![voice("english/alba", "english", "alba")],
+        problems: Vec::new(),
+        unavailable: None,
+        root: PathBuf::from("C:/app/tts"),
+    };
+    h.chrome.speech.playback = Playback::Playing;
+    let _ = h.warm(&scene, 3);
+    let mut reached = false;
+    for _ in 0..40 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        if list
+            .iter()
+            .any(|n| n.focused && n.label.as_deref() == Some("Sleep timer"))
+        {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab must reach the sleep timer button");
+    let _ = h.frame(key_events(Key::Enter), &scene);
+    let _ = h.frame(Vec::new(), &scene);
+    let r = h.frame(Vec::new(), &scene);
+    let list = nodes(&r.ak, r.ppp);
+    assert!(
+        only_button(&list, "5 min").rect.is_some(),
+        "Enter opens the sleep timer menu"
+    );
+}
+
+#[test]
+fn speech_rate_slider_changes_preference() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    let mut h = Harness::new(1100.0, 760.0);
+    h.prefs.sidebar_open = false;
+    let _ = h.warm(&scene, 3);
+    h.chrome.open_settings();
+    let _ = h.warm(&scene, 2);
+    let _ = click_settings_tab(&mut h, &scene, "Read aloud");
+    let r = h.warm(&scene, 2);
+    let list = nodes(&r.ak, r.ppp);
+    assert!(has_text(&list, "Speech rate"));
+    assert!(text_shapes(&r.shapes).iter().any(|t| t.text == "1.00×"));
+    let sliders = sorted_sliders(&list);
+    assert_eq!(sliders.len(), 5);
+    let rate = sliders[1].rect.unwrap();
+    let r = h.click(&scene, pos2(rate.right() - 1.0, rate.center().y));
+    let prefs = set_pref_action(&r.actions).expect("speech rate setting");
+    assert_eq!(prefs.speech_rate, crate::model::SPEECH_RATE_MAX);
+    h.prefs.speech_rate = 1.25;
+    let r = h.warm(&scene, 2);
+    assert!(text_shapes(&r.shapes).iter().any(|t| t.text == "1.25×"));
+    let list = nodes(&r.ak, r.ppp);
+    let rate = sorted_sliders(&list)[1].rect.unwrap();
+    let r = h.click(&scene, pos2(rate.left() + 1.0, rate.center().y));
+    let prefs = set_pref_action(&r.actions).expect("speech rate setting");
+    assert_eq!(prefs.speech_rate, crate::model::SPEECH_RATE_MIN);
 }
 
 #[test]

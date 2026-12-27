@@ -115,6 +115,7 @@ pub(crate) enum Icon {
     Play,
     Stop,
     Gear,
+    Timer,
 }
 
 pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -265,6 +266,13 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color:
                     Stroke::new(2.6, color),
                 );
             }
+        }
+        Icon::Timer => {
+            // Clock face with hands.
+            let stroke = Stroke::new(1.5, color);
+            painter.circle_stroke(c, 5.8, stroke);
+            painter.line_segment([c, pos2(c.x, c.y - 3.4)], stroke);
+            painter.line_segment([c, pos2(c.x + 2.8, c.y + 1.2)], stroke);
         }
     }
 }

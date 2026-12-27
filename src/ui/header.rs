@@ -36,8 +36,11 @@ fn command_tooltip(
 fn voice_controls(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechUi, wide: bool) {
     let i18n = state.i18n;
     let palette = state.palette;
+    // Compact controls also keep medium-width headers from overflowing.
+    let spacious = wide && ui.available_width() >= 540.0;
     let mut stop = false;
     let mut toggle = false;
+    let mut step: Option<i32> = None;
     let tooltip = |key: &str, command| {
         let text = i18n.tr(key);
         match first_binding_label(&state.prefs.keyboard, command) {
@@ -66,7 +69,20 @@ fn voice_controls(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechUi, w
         Playback::Loading | Playback::Buffering => {
             let stop_label = i18n.tr("header.stop");
             let stop_tip = tooltip("header.stop_tooltip", ShortcutCommand::StopReading);
-            if nav_button(ui, palette, Icon::Stop, &stop_label, None, &stop_tip).clicked() {
+            let stopped = if spacious {
+                nav_button(ui, palette, Icon::Stop, &stop_label, None, &stop_tip)
+            } else {
+                icon_button(
+                    ui,
+                    palette,
+                    Icon::Stop,
+                    &stop_label,
+                    &stop_tip,
+                    true,
+                    vec2(26.0, 32.0),
+                )
+            };
+            if stopped.clicked() {
                 stop = true;
             }
             let status = if speech.playback == Playback::Loading {
@@ -78,7 +94,7 @@ fn voice_controls(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechUi, w
             spinner
                 .on_hover_text(&status)
                 .accessible_name(status.clone());
-            if wide {
+            if spacious {
                 ui.add(
                     Label::new(RichText::new(&status).size(13.0).color(palette.muted))
                         .truncate()
@@ -89,8 +105,40 @@ fn voice_controls(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechUi, w
         Playback::Playing | Playback::Paused => {
             let stop_label = i18n.tr("header.stop");
             let stop_tip = tooltip("header.stop_tooltip", ShortcutCommand::StopReading);
-            if nav_button(ui, palette, Icon::Stop, &stop_label, None, &stop_tip).clicked() {
+            let stopped = if spacious {
+                nav_button(ui, palette, Icon::Stop, &stop_label, None, &stop_tip)
+            } else {
+                icon_button(
+                    ui,
+                    palette,
+                    Icon::Stop,
+                    &stop_label,
+                    &stop_tip,
+                    true,
+                    vec2(26.0, 32.0),
+                )
+            };
+            if stopped.clicked() {
                 stop = true;
+            }
+            let step_size = if spacious {
+                vec2(32.0, 32.0)
+            } else {
+                vec2(24.0, 32.0)
+            };
+            let next_label = i18n.tr("header.next_sentence");
+            if icon_button(
+                ui,
+                palette,
+                Icon::ChevronRight,
+                &next_label,
+                &next_label,
+                true,
+                step_size,
+            )
+            .clicked()
+            {
+                step = Some(1);
             }
             let (icon, label_key, tip_key) = if speech.playback == Playback::Playing {
                 (Icon::Pause, "header.pause", "header.pause_tooltip")
@@ -99,16 +147,129 @@ fn voice_controls(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechUi, w
             };
             let label = i18n.tr(label_key);
             let tip = tooltip(tip_key, ShortcutCommand::PauseReading);
-            if nav_button(ui, palette, icon, &label, None, &tip).clicked() {
+            let toggled = if spacious {
+                nav_button(ui, palette, icon, &label, None, &tip)
+            } else {
+                icon_button(ui, palette, icon, &label, &tip, true, vec2(26.0, 32.0))
+            };
+            if toggled.clicked() {
                 toggle = true;
+            }
+            let prev_label = i18n.tr("header.prev_sentence");
+            if icon_button(
+                ui,
+                palette,
+                Icon::ChevronLeft,
+                &prev_label,
+                &prev_label,
+                true,
+                step_size,
+            )
+            .clicked()
+            {
+                step = Some(-1);
             }
         }
     }
+    if speech.playback != Playback::Idle {
+        sleep_timer_button(ui, state, speech, spacious);
+    }
     if stop {
         speech.command = Some(SpeechCommand::Stop);
+    } else if let Some(delta) = step {
+        speech.command = Some(SpeechCommand::StepSentence(delta));
     } else if toggle {
         speech.command = Some(SpeechCommand::Toggle);
     }
+}
+
+/// Sleep timer button: starts a timer, shows the remaining time and offers
+/// cancelling in a small popup. Compact icon form on narrow windows.
+fn sleep_timer_button(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechUi, wide: bool) {
+    let i18n = state.i18n;
+    let palette = state.palette;
+    let now = std::time::Instant::now();
+    let (time, accessible) = match speech.sleep_remaining(now) {
+        Some(remaining) => {
+            let secs = remaining.as_secs().min(99 * 60 + 59);
+            let time = format!("{:02}:{:02}", secs / 60, secs % 60);
+            let accessible = i18n.tr_args("header.sleep_remaining", &[("time", time.as_str())]);
+            (Some(time), accessible)
+        }
+        None => (None, i18n.tr("header.sleep_timer")),
+    };
+    let active = speech.sleep_deadline.is_some();
+    let resp = if let Some(time) = &time {
+        let resp = ui.add(
+            egui::Button::new(
+                RichText::new(time)
+                    .size(if wide { 12.5 } else { 11.5 })
+                    .color(palette.text),
+            )
+            .frame(false)
+            .min_size(vec2(if wide { 0.0 } else { 26.0 }, 32.0)),
+        );
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, accessible.clone())
+        });
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                resp.rect.shrink(0.5),
+                egui::CornerRadius::same(8),
+                Stroke::new(2.0, palette.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        resp.on_hover_text(&accessible)
+    } else if wide {
+        let resp = ui.add(
+            egui::Button::new(RichText::new(&accessible).size(12.5).color(palette.text))
+                .frame(false)
+                .min_size(vec2(0.0, 32.0)),
+        );
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, accessible.clone())
+        });
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                resp.rect.shrink(0.5),
+                egui::CornerRadius::same(8),
+                Stroke::new(2.0, palette.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        resp.on_hover_text(&accessible)
+    } else {
+        icon_button(
+            ui,
+            palette,
+            Icon::Timer,
+            &accessible,
+            &accessible,
+            true,
+            vec2(26.0, 32.0),
+        )
+    };
+    if active {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    egui::Popup::menu(&resp).show(|ui| {
+        for minutes in [5u32, 10, 15, 30, 60] {
+            let label = i18n.tr_args("header.sleep_minutes", &[("minutes", &minutes.to_string())]);
+            if ui.button(label).clicked() {
+                speech.start_sleep_timer(std::time::Instant::now(), minutes);
+                ui.close();
+            }
+        }
+        if active {
+            ui.separator();
+            if ui.button(i18n.tr("header.sleep_cancel")).clicked() {
+                speech.cancel_sleep_timer();
+                ui.close();
+            }
+        }
+    });
 }
 
 /// Fullscreen toggle painted like the header icon buttons: corner brackets
@@ -319,6 +480,11 @@ pub(crate) fn show_header(
 
                     if let Some((index, chapter)) = reading {
                         if index.chapters.len() > 1 {
+                            let chapter_button = if wide {
+                                vec2(32.0, 32.0)
+                            } else {
+                                vec2(26.0, 32.0)
+                            };
                             let has_next = chapter + 1 < index.chapters.len();
                             let next_tip = command_tooltip(
                                 i18n,
@@ -334,7 +500,7 @@ pub(crate) fn show_header(
                                 &i18n.tr("header.next_chapter"),
                                 &next_tip,
                                 has_next,
-                                vec2(32.0, 32.0),
+                                chapter_button,
                             );
                             if next.clicked() {
                                 actions.push(Action::NextChapter);
@@ -369,7 +535,7 @@ pub(crate) fn show_header(
                                 &i18n.tr("header.prev_chapter"),
                                 &prev_tip,
                                 has_prev,
-                                vec2(32.0, 32.0),
+                                chapter_button,
                             );
                             if prev.clicked() {
                                 actions.push(Action::PrevChapter);

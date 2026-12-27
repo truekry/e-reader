@@ -10,7 +10,7 @@ use eframe::egui::{
 use super::settings::{column, panel, panel_title, parse_leading_number};
 use super::widgets::{nav_button, with_alpha, wrapped_label, Icon};
 use super::Chrome;
-use crate::model::{Action, Preferences};
+use crate::model::{Action, Preferences, SPEECH_RATE_MAX, SPEECH_RATE_MIN};
 use crate::platform::{I18n, Palette};
 use crate::tts::dictionary::{self, Dictionary, Rule};
 use crate::tts::voices::Voice;
@@ -54,7 +54,7 @@ pub(super) fn controls(
 
     // First start with exactly one voice: preselect it. A missing earlier
     // choice is never replaced silently.
-    if prefs.voice_id.is_none()
+    if effective_voice_id(speech, prefs).is_none()
         && !speech.scanning
         && speech.catalog.unavailable.is_none()
         && speech.catalog.voices.len() == 1
@@ -372,6 +372,15 @@ pub(super) fn ordered_voice_labels(i18n: &I18n, voices: &[Voice]) -> Vec<(usize,
         .collect()
 }
 
+/// Voice shown and used for the open book: `active_voice_id` wins over the
+/// stored global preference.
+fn effective_voice_id<'a>(speech: &'a SpeechUi, prefs: &'a Preferences) -> Option<&'a str> {
+    speech
+        .active_voice_id
+        .as_deref()
+        .or(prefs.voice_id.as_deref())
+}
+
 /// Slider for a pause in milliseconds (0..=5000) with typed value support.
 fn pause_slider(ui: &mut Ui, label_text: &str, value: &mut u32) {
     *value = (*value).min(PAUSE_MAX_MS);
@@ -441,9 +450,9 @@ fn voice_panel(
             .iter()
             .map(|(index, _)| speech.catalog.voices[*index].id.clone())
             .collect();
+        let effective_voice = effective_voice_id(speech, prefs).map(str::to_owned);
         let choose_label = i18n.tr("settings.read_aloud_choose");
-        let selected_text = prefs
-            .voice_id
+        let selected_text = effective_voice
             .as_deref()
             .and_then(|id| {
                 ids.iter()
@@ -458,7 +467,7 @@ fn voice_panel(
             .width(combo_width)
             .show_ui(ui, |ui| {
                 for ((_, label), id) in ordered.iter().zip(ids.iter()) {
-                    let selected = prefs.voice_id.as_deref() == Some(id.as_str());
+                    let selected = effective_voice.as_deref() == Some(id.as_str());
                     if ui.selectable_label(selected, label).clicked() {
                         picked = Some(id.clone());
                         ui.close();
@@ -473,10 +482,11 @@ fn voice_panel(
             info.current_text_value = Some(selected_text.clone());
             info
         });
+        let shown_voice = picked.clone().or(effective_voice);
         if let Some(id) = picked {
             prefs.voice_id = Some(id);
         }
-        if let Some(id) = prefs.voice_id.as_deref() {
+        if let Some(id) = shown_voice.as_deref() {
             if !scanning && !speech.catalog.voices.iter().any(|v| v.id == id) {
                 let message = i18n.tr_args("settings.read_aloud_missing", &[("id", id)]);
                 wrapped_label(ui, &message, palette.warning, true);
@@ -527,6 +537,38 @@ fn voice_panel(
             slider.labelled_by(volume_label_id);
             ui.add(Label::new(RichText::new(&loud).color(palette.muted)).selectable(false));
         });
+        let rate_label = i18n.tr("settings.speech_rate");
+        let rate_text = format!("{:.2}", prefs.speech_rate);
+        let rate_value = i18n.tr_args(
+            "settings.speech_rate_value",
+            &[("value", rate_text.as_str())],
+        );
+        let rate_label_id = ui
+            .horizontal(|ui| {
+                let label = ui.add(
+                    Label::new(RichText::new(&rate_label).color(palette.text)).selectable(false),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(
+                        Label::new(RichText::new(&rate_value).color(palette.muted))
+                            .selectable(false),
+                    );
+                });
+                label.id
+            })
+            .inner;
+        let rate = ui
+            .scope(|ui| {
+                ui.spacing_mut().slider_width = (ui.available_width() - 16.0).clamp(120.0, 320.0);
+                ui.add(
+                    Slider::new(&mut prefs.speech_rate, SPEECH_RATE_MIN..=SPEECH_RATE_MAX)
+                        .step_by(0.05)
+                        .show_value(false),
+                )
+                .on_hover_text(&rate_label)
+            })
+            .inner;
+        rate.labelled_by(rate_label_id);
         if !scanning && speech.catalog.unavailable.is_none() && speech.catalog.voices.is_empty() {
             wrapped_label(
                 ui,
@@ -535,7 +577,7 @@ fn voice_panel(
                 false,
             );
         }
-        if prefs.voice_id.is_none() && !scanning {
+        if shown_voice.is_none() && !scanning {
             wrapped_label(
                 ui,
                 &i18n.tr("settings.read_aloud_none"),

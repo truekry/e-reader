@@ -21,7 +21,7 @@ use crate::model::{
     LanguagePref, Preferences, ReaderError, ReadingPosition, ShortcutCommand, Target, ThemeMode,
 };
 use crate::platform::{shortcuts, Palette};
-use crate::tts::sentence::{block_sentences, Sentence};
+use crate::tts::sentence::{block_sentences, sentence_index_at, Pause, Sentence};
 
 use super::fonts;
 use super::image::decode_image_limited;
@@ -640,6 +640,19 @@ pub struct ReaderView {
     follow_speech: bool,
     /// Bring the marked sentence into view on the next rendered frame.
     reveal_marked: bool,
+}
+
+/// Block text as spoken: explicit `<br>` breaks stay newlines.
+fn speech_block_text(block: &Block) -> String {
+    if block.runs.iter().any(|run| run.text.contains('\n')) {
+        normalize_runs(&block.runs)
+            .runs
+            .into_iter()
+            .map(|run| run.text)
+            .collect()
+    } else {
+        block.plain_text.clone()
+    }
 }
 
 impl Default for ReaderView {
@@ -1477,8 +1490,8 @@ impl ReaderView {
             });
 
         let rendered_scroll = output.state.clamped_offset().y.clamp(0.0, max_scroll);
-        if (rendered_scroll - scroll_offset).abs() > 0.5 {
-            // Scrolling by wheel, scrollbar or drag ends follow mode.
+        if (rendered_scroll - scroll_offset).abs() > 0.5 && interaction_cancels {
+            // Only user scroll input ends follow mode; programmatic follow or reflow must not.
             self.follow_speech = false;
         }
         self.scroll = rendered_scroll;
@@ -1561,6 +1574,29 @@ impl ReaderView {
         Some(self.current_text().unwrap_or((0, 0)))
     }
 
+    /// All readable sentences of the chapter in reading order.
+    pub fn chapter_sentences(&self) -> Vec<Sentence> {
+        if !self.loaded {
+            return Vec::new();
+        }
+        let mut out: Vec<Sentence> = Vec::new();
+        for (block_idx, block) in self.parsed.blocks.iter().enumerate() {
+            if block.kind == BlockKind::Image || block.plain_text.is_empty() {
+                continue;
+            }
+            let text = speech_block_text(block);
+            let sentences = block_sentences(block_idx, &text);
+            if sentences.is_empty() && !text.trim().is_empty() {
+                if let Some(previous) = out.last_mut() {
+                    previous.pause = Pause::Sentence;
+                }
+                continue;
+            }
+            out.extend(sentences);
+        }
+        out
+    }
+
     /// Sentences from the visible anchor to the end of the chapter, with their
     /// original character ranges. Starts with the full sentence containing the
     /// anchor; image blocks and whitespace skip to the next readable sentence.
@@ -1571,37 +1607,90 @@ impl ReaderView {
         let Some((anchor_block, anchor_offset)) = self.visible_anchor() else {
             return Vec::new();
         };
+        let all = self.chapter_sentences();
+        let start = sentence_index_at(&all, anchor_block, anchor_offset);
+        all.into_iter().skip(start).collect()
+    }
+
+    /// Sentences clipped to the current text selection (empty without one).
+    pub fn selection_sentences(&self) -> Vec<Sentence> {
+        if !self.loaded {
+            return Vec::new();
+        }
+        let Some(((first, lo), (last, hi))) = self.selection else {
+            return Vec::new();
+        };
+        let Some(end_block) = self.parsed.blocks.len().checked_sub(1) else {
+            return Vec::new();
+        };
         let mut out: Vec<Sentence> = Vec::new();
-        for (block_idx, block) in self.parsed.blocks.iter().enumerate().skip(anchor_block) {
+        for block_idx in first..=last.min(end_block) {
+            let Some(block) = self.parsed.blocks.get(block_idx) else {
+                break;
+            };
             if block.kind == BlockKind::Image || block.plain_text.is_empty() {
                 continue;
             }
-            // <br> occupies one space in plain_text and one newline in the layout.
-            let lines: String;
-            let text = if block.runs.iter().any(|run| run.text.contains('\n')) {
-                lines = normalize_runs(&block.runs)
-                    .runs
-                    .into_iter()
-                    .map(|run| run.text)
-                    .collect();
-                &lines
-            } else {
-                &block.plain_text
-            };
-            let sentences = block_sentences(block_idx, text);
-            if sentences.is_empty() && !text.trim().is_empty() {
-                if let Some(previous) = out.last_mut() {
-                    previous.pause = crate::tts::sentence::Pause::Sentence;
-                }
+            let text = speech_block_text(block);
+            let chars: Vec<char> = text.chars().collect();
+            let from = (if block_idx == first { lo } else { 0 }).min(chars.len());
+            let to = (if block_idx == last { hi } else { chars.len() }).min(chars.len());
+            if from >= to {
+                continue;
             }
-            for sentence in sentences {
-                if block_idx == anchor_block && sentence.end <= anchor_offset {
+            for sentence in block_sentences(block_idx, &text) {
+                let start = sentence.start.max(from);
+                let end = sentence.end.min(to);
+                if start >= end {
                     continue;
                 }
-                out.push(sentence);
+                let raw: String = chars[start..end].iter().collect();
+                let leading = raw.chars().take_while(|c| c.is_whitespace()).count();
+                let trailing = raw.chars().rev().take_while(|c| c.is_whitespace()).count();
+                let clipped_start = start + leading;
+                let clipped_end = end.saturating_sub(trailing);
+                if clipped_start >= clipped_end {
+                    continue;
+                }
+                let clipped: String = raw
+                    .chars()
+                    .skip(leading)
+                    .take(clipped_end - clipped_start)
+                    .collect();
+                let pause = if clipped_start == sentence.start && clipped_end == sentence.end {
+                    sentence.pause
+                } else {
+                    Pause::Sentence
+                };
+                if let Some(previous) = out.last_mut() {
+                    if previous.block != block_idx {
+                        previous.pause = Pause::Paragraph;
+                    }
+                }
+                out.push(Sentence {
+                    block: block_idx,
+                    start: clipped_start,
+                    end: clipped_end,
+                    text: clipped,
+                    pause,
+                });
             }
         }
+        if let Some(last) = out.last_mut() {
+            last.pause = Pause::Paragraph;
+        }
         out
+    }
+
+    /// The sentence currently highlighted by read-aloud, if any.
+    pub(crate) fn marked_sentence(&self) -> Option<&Sentence> {
+        self.marked.as_ref()
+    }
+
+    /// Whether the view still follows the spoken sentence. Cleared by manual
+    /// scroll input or seek, and re-armed by `mark_sentence(None)`.
+    pub(crate) fn follows_speech(&self) -> bool {
+        self.follow_speech
     }
 
     /// Highlight the sentence being spoken. `None` clears the highlight and
@@ -3856,6 +3945,85 @@ mod tests {
     }
 
     #[test]
+    fn chapter_sentences_and_selection_cover_clipped_text() {
+        use crate::tts::sentence::Pause;
+        let body = "<p>First sentence. Second sentence? Third one!</p><p>Other block.</p>";
+        let mut rig = Rig::synthetic(body, StartPosition::ChapterStart);
+        rig.height = 400.0;
+        rig.plain();
+        let all = rig.view.chapter_sentences();
+        let texts: Vec<&str> = all.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "First sentence.",
+                "Second sentence?",
+                "Third one!",
+                "Other block."
+            ]
+        );
+        assert_eq!(all.last().unwrap().pause, Pause::Paragraph);
+        assert!(rig.view.marked_sentence().is_none());
+
+        // Selection from inside the first sentence into the second block.
+        rig.view.selection = Some(((0, 3), (1, 5)));
+        let selected = rig.view.selection_sentences();
+        let texts: Vec<&str> = selected.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["st sentence.", "Second sentence?", "Third one!", "Other"]
+        );
+        assert_eq!(
+            (selected[0].block, selected[0].start, selected[0].end),
+            (0, 3, 15)
+        );
+        assert_eq!(
+            (selected[3].block, selected[3].start, selected[3].end),
+            (1, 0, 5)
+        );
+        assert_eq!(selected[2].pause, Pause::Paragraph);
+        assert_eq!(selected.last().unwrap().pause, Pause::Paragraph);
+        for sentence in &selected {
+            let whole = &rig.view.parsed.blocks[sentence.block].plain_text;
+            let clipped: String = whole
+                .chars()
+                .skip(sentence.start)
+                .take(sentence.end - sentence.start)
+                .collect();
+            assert_eq!(clipped, sentence.text);
+        }
+        rig.view.selection = None;
+        assert!(rig.view.selection_sentences().is_empty());
+
+        // The visible-anchor slice is a suffix of the chapter sentences.
+        rig.view.scroll = 0.0;
+        rig.plain();
+        assert_eq!(rig.view.speech_sentences(), all);
+
+        // Marked sentence is exposed for app integration and cleared again.
+        rig.view.mark_sentence(all.first());
+        assert_eq!(rig.view.marked_sentence(), all.first());
+        rig.view.mark_sentence(None);
+        assert!(rig.view.marked_sentence().is_none());
+
+        // Umlauts keep character (not byte) offsets and clipped sentences.
+        let mut umlaut = Rig::synthetic(
+            "<p>Äpfel sind rot. Birnen sind grün!</p>",
+            StartPosition::ChapterStart,
+        );
+        umlaut.plain();
+        umlaut.view.selection = Some(((0, 3), (0, 20)));
+        let selected = umlaut.view.selection_sentences();
+        assert_eq!(
+            selected
+                .iter()
+                .map(|s| (s.start, s.end, s.text.as_str()))
+                .collect::<Vec<_>>(),
+            [(3, 15, "el sind rot."), (16, 20, "Birn")]
+        );
+    }
+
+    #[test]
     fn speech_sentences_start_with_full_sentence_at_visible_anchor() {
         let first = "Opening sentence.";
         let second = "Second sentence with Dr. Smith in it keeps going with enough extra words to wrap across several lines of the reading column so that the visible anchor definitely lies well inside this sentence and not in the one before it.";
@@ -4190,6 +4358,75 @@ mod tests {
             "next start follows again: {} vs {}",
             rig.view.scroll,
             manual_scroll
+        );
+    }
+
+    #[test]
+    fn scrollbar_drag_ends_follow_but_programmatic_follow_and_reflow_keep_it() {
+        let body = long_body();
+        let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
+        rig.height = 220.0;
+        rig.plain();
+        let sentences = rig.view.speech_sentences();
+        let last = sentences.last().unwrap().clone();
+        let first = sentences[0].clone();
+
+        // Programmatic follow scrolling keeps follow mode armed.
+        rig.view.mark_sentence(Some(&last));
+        rig.plain();
+        assert!(rig.view.scroll > 10.0, "follow must scroll");
+        assert!(rig.view.follows_speech(), "follow is not manual scrolling");
+
+        // Programmatic reflow keeps follow mode armed as well.
+        rig.prefs.font_size = 26.0;
+        rig.plain();
+        assert!(rig.view.follows_speech(), "reflow is not manual scrolling");
+
+        rig.prefs.font_size = 18.0;
+        let before_first = {
+            rig.plain();
+            rig.view.scroll
+        };
+        rig.view.mark_sentence(Some(&first));
+        rig.plain();
+        assert!(rig.view.follows_speech());
+        assert!(
+            rig.view.scroll < before_first - 10.0,
+            "first sentence scrolls back toward the top: {} vs {before_first}",
+            rig.view.scroll
+        );
+        let max_scroll = (rig.layout().total_height - rig.height).max(0.0);
+        assert!(max_scroll > 200.0);
+
+        // Dragging the vertical scroll bar ends follow mode.
+        rig.plain();
+        let x = rig.width - 5.0;
+        let start = Pos2::new(x, 30.0);
+        let end = Pos2::new(x, 150.0);
+        rig.show(vec![Event::PointerMoved(start)]);
+        rig.show(vec![
+            Event::PointerMoved(start),
+            Event::PointerButton {
+                pos: start,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        rig.show(vec![Event::PointerMoved(end)]);
+        rig.show(vec![
+            Event::PointerMoved(end),
+            Event::PointerButton {
+                pos: end,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ]);
+        assert!(rig.view.scroll > 20.0, "scroll={}", rig.view.scroll);
+        assert!(
+            !rig.view.follows_speech(),
+            "scrollbar drag ends follow mode"
         );
     }
 

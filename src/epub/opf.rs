@@ -23,11 +23,17 @@ struct ManifestItem {
     properties: String,
 }
 
+pub(super) struct PackageIndex {
+    pub index: BookIndex,
+    pub language: Option<String>,
+    pub media_types: HashMap<String, String>,
+}
+
 pub(crate) fn build_index(
     book_id: String,
     bytes: &[u8],
     limits: Limits,
-) -> Result<(BookIndex, HashMap<String, String>), ReaderError> {
+) -> Result<PackageIndex, ReaderError> {
     let mut view = ArchiveView::open(bytes, limits)?;
     if view.has_encryption_xml() {
         return Err(ReaderError::new(ErrorKind::UnsupportedDrm));
@@ -50,6 +56,7 @@ pub(crate) fn build_index(
     }
 
     let title = package_title(&opf_root).unwrap_or_else(|| "Untitled".to_owned());
+    let language = package_language(&opf_root);
 
     let mut manifest_order: Vec<ManifestItem> = Vec::new();
     let mut manifest_by_id: HashMap<String, usize> = HashMap::new();
@@ -158,7 +165,11 @@ pub(crate) fn build_index(
         chapters,
         toc: toc_nodes,
     };
-    Ok((index, media_types))
+    Ok(PackageIndex {
+        index,
+        language,
+        media_types,
+    })
 }
 
 fn package_path(container_root: &Element) -> Result<String, ReaderError> {
@@ -211,6 +222,22 @@ fn package_title(opf_root: &Element) -> Option<String> {
         let title = collapse_whitespace(&element.all_text());
         if !title.is_empty() {
             return Some(title);
+        }
+    }
+    None
+}
+
+fn package_language(opf_root: &Element) -> Option<String> {
+    let metadata = opf_root
+        .child("metadata")
+        .or_else(|| opf_root.find_descendant("metadata"))?;
+    for element in metadata.all_elements() {
+        if element.local() != "language" {
+            continue;
+        }
+        let language = collapse_whitespace(&element.all_text());
+        if !language.is_empty() {
+            return Some(language);
         }
     }
     None

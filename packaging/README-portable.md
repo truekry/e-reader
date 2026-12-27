@@ -32,7 +32,10 @@ wird sie ebenfalls importiert und direkt angezeigt.
   wählst du per Ziehen mit der Maus, auch über Absätze hinweg; Doppelklick
   wählt ein Wort, Dreifachklick einen Absatz. Rechtsklick in die Auswahl →
   „Kopieren“ oder Strg+C kopiert den Klartext; Absatzumbrüche bleiben erhalten, reine
-  Bildschirmumbrüche nicht. Die Leseeinstellungen öffnest du über das
+  Bildschirmumbrüche nicht. Rechtsklick in den Buchtext bietet außerdem „Ab hier
+  vorlesen“ ab der angeklickten Stelle an; mit Auswahl erscheint zusätzlich
+  „Auswahl vorlesen“, das nur die Auswahl wiedergibt und an deren Ende stoppt.
+  Die Leseeinstellungen öffnest du über das
   Zahnradsymbol, das die früheren Aa-Schaltflächen ersetzt. Dort kannst du
   Tasten, Schrift, Zeilenabstand, Textbreite, Ränder und Farben ändern.
   Wähle eine installierte Leseschrift im Dropdown unter **Typografie**. Falls
@@ -43,6 +46,26 @@ wird sie ebenfalls importiert und direkt angezeigt.
   drei ändern. Mit Strg+Pfeil hoch/runter änderst du die Lautstärke in
   5-%-Schritten, ebenfalls frei belegbar. Im Kapitel-Editor speichert
   Strg+S weiterhin den Text.
+  Am Kapitelende liest der Reader automatisch im nächsten Kapitel weiter, am
+  Buchende stoppt er; ein manueller Kapitelwechsel beendet die Wiedergabe. Die
+  Pfeilknöpfe in der Kopfzeile springen zum vorherigen oder nächsten Satz, auch
+  pausiert. Bei ausreichender Breite stehen Stopp, Pause/Fortsetzen und
+  Einschlaftimer mit Beschriftung in der Kopfzeile, bei schmalem Fenster als
+  Symbole mit Tooltip. Der Einschlaftimer bietet 5, 10, 15, 30 oder 60 Minuten,
+  zeigt die Restzeit und lässt sich im selben Menü abbrechen; nach Ablauf
+  pausiert das Vorlesen und wird mit „Fortsetzen“ weitergeführt.
+  Das Sprechtempo stellst du unter **Einstellungen → Vorlesen** von 0,5× bis
+  2,0× in 0,05-Schritten ein; die Tonhöhe bleibt möglichst unverändert, je nach
+  Stimme können Artefakte auftreten. Die Buchstimme wird pro Buch gespeichert
+  und ist von der globalen Stimmwahl getrennt; öffnest du ein Buch ohne
+  gespeicherte Stimme, wird eine passende installierte Stimme für die
+  Buchsprache nur vorgeschlagen und vorausgewählt (Deutsch oder Englisch), nicht
+  automatisch als Buchstimme gespeichert. Der zuletzt gehörte Satz wird pro Buch
+  gespeichert; manuelles Scrollen oder ein Sprung im Kapitel hat Vorrang für die
+  Leseposition, die Hörposition läuft weiter und beim Stoppen springt die
+  Leseposition nicht zum gehörten Satz zurück. Nach einem Neustart setzt das
+  Vorlesen dort fort, wenn die Leseposition im selben Kapitel noch auf denselben
+  Satz zeigt.
   Öffne **Einstellungen → Vorlesen**. Das eingekreiste i zeigt die Installation.
   Daneben kannst du eigenen Text eingeben und mit der gewählten Stimme
   abspielen. Der Testsatz ist auf 120 Zeichen begrenzt, auch beim Einfügen;
@@ -52,7 +75,7 @@ wird sie ebenfalls importiert und direkt angezeigt.
   Die Textvorschau und das Wörterbuch funktionieren auch ohne Stimmen.
 - **Umziehen:** Schließe das Programm, dann kopiere den ganzen Ordner. In
   `data\library.sqlite3` stecken die Bücher, in `data\state.json` die Einstellungen
-  und Lesepositionen. Für ein Update kopiere `data` in den neuen Programmordner.
+  und Lesepositionen sowie Lesezeichen, Stimme pro Buch und Hörpositionen. Für ein Update kopiere `data` in den neuen Programmordner.
   Behalte `portable.flag` neben der EXE. Ohne diese Datei wird `%APPDATA%\e-reader`
   verwendet. Sichere den Ordner regelmäßig; die Daten liegen unverschlüsselt vor.
 
@@ -89,6 +112,27 @@ volume in the voice box or near the bottom-right corner of the chapter.
 Ctrl+Up and Ctrl+Down change it in 5% steps and can be rebound under Settings
 → Keyboard shortcuts. The preview test sentence is limited to 120 characters,
 including pasted text; umlauts count as one character.
+
+Right-click the book text → Read aloud from here starts at the clicked passage;
+with a selection the menu also offers Read aloud selection, which reads only
+the selection and stops at its end. At the end of a chapter read-aloud
+continues in the next chapter automatically and stops at the end of the book; a
+manual chapter change ends playback. The header arrow buttons step to the
+previous or next sentence, also while paused. On wide windows Stop,
+Pause/Resume and Sleep timer appear with labels, on narrow windows as icons
+with tooltips. The sleep timer offers 5, 10, 15, 30 or 60 minutes, shows the
+remaining time and can be cancelled in the same menu; when it ends, playback is
+paused and can be resumed. Set Speech rate under Settings → Read aloud from
+0.5× to 2.0× in 0.05 steps; the pitch stays as unchanged as possible, and
+artifacts can occur depending on the voice. The book voice is stored per book
+and kept separate from the global voice choice; when a book has no stored
+voice, an installed voice matching the book language is only suggested and
+preselected (German or English), not automatically saved as the book voice.
+The last heard sentence is stored per book; manual scrolling or a jump within
+the chapter takes precedence for the reading position, the hearing position
+keeps advancing, and stop does not jump the reading position back to the heard
+sentence. After a restart read-aloud resumes there when the reading position
+still points to the same sentence in the same chapter.
 
 ## Français
 
@@ -127,6 +171,30 @@ modifiables dans les réglages. La phrase de test de l’aperçu est limitée à
 120 caractères, y compris lors du collage ; les lettres accentuées comptent
 comme un seul caractère.
 
+Un clic droit dans le texte du livre → « Lire à voix haute à partir d'ici »
+commence au passage cliqué ; avec une sélection, le menu propose aussi « Lire
+la sélection à voix haute », qui ne lit que la sélection et s’arrête à sa fin.
+En fin de chapitre, la lecture à voix haute continue automatiquement dans le
+chapitre suivant et s’arrête à la fin du livre ; un changement de chapitre
+manuel arrête la lecture. Les boutons fléchés de l’en-tête passent à la phrase
+précédente ou suivante, même en pause. Sur une fenêtre large, Arrêter,
+Pause/Reprendre et Minuterie de sommeil apparaissent avec leur libellé, sur une
+fenêtre étroite sous forme d’icônes avec info-bulle. La minuterie de sommeil
+propose 5, 10, 15, 30 ou 60 minutes, affiche le temps restant et s’annule dans
+le même menu ; à son terme, la lecture se met en pause et peut être reprise. Le
+Débit de parole se règle sous Réglages → Lecture à voix haute de 0,5× à 2,0×
+par pas de 0,05 ; la hauteur du son reste aussi inchangée que possible, des
+artefacts pouvant apparaître selon la voix. La voix du livre est enregistrée
+par livre et séparée du choix global ; si un livre n’a pas de voix
+enregistrée, une voix installée correspondant à la langue du livre est
+seulement proposée et présélectionnée (allemand ou anglais), sans être
+enregistrée automatiquement comme voix du livre. La dernière phrase entendue
+est enregistrée par livre ; un défilement manuel ou un saut dans le chapitre
+est prioritaire pour la position de lecture, la position d’écoute continue
+d’avancer et l’arrêt ne ramène pas la position de lecture à la phrase
+entendue. Après un redémarrage, la lecture à voix haute reprend là si la
+position de lecture pointe encore vers la même phrase du même chapitre.
+
 ## Español
 
 Ctrl+F abre la búsqueda, F3 y Mayús+F3 recorren los resultados. Ctrl+B añade
@@ -162,6 +230,29 @@ Para la lectura en voz alta, instala manualmente un modelo, su tokenizador y
 una voz en `tts/languages` desde el enlace de los ajustes. Requiere AVX2.
 La frase de prueba de la vista previa está limitada a 120 caracteres, también
 al pegar; las letras con tilde o diéresis cuentan como un carácter.
+
+El clic derecho en el texto del libro → «Leer en voz alta desde aquí» empieza
+en el pasaje pulsado; con una selección, el menú ofrece además «Leer selección
+en voz alta», que lee solo la selección y se detiene al final de esta. Al
+final de un capítulo, la lectura en voz alta continúa automáticamente en el
+capítulo siguiente y se detiene al final del libro; un cambio de capítulo
+manual detiene la reproducción. Los botones de flecha de la cabecera avanzan a
+la frase anterior o siguiente, también en pausa. En ventanas anchas, Detener,
+Pausar/Reanudar y Temporizador de sueño aparecen con etiqueta; en ventanas
+estrechas, como iconos con información sobre herramientas. El temporizador de
+sueño ofrece 5, 10, 15, 30 o 60 minutos, muestra el tiempo restante y se puede
+cancelar en el mismo menú; al terminar, la reproducción se pausa y se puede
+reanudar. La Velocidad de lectura se ajusta en Ajustes → Leer en voz alta de
+0,5× a 2,0× en pasos de 0,05; el tono se mantiene lo más intacto posible y
+pueden aparecer artefactos según la voz. La voz del libro se guarda por libro y
+separada de la elección global; si un libro no tiene voz guardada, una voz
+instalada adecuada para el idioma del libro solo se propone y preselecciona
+(alemán o inglés), sin guardarse automáticamente como voz del libro. La última
+frase escuchada se guarda por libro; el desplazamiento manual o un salto dentro
+del capítulo tiene prioridad para la posición de lectura, la posición de
+escucha sigue avanzando y al detener no se vuelve a la frase escuchada. Tras
+reiniciar, la lectura en voz alta continúa ahí si la posición de lectura sigue
+apuntando a la misma frase del mismo capítulo.
 
 **Backup / Sauvegarde / Copia de seguridad:** Close the app / Fermez
 l’application / Cierra la aplicación → copy / copiez / copia `data\`

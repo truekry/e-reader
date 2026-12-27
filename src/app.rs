@@ -232,6 +232,11 @@ pub struct ReaderApp {
     fullscreen: fullscreen::Fullscreen,
     speech: Option<speech::Session>,
     speech_seq: u64,
+    pending_speech: Option<speech::PendingSpeech>,
+    /// Last heard or saved reading position held until the view stops following speech.
+    position_override: Option<ReadingPosition>,
+    /// A manual in-chapter jump or scroll during read-aloud must not be undone by the highlight.
+    speech_manual: bool,
     reader: ReaderView,
     view: ViewState,
     notice: Option<Notice>,
@@ -311,6 +316,9 @@ impl ReaderApp {
             fullscreen: fullscreen::Fullscreen::default(),
             speech: None,
             speech_seq: 0,
+            pending_speech: None,
+            position_override: None,
+            speech_manual: false,
             reader: ReaderView::new(),
             view: ViewState::default(),
             notice: None,
@@ -386,23 +394,63 @@ impl ReaderApp {
         let Some(book) = &self.view.book else {
             return false;
         };
-        let Some((block, char_offset)) = self.reader.visible_anchor() else {
-            return false;
-        };
-        if self.data.positions.get(&book.index.id).is_some_and(|pos| {
-            pos.chapter == book.chapter_path && (pos.block, pos.char_offset) == (block, char_offset)
-        }) {
-            return false;
+        let visible = self.reader.visible_anchor();
+        let mut override_pos: Option<(usize, usize)> = None;
+        if let Some(pos) = self.position_override.clone() {
+            if pos.book_id == book.index.id && pos.chapter == book.chapter_path {
+                if self.reader.follows_speech() {
+                    override_pos = Some((pos.block, pos.char_offset));
+                } else {
+                    self.position_override = None;
+                }
+            } else {
+                self.position_override = None;
+            }
         }
-        self.data.positions.insert(
-            book.index.id.clone(),
-            ReadingPosition {
-                book_id: book.index.id.clone(),
-                chapter: book.chapter_path.clone(),
-                block,
-                char_offset,
-            },
-        );
+        let mut from_speech = false;
+        let (block, char_offset) = match override_pos {
+            Some(pos) => pos,
+            None => {
+                let active_speech = self.speech.as_ref().is_some_and(|session| !session.preview)
+                    && !self.speech_manual;
+                let marked = if active_speech {
+                    self.reader
+                        .marked_sentence()
+                        .map(|sentence| (sentence.block, sentence.start))
+                } else {
+                    None
+                };
+                if let Some(anchor) = marked {
+                    from_speech = true;
+                    anchor
+                } else {
+                    let Some(anchor) = visible else {
+                        return false;
+                    };
+                    anchor
+                }
+            }
+        };
+        let position = ReadingPosition {
+            book_id: book.index.id.clone(),
+            chapter: book.chapter_path.clone(),
+            block,
+            char_offset,
+        };
+        let speech_changed =
+            from_speech && self.data.speech_positions.get(&book.index.id) != Some(&position);
+        if speech_changed {
+            self.data
+                .speech_positions
+                .insert(book.index.id.clone(), position.clone());
+        }
+        let same = self.data.positions.get(&book.index.id).is_some_and(|pos| {
+            pos.chapter == position.chapter && (pos.block, pos.char_offset) == (block, char_offset)
+        });
+        if same {
+            return speech_changed;
+        }
+        self.data.positions.insert(book.index.id.clone(), position);
         true
     }
 
@@ -456,11 +504,55 @@ impl ReaderApp {
         }
     }
 
+    fn current_preferences(&self) -> Preferences {
+        let mut prefs = self.data.preferences.clone();
+        if let Some(active) = &self.chrome.speech.active_voice_id {
+            prefs.voice_id = Some(active.clone());
+        }
+        prefs
+    }
+
     fn apply_preferences(&mut self, prefs: Preferences) {
+        self.apply_preferences_with(prefs, false);
+    }
+
+    fn apply_ui_preferences(&mut self, prefs: Preferences) {
+        self.apply_preferences_with(prefs, true);
+    }
+
+    fn apply_preferences_with(&mut self, prefs: Preferences, from_ui: bool) {
         let mut clean = prefs;
         clean.sanitize();
+        let book_id = self.view.book.as_ref().map(|book| book.index.id.clone());
         let old_language = self.data.preferences.language;
         let old_volume = self.data.preferences.volume;
+        let old_voice = self.data.preferences.voice_id.clone();
+        let old_active = self
+            .chrome
+            .speech
+            .active_voice_id
+            .clone()
+            .or_else(|| old_voice.clone());
+        let requested_voice = clean.voice_id.clone();
+        if let Some(book_id) = &book_id {
+            let voice_edit =
+                requested_voice != old_active && (from_ui || requested_voice != old_voice);
+            if voice_edit {
+                match requested_voice.clone() {
+                    Some(id) => {
+                        self.data.book_voices.insert(book_id.clone(), id);
+                    }
+                    None => {
+                        self.data.book_voices.remove(book_id);
+                    }
+                }
+                self.chrome.speech.active_voice_id = requested_voice.or_else(|| old_voice.clone());
+            }
+            // A book's active voice is separate from the global preference.
+            clean.voice_id = old_voice.clone();
+        } else {
+            self.chrome.speech.active_voice_id = None;
+        }
         let font_changed = clean.system_font != self.data.preferences.system_font;
         let volume_changed = clean.volume != old_volume;
         self.data.preferences = clean;
@@ -497,19 +589,19 @@ impl ReaderApp {
     }
 
     fn adjust_volume(&mut self, delta: i32) {
-        let mut prefs = self.data.preferences.clone();
+        let mut prefs = self.current_preferences();
         prefs.volume = (prefs.volume as i32 + delta).clamp(0, 100) as u32;
         prefs.sanitize();
-        if prefs != self.data.preferences {
+        if prefs != self.current_preferences() {
             self.apply_preferences(prefs);
         }
     }
 
     fn adjust_font_size(&mut self, delta: f32) {
-        let mut prefs = self.data.preferences.clone();
+        let mut prefs = self.current_preferences();
         prefs.font_size = (prefs.font_size + delta).clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
         prefs.sanitize();
-        if prefs != self.data.preferences {
+        if prefs != self.current_preferences() {
             self.apply_preferences(prefs);
         }
     }
@@ -634,6 +726,7 @@ impl ReaderApp {
         }
         self.stop_speech();
         self.save_reading_now();
+        self.position_override = None;
         self.open_seq += 1;
         self.chapter_seq += 1;
         self.view.pending_chapter = None;
@@ -677,7 +770,14 @@ impl ReaderApp {
             start,
             position_reset,
         } = opened;
+        let book_language = book.language().map(str::to_owned);
         let index = book.index().clone();
+        let hold_saved = match &start {
+            StartPosition::Saved { block, char_offset } if !position_reset => {
+                Some((*block, *char_offset))
+            }
+            _ => None,
+        };
         let LoadedChapter {
             chapter_path,
             parsed,
@@ -697,6 +797,17 @@ impl ReaderApp {
             chapter_idx,
             chapter_path,
         });
+        self.position_override = hold_saved.and_then(|(block, char_offset)| {
+            self.view.book.as_ref().map(|book| ReadingPosition {
+                book_id: book.index.id.clone(),
+                chapter: book.chapter_path.clone(),
+                block,
+                char_offset,
+            })
+        });
+        if let Some(book_id) = self.view.book.as_ref().map(|b| b.index.id.clone()) {
+            self.apply_book_voice(&book_id, book_language.as_deref());
+        }
         self.view.opening = None;
         self.view.open_error = None;
         self.view.pending_chapter = None;
@@ -782,6 +893,7 @@ impl ReaderApp {
             book.chapter_idx = chapter_idx;
             book.chapter_path = chapter_path;
         }
+        self.position_override = None;
         self.view.pending_chapter = None;
         self.retry_action = None;
         self.toc_pin = self.pending_toc_pin.take();
@@ -792,12 +904,14 @@ impl ReaderApp {
             self.show_notice(Notice::key(0, Severity::Warning, "notice.anchor_missing"));
         }
         self.position_due = None;
+        self.finish_pending_speech();
     }
 
     fn fail_chapter(&mut self, error: ReaderError) {
         let Some(req) = self.view.pending_chapter.take() else {
             return;
         };
+        self.pending_speech = None;
         self.pending_anchor_notice = false;
         let Some(source_path) = self.view.book.as_ref().map(|b| b.source_path.clone()) else {
             return;
@@ -935,6 +1049,14 @@ impl ReaderApp {
         if local {
             self.chapter_seq += 1;
             self.view.pending_chapter = None;
+            self.position_override = None;
+            if self.speech.as_ref().is_some_and(|session| !session.preview) {
+                // Respect a deliberate jump while read-aloud keeps marking
+                // sentences; only the hearing position keeps advancing.
+                self.speech_manual = true;
+            } else if self.pending_speech.take().is_some() {
+                self.chrome.speech.cancel_sleep_timer();
+            }
             self.reader.seek(pos.block, pos.char_offset);
         } else {
             self.request_chapter(ChapterRequest {
@@ -978,6 +1100,8 @@ impl ReaderApp {
                 self.chrome.search = Default::default();
                 self.stop_speech();
                 self.save_reading_now();
+                self.position_override = None;
+                self.chrome.speech.active_voice_id = None;
                 self.open_seq += 1;
                 self.chapter_seq += 1;
                 self.view = ViewState::default();
@@ -991,18 +1115,18 @@ impl ReaderApp {
             Action::Jump(target) => self.jump_to(target),
             Action::PrevChapter => self.step_chapter(-1),
             Action::NextChapter => self.step_chapter(1),
-            Action::SetPreferences(prefs) => self.apply_preferences(prefs),
+            Action::SetPreferences(prefs) => self.apply_ui_preferences(prefs),
             Action::ResetPreferences => self.apply_preferences(Preferences::default()),
             Action::ToggleSidebar => {
                 if self.view.book.is_some() {
-                    let mut prefs = self.data.preferences.clone();
+                    let mut prefs = self.current_preferences();
                     prefs.sidebar_open = !prefs.sidebar_open;
                     self.apply_preferences(prefs);
                 }
             }
             Action::CloseSidebar => {
                 if self.data.preferences.sidebar_open {
-                    let mut prefs = self.data.preferences.clone();
+                    let mut prefs = self.current_preferences();
                     prefs.sidebar_open = false;
                     self.apply_preferences(prefs);
                 }
@@ -1023,6 +1147,7 @@ impl ReaderApp {
                 self.show_notice(Notice::key(0, Severity::Warning, "notice.anchor_missing"));
             }
             Action::PositionReset => {
+                self.position_override = None;
                 self.show_notice(Notice::key(0, Severity::Info, "notice.position_reset"));
             }
             Action::CloseSettings => {}
@@ -1031,6 +1156,8 @@ impl ReaderApp {
                     self.fullscreen.toggle(&self.ctx);
                 }
             }
+            Action::SpeakFrom(block, offset) => self.speak_from(block, offset),
+            Action::SpeakSelection => self.speak_selection(),
         }
     }
 
@@ -1156,6 +1283,7 @@ impl eframe::App for ReaderApp {
         {
             self.show_shelf(ui)
         } else {
+            let display_prefs = self.current_preferences();
             let ReaderApp {
                 chrome,
                 reader,
@@ -1195,7 +1323,7 @@ impl eframe::App for ReaderApp {
                 None
             };
             let state = ChromeState {
-                prefs: &data.preferences,
+                prefs: &display_prefs,
                 i18n,
                 palette,
                 phase,
@@ -1259,6 +1387,14 @@ impl eframe::App for ReaderApp {
             actions
         };
 
+        if !self.speech_manual
+            && self.speech.as_ref().is_some_and(|session| !session.preview)
+            && !self.reader.follows_speech()
+        {
+            self.speech_manual = true;
+            self.position_override = None;
+        }
+
         // Escape leaves fullscreen after popups, dialogs and settings had their turn.
         if self.fullscreen.active()
             && self.editor.is_none()
@@ -1279,6 +1415,7 @@ impl eframe::App for ReaderApp {
         self.handle_speech();
 
         let now = Instant::now();
+        self.update_sleep_timer(now);
         if self.capture_reader_position() {
             self.position_due = Some(now + POSITION_SAVE_DELAY);
         }
@@ -1287,6 +1424,10 @@ impl eframe::App for ReaderApp {
         let mut next_wake: Option<Duration> = None;
         for due in [self.position_due, self.prefs_due].into_iter().flatten() {
             let wait = due.saturating_duration_since(now);
+            next_wake = Some(next_wake.map_or(wait, |current| current.min(wait)));
+        }
+        if let Some(remaining) = self.chrome.speech.sleep_remaining(now) {
+            let wait = remaining.min(Duration::from_secs(1));
             next_wake = Some(next_wake.map_or(wait, |current| current.min(wait)));
         }
         if let Some(wait) = next_wake {

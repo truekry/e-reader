@@ -82,10 +82,13 @@ Prüfprotokoll: [Prüfprotokoll 0.7.0](docs/TESTPROTOKOLL-0.7.0.md) · [Release 
 
 ## 0.8.0 – Vorlesen 2.0 (5)
 
-- [ ] **Fortlaufend hören:** Am Kapitelende automatisch weiterlesen, am Buchende stoppen. Nach einem Neustart am zuletzt gehörten Satz fortsetzen.
-- [ ] **Gezielt starten:** Vorheriger und nächster Satz, ab angeklickter Stelle vorlesen oder ausschließlich die Auswahl aus 0.7.0 wiedergeben.
-- [ ] **Wiedergabe steuern:** Sprechtempo möglichst ohne Tonhöhenänderung einstellen. Einschlaftimer mit Anzeige der Restzeit, Abbrechen und anschließendem Fortsetzen anbieten.
-- [ ] **Stimmen verwalten:** Stimme pro Buch speichern, anhand der Buchsprache eine passende installierte Stimme vorschlagen und Windows-Systemstimmen als Alternative prüfen.
+Stand: **0.8.0** (Zwischenversion). Häkchen kennzeichnen die Umsetzung. Volle Abnahme erst bei 1.0 RC; offene Prüfungen stehen im Prüfprotokoll.
+Prüfprotokoll: [Prüfprotokoll 0.8.0](docs/TESTPROTOKOLL-0.8.0.md) · [Release 0.8.0](docs/RELEASE-0.8.0.md) · [Windows-Stimmen](docs/WINDOWS-STIMMEN.md)
+
+- [x] **Fortlaufend hören:** Am Kapitelende automatisch weiterlesen, am Buchende stoppen. Nach einem Neustart am zuletzt gehörten Satz fortsetzen.
+- [x] **Gezielt starten:** Vorheriger und nächster Satz, ab angeklickter Stelle vorlesen oder ausschließlich die Auswahl aus 0.7.0 wiedergeben.
+- [x] **Wiedergabe steuern:** Sprechtempo möglichst ohne Tonhöhenänderung einstellen. Einschlaftimer mit Anzeige der Restzeit, Abbrechen und anschließendem Fortsetzen anbieten.
+- [x] **Stimmen verwalten:** Stimme pro Buch speichern, anhand der Buchsprache eine passende installierte Stimme vorschlagen und Windows-Systemstimmen als Alternative prüfen.
 
 **Abnahme:** Zwei Kapitelübergänge ohne Eingriff hören, per Timer pausieren und nach Neustart fortsetzen. Bei einer Auswahl endet die Wiedergabe am Auswahlende. Satzanzeige und Ton bleiben bei Tempoänderungen synchron.
 

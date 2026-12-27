@@ -177,6 +177,9 @@ pub const COVER_WIDTH_DEFAULT: f32 = 160.;
 pub const FONT_SIZE_MAX: f32 = 40.0;
 pub const LINE_HEIGHT_MIN: f32 = 1.1;
 pub const LINE_HEIGHT_MAX: f32 = 2.0;
+/// Read-aloud tempo multiplier bounds (1.0 is normal speed).
+pub const SPEECH_RATE_MIN: f32 = 0.5;
+pub const SPEECH_RATE_MAX: f32 = 2.0;
 pub const COLUMN_WIDTH_MIN: f32 = 400.0;
 pub const COLUMN_WIDTH_MAX: f32 = 1000.0;
 pub const MARGIN_MIN: f32 = 8.0;
@@ -656,6 +659,13 @@ pub struct Preferences {
     pub paragraph_pause_ms: u32,
     /// Read-aloud output volume in percent (0..=100).
     pub volume: u32,
+    /// Read-aloud tempo multiplier (0.5..=2.0, 0.05 steps) without pitch change.
+    #[serde(default = "default_speech_rate")]
+    pub speech_rate: f32,
+}
+
+fn default_speech_rate() -> f32 {
+    1.0
 }
 
 impl Default for Preferences {
@@ -679,6 +689,7 @@ impl Default for Preferences {
             line_pause_ms: 350,
             paragraph_pause_ms: 600,
             volume: 100,
+            speech_rate: 1.0,
         }
     }
 }
@@ -734,6 +745,14 @@ impl Preferences {
         self.line_pause_ms = self.line_pause_ms.min(5000);
         self.paragraph_pause_ms = self.paragraph_pause_ms.min(5000);
         self.volume = self.volume.min(100);
+        self.speech_rate = (clamp_number(
+            self.speech_rate,
+            d.speech_rate,
+            SPEECH_RATE_MIN,
+            SPEECH_RATE_MAX,
+        ) * 20.0)
+            .round()
+            / 20.0;
         self.system_font = self.system_font.take().filter(|name| {
             !name.trim().is_empty() && name.len() <= 256 && !name.contains(['\0', '/', '\\'])
         });
@@ -801,6 +820,10 @@ pub enum Action {
     PreviousMatch,
     /// Toggle fullscreen and restore the previous window view on exit.
     ToggleFullscreen,
+    /// Read aloud from the given block and character offset.
+    SpeakFrom(usize, usize),
+    /// Read aloud only the current text selection.
+    SpeakSelection,
 }
 
 // ---------------------------------------------------------------------------
@@ -1194,6 +1217,7 @@ mod tests {
     fn preferences_defaults_and_sanitize() {
         let d = Preferences::default();
         assert_eq!(d.volume, 100);
+        assert_eq!(d.speech_rate, 1.0);
         assert_eq!(d.font_size, 20.0);
         assert_eq!(d.line_height, 1.5);
         assert_eq!(d.max_column_width, 720.0);
@@ -1260,6 +1284,7 @@ mod tests {
         );
         assert_eq!(legacy.highlight_rgb, None);
         assert_eq!(legacy.voice_id, None);
+        assert_eq!(legacy.speech_rate, 1.0);
 
         let chosen = Preferences {
             system_font: Some("Georgia".into()),
@@ -1269,6 +1294,7 @@ mod tests {
             volume: 65,
             highlight_rgb: Some([0x12, 0x34, 0x56]),
             voice_id: Some("english/alba".into()),
+            speech_rate: 1.35,
             ..Preferences::default()
         };
         let json = serde_json::to_string(&chosen).unwrap();
@@ -1295,12 +1321,24 @@ mod tests {
         assert!(prefs.system_font.is_none());
         assert_eq!(prefs.sentence_pause_ms, 5000);
         assert_eq!(prefs.volume, 100);
+        assert_eq!(prefs.speech_rate, 1.0, "missing/non-finite rate falls back");
         assert_eq!(prefs.highlight_rgb, Some([0, 0, 0]));
         assert_eq!(prefs.voice_id, None);
 
         prefs.voice_id = Some("german/juergen".into());
+        prefs.speech_rate = 9.0;
         prefs.sanitize();
         assert_eq!(prefs.voice_id.as_deref(), Some("german/juergen"));
+        assert_eq!(prefs.speech_rate, SPEECH_RATE_MAX);
+        prefs.speech_rate = 0.1;
+        prefs.sanitize();
+        assert_eq!(prefs.speech_rate, SPEECH_RATE_MIN);
+        prefs.speech_rate = 1.234;
+        prefs.sanitize();
+        assert_eq!(prefs.speech_rate, 1.25, "rounded to 0.05 steps");
+        prefs.speech_rate = f32::NAN;
+        prefs.sanitize();
+        assert_eq!(prefs.speech_rate, 1.0);
         let before = prefs.clone();
         prefs.sanitize();
         assert_eq!(prefs, before, "sanitize must be idempotent");

@@ -74,6 +74,11 @@ pub struct AppData {
     pub preferences: Preferences,
     pub positions: BTreeMap<String, ReadingPosition>,
     pub bookmarks: BTreeMap<String, Vec<Bookmark>>,
+    /// Voice chosen per book (`book id` → `voice id`); the global voice is
+    /// `preferences.voice_id`.
+    pub book_voices: BTreeMap<String, String>,
+    /// Last sentence heard per book (for resuming after a restart).
+    pub speech_positions: BTreeMap<String, ReadingPosition>,
 }
 
 impl Default for AppData {
@@ -83,6 +88,8 @@ impl Default for AppData {
             preferences: Preferences::default(),
             positions: BTreeMap::new(),
             bookmarks: BTreeMap::new(),
+            book_voices: BTreeMap::new(),
+            speech_positions: BTreeMap::new(),
         }
     }
 }
@@ -105,6 +112,15 @@ impl AppData {
             }
             !list.is_empty()
         });
+        self.book_voices.retain(|book, voice| {
+            !book.trim().is_empty()
+                && !book.contains('\0')
+                && !voice.trim().is_empty()
+                && voice.len() <= 256
+                && !voice.contains('\0')
+        });
+        self.speech_positions
+            .retain(|key, pos| valid_position(key, pos));
     }
 }
 
@@ -1057,5 +1073,102 @@ mod tests {
             cut,
             "already capped text stays"
         );
+    }
+
+    #[test]
+    fn speech_rate_voice_and_listening_position_survive_restart_and_legacy_files() {
+        let dir = TestDir::new("speech-state");
+        let exe = dir.exe_dir();
+        fs::write(exe.join("portable.flag"), b"").unwrap();
+        let mut storage = Storage::with_paths(&exe, None);
+
+        let mut data = sample_data();
+        data.preferences.speech_rate = 1.65;
+        data.book_voices
+            .insert("book-a".into(), "german/juergen".into());
+        data.speech_positions.insert(
+            "book-a".into(),
+            sample_position("book-a", "OEBPS/ch2.xhtml", 7, 42),
+        );
+        storage.save(&data).unwrap();
+
+        // Fresh storage instance simulates an application restart.
+        let reloaded = Storage::with_paths(&exe, None).load();
+        assert_eq!(reloaded.preferences.speech_rate, 1.65);
+        assert_eq!(
+            reloaded.book_voices.get("book-a").map(String::as_str),
+            Some("german/juergen")
+        );
+        assert_eq!(
+            reloaded.speech_positions.get("book-a"),
+            Some(&sample_position("book-a", "OEBPS/ch2.xhtml", 7, 42))
+        );
+
+        // Older profiles without the new fields keep their values and get defaults.
+        let state_path = storage.path().unwrap().to_path_buf();
+        let legacy = r#"{
+            "version": 1,
+            "preferences": { "font_size": 26.0, "voice_id": "english/anna", "volume": 70 },
+            "positions": {
+                "book-old": { "book_id": "book-old", "chapter": "ch1.xhtml", "block": 1, "char_offset": 3 }
+            },
+            "bookmarks": {}
+        }"#;
+        fs::write(&state_path, legacy).unwrap();
+        let loaded = storage.load();
+        assert_eq!(loaded.preferences.font_size, 26.0);
+        assert_eq!(loaded.preferences.voice_id.as_deref(), Some("english/anna"));
+        assert_eq!(loaded.preferences.volume, 70);
+        assert_eq!(loaded.preferences.speech_rate, 1.0);
+        assert_eq!(
+            loaded.positions.get("book-old"),
+            Some(&sample_position("book-old", "ch1.xhtml", 1, 3))
+        );
+        assert!(loaded.book_voices.is_empty());
+        assert!(loaded.speech_positions.is_empty());
+    }
+
+    #[test]
+    fn sanitize_drops_bad_book_voices_and_speech_positions() {
+        let mut data = AppData::default();
+        data.book_voices
+            .insert("book-a".into(), "german/juergen".into());
+        data.book_voices
+            .insert("  ".into(), "german/juergen".into());
+        data.book_voices.insert("book-b".into(), "   ".into());
+        data.book_voices.insert("book-c".into(), "x".repeat(257));
+        data.book_voices
+            .insert("book\0d".into(), "english/alba".into());
+        data.book_voices
+            .insert("book-e".into(), "english/al\0ba".into());
+
+        data.speech_positions.insert(
+            "book-a".into(),
+            sample_position("book-a", "ch1.xhtml", 2, 5),
+        );
+        data.speech_positions.insert(
+            "book-a-wrong".into(),
+            sample_position("book-b", "ch1.xhtml", 0, 0),
+        );
+        data.speech_positions.insert(
+            "book-empty".into(),
+            sample_position("book-empty", " ", 0, 0),
+        );
+
+        data.sanitize();
+        assert_eq!(data.book_voices.len(), 1);
+        assert_eq!(
+            data.book_voices.get("book-a").map(String::as_str),
+            Some("german/juergen")
+        );
+        assert_eq!(data.speech_positions.len(), 1);
+        assert_eq!(
+            data.speech_positions.get("book-a"),
+            Some(&sample_position("book-a", "ch1.xhtml", 2, 5))
+        );
+
+        let after = data.clone();
+        data.sanitize();
+        assert_eq!(data, after, "sanitize must be idempotent");
     }
 }

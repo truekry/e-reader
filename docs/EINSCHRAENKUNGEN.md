@@ -7,9 +7,28 @@
 - Vorlesen unterstützt die lokalen Varianten `english` und `german`. Die
   Satzgrenzen werden geschätzt. Abkürzungen und sehr lange Sätze können
   unpassende Pausen verursachen. Die tatsächliche Aussprache hängt von der
-  Stimme ab. Kein automatischer Kapitelwechsel, Audioexport oder Stimmklonen.
-  Eine falsch einsortierte, technisch kompatible Stimme lässt sich nicht
-  zuverlässig erkennen.
+  Stimme ab. Am Kapitelende wird automatisch vorwärts im nächsten lesbaren
+  Kapitel fortgesetzt; am Buchende, bei manuellem Kapitelwechsel, beim Stoppen
+  und bei einer Auswahlwiedergabe am Auswahlende endet die Sprachausgabe.
+  Kapitel ohne lesbaren Text werden übersprungen. Audioexport, Stimmklonen und
+  Windows-Systemstimmen sind nicht integriert.
+  Das Sprechtempo (0,5× bis 2,0×) wird beim Start der Wiedergabe angewendet und
+  über eine Zeitdehnung (WSOLA) umgesetzt, die die Tonhöhe möglichst
+  unverändert lässt; je nach Stimme können Artefakte auftreten. Eine falsch
+  einsortierte, technisch kompatible Stimme lässt sich nicht zuverlässig
+  erkennen. Die Buchstimme wird pro Buch gespeichert und ist von der globalen
+  Stimmwahl getrennt; einen Sprachvorschlag aus den EPUB-Metadaten gibt es nur
+  für Deutsch und Englisch und nur, wenn eine passende Stimme installiert ist.
+  Er wird nur vorausgewählt und nicht automatisch als Buchstimme gespeichert.
+  Eine gespeicherte, aber fehlende Stimme bleibt erhalten und wird gemeldet.
+  Die Hörposition wird nur dann zum Fortsetzen genutzt, wenn die Leseposition im
+  selben Kapitel noch auf denselben Satz zeigt; sonst beginnt das Vorlesen an
+  der sichtbaren Textstelle. Manuelles Scrollen oder ein Sprung im Kapitel hat
+  Vorrang für die Leseposition; die Hörposition läuft weiter, und beim Stoppen
+  springt die Leseposition nicht zum gehörten Satz zurück. Ohne manuelles
+  Scrollen oder Sprung bleibt der zuletzt gehörte Satz auch über mehrfaches
+  Speichern erhalten. Der Einschlaftimer zählt die Laufzeit ab Start herunter
+  (kein fester Uhrzeitpunkt) und wird nicht über einen Neustart gespeichert.
 
 - EPUB 2/3 ohne Kopierschutz. Der Reader setzt Text neu. Er übernimmt kein
   festes Layout, keine eingebetteten Schriften und kein vollständiges CSS.

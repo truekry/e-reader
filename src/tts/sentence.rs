@@ -153,6 +153,12 @@ fn line_breaks(text: &str) -> usize {
     count
 }
 
+/// Index of the first sentence at or after the character `(block, offset)` in
+/// chapter order: starts the sentence containing the anchor, else the next one.
+pub fn sentence_index_at(sentences: &[Sentence], block: usize, offset: usize) -> usize {
+    sentences.partition_point(|s| s.block < block || (s.block == block && s.end <= offset))
+}
+
 /// Trimmed byte ranges `(start, end)` of the sentences in `text`.
 pub(super) fn sentence_byte_ranges(text: &str) -> Vec<(usize, usize)> {
     if text.trim().is_empty() {
@@ -748,5 +754,52 @@ mod tests {
         let ranges = sentence_ranges(&block);
         let expected: Vec<(usize, usize)> = sentences.iter().map(|s| (s.start, s.end)).collect();
         assert_eq!(ranges, expected);
+    }
+
+    #[test]
+    fn sentence_index_at_finds_containing_or_next_sentence() {
+        let sentences = [
+            Sentence {
+                block: 0,
+                start: 0,
+                end: 6,
+                text: "First.".into(),
+                pause: Pause::Sentence,
+            },
+            Sentence {
+                block: 0,
+                start: 7,
+                end: 15,
+                text: "Second.".into(),
+                pause: Pause::Paragraph,
+            },
+            Sentence {
+                block: 2,
+                start: 0,
+                end: 5,
+                text: "Third.".into(),
+                pause: Pause::Paragraph,
+            },
+        ];
+        assert_eq!(sentence_index_at(&sentences, 0, 0), 0);
+        assert_eq!(sentence_index_at(&sentences, 0, 3), 0, "inside first");
+        // Ranges are end-exclusive: the gap after "First." starts "Second.".
+        assert_eq!(sentence_index_at(&sentences, 0, 6), 1, "end is exclusive");
+        assert_eq!(sentence_index_at(&sentences, 0, 7), 1, "start is inclusive");
+        assert_eq!(sentence_index_at(&sentences, 0, 14), 1);
+        assert_eq!(
+            sentence_index_at(&sentences, 0, 15),
+            2,
+            "skips to next block"
+        );
+        assert_eq!(
+            sentence_index_at(&sentences, 1, 0),
+            2,
+            "image block skipped"
+        );
+        assert_eq!(sentence_index_at(&sentences, 2, 4), 2);
+        assert_eq!(sentence_index_at(&sentences, 2, 5), 3, "after last");
+        assert_eq!(sentence_index_at(&sentences, 3, 0), 3, "after last block");
+        assert_eq!(sentence_index_at(&[], 0, 0), 0);
     }
 }

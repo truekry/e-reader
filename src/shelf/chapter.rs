@@ -40,6 +40,14 @@ pub(crate) fn gesture(
                 _ => false,
             })
         });
+    let menu_id = ui.make_persistent_id("chapter-menu-cursor");
+    if response.secondary_clicked() {
+        let pos = response
+            .interact_pointer_pos()
+            .or_else(|| ui.input(|i| i.pointer.interact_pos()));
+        let cursor = pos.and_then(|pos| reader.cursor_at(pos));
+        ui.data_mut(|data| data.insert_temp(menu_id, cursor));
+    }
     response.context_menu(|ui| {
         if reader.selection.is_some() && ui.button(i18n.tr("reader.copy")).clicked() {
             copy = true;
@@ -51,6 +59,22 @@ pub(crate) fn gesture(
         ] {
             if ui.button(i18n.tr(key)).clicked() {
                 actions.push(action);
+                ui.close();
+            }
+        }
+        let cursor = ui
+            .data(|data| data.get_temp::<Option<(usize, usize)>>(menu_id))
+            .flatten();
+        if reader.selection.is_some() || cursor.is_some() {
+            ui.separator();
+        }
+        if reader.selection.is_some() && ui.button(i18n.tr("speech.read_selection")).clicked() {
+            actions.push(Action::SpeakSelection);
+            ui.close();
+        }
+        if let Some((block, offset)) = cursor {
+            if ui.button(i18n.tr("speech.read_from_here")).clicked() {
+                actions.push(Action::SpeakFrom(block, offset));
                 ui.close();
             }
         }
@@ -583,6 +607,146 @@ mod tests {
             );
             assert_eq!(actions, vec![action]);
         }
+    }
+
+    #[test]
+    fn context_menu_reads_from_clicked_position_and_selection() {
+        let body = "<p>First sentence. Second sentence.</p><p>Other block.</p>";
+        let pos = pos2(360., 260.);
+        let warm = |ctx: &Context, reader: &mut crate::reader::ReaderView| -> Vec<(String, Rect)> {
+            crate::reader::fonts::install(ctx);
+            let full = ctx.run_ui(input(Vec::new()), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let prefs = Preferences::default();
+                    let palette = crate::platform::Palette::light();
+                    let texts = crate::reader::ReaderTexts {
+                        next_chapter: "Next chapter".into(),
+                        prev_chapter: "Previous chapter".into(),
+                        end_of_book: "End of book".into(),
+                        image_unavailable: "Image unavailable".into(),
+                    };
+                    let _ = reader.show(ui, &prefs, &palette, &texts, false, false, true);
+                });
+            });
+            let mut rects = Vec::new();
+            fn walk(shape: &egui::epaint::Shape, out: &mut Vec<(String, Rect)>) {
+                match shape {
+                    egui::epaint::Shape::Text(text) => {
+                        out.push((text.galley.job.text.clone(), text.visual_bounding_rect()))
+                    }
+                    egui::epaint::Shape::Vec(shapes) => {
+                        for shape in shapes {
+                            walk(shape, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &full.shapes {
+                walk(&clipped.shape, &mut rects);
+            }
+            full.drop_without_applying_deltas();
+            rects
+        };
+
+        // Clicked position starts reading at the sentence containing the click.
+        let ctx = Context::default();
+        let mut reader = synthetic_reader(body);
+        let _ = warm(&ctx, &mut reader);
+        let expected = reader.cursor_at(pos).expect("text cursor at click");
+        let mut actions = Vec::new();
+        let rects = open_menu(&ctx, &mut reader, &mut actions, pos);
+        let labels: Vec<&str> = rects.iter().map(|(label, _)| label.as_str()).collect();
+        assert!(
+            labels.contains(&"Read aloud from here"),
+            "menu offers read from clicked position: {labels:?}"
+        );
+        assert!(!labels.contains(&"Read aloud selection"));
+        let target = find_text_center(&rects, "Read aloud from here");
+        render(
+            &ctx,
+            &mut reader,
+            &mut actions,
+            pointer(target, PointerButton::Primary, true),
+        );
+        render(
+            &ctx,
+            &mut reader,
+            &mut actions,
+            pointer(target, PointerButton::Primary, false),
+        );
+        assert_eq!(
+            actions,
+            vec![crate::model::Action::SpeakFrom(expected.0, expected.1)]
+        );
+
+        // With a selection the menu also reads only the selection.
+        let ctx = Context::default();
+        let mut reader = synthetic_reader(body);
+        let _ = warm(&ctx, &mut reader);
+        reader.selection = Some(((0, 0), (1, 4)));
+        let mut actions = Vec::new();
+        let rects = open_menu(&ctx, &mut reader, &mut actions, pos);
+        let labels: Vec<&str> = rects.iter().map(|(label, _)| label.as_str()).collect();
+        assert!(
+            labels.contains(&"Read aloud selection"),
+            "menu offers reading the selection: {labels:?}"
+        );
+        assert!(labels.contains(&"Read aloud from here"));
+        let target = find_text_center(&rects, "Read aloud selection");
+        render(
+            &ctx,
+            &mut reader,
+            &mut actions,
+            pointer(target, PointerButton::Primary, true),
+        );
+        render(
+            &ctx,
+            &mut reader,
+            &mut actions,
+            pointer(target, PointerButton::Primary, false),
+        );
+        assert_eq!(actions, vec![crate::model::Action::SpeakSelection]);
+
+        // Link text with umlauts reports the exact character offset in the
+        // original block text, not a byte offset.
+        let body = "<p>Öl <a href='#x'>Licht</a> grün.</p>";
+        let ctx = Context::default();
+        let mut reader = synthetic_reader(body);
+        let drawn = warm(&ctx, &mut reader);
+        let mut actions = Vec::new();
+        let text_rect = drawn
+            .iter()
+            .find(|(label, _)| label.contains("grün"))
+            .expect("block text is drawn")
+            .1;
+        let click = pos2(text_rect.right() - 1.0, text_rect.center().y);
+        let plain = &reader.parsed().blocks[0].plain_text;
+        assert!(
+            plain.len() > plain.chars().count(),
+            "umlauts need several bytes"
+        );
+        let expected = reader.cursor_at(click).expect("cursor over link block");
+        assert_eq!(expected.0, 0);
+        assert_eq!(expected.1, plain.chars().count(), "end of block in chars");
+        let rects = open_menu(&ctx, &mut reader, &mut actions, click);
+        let target = find_text_center(&rects, "Read aloud from here");
+        render(
+            &ctx,
+            &mut reader,
+            &mut actions,
+            pointer(target, PointerButton::Primary, true),
+        );
+        render(
+            &ctx,
+            &mut reader,
+            &mut actions,
+            pointer(target, PointerButton::Primary, false),
+        );
+        assert_eq!(
+            actions,
+            vec![crate::model::Action::SpeakFrom(expected.0, expected.1)]
+        );
     }
 
     #[test]

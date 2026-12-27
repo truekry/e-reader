@@ -615,7 +615,7 @@ All keys currently in `assets/i18n/en.json` must exist in en/de/fr/es:
 `chapter_loading`, `copy`), `notice.*` (`anchor_missing`, `position_reset`,
 `read_only_storage`, `dismiss`, `retry`).
 
-## 0.7.0 notes (current)
+## 0.7.0 notes
 
 - **Chapter editing:** The editor opens via right-click → Edit chapter, not by
   double-clicking book text (double-click selects a word; bookmark
@@ -634,6 +634,103 @@ All keys currently in `assets/i18n/en.json` must exist in en/de/fr/es:
 - **Preview limit:** `PREVIEW_TEST_MAX_CHARS = 120` in `src/ui/speech.rs` caps
   the test sentence at 120 Unicode scalar values, including paste; umlauts
   count as one character.
+
+## 0.8.0 notes (current)
+
+- **Speech rate:** `Preferences.speech_rate` (default 1.0, `SPEECH_RATE_MIN = 0.5`,
+  `SPEECH_RATE_MAX = 2.0`, sanitized to 0.05 steps; non-finite falls back to
+  1.0). Settings slider under `settings.speech_rate` / `settings.speech_rate_value`
+  (`{value}`). The value is passed to `tts::run` and stretches each sentence
+  with streaming WSOLA (`src/tts/stretch.rs`), which aims to keep the pitch as
+  unchanged as possible; depending on the voice, artifacts can occur. It
+  applies from the next playback start. Preview is stretched as well.
+- **Timed speech pipeline:** `tts::run(root, voice, sentences, rules, pauses,
+  rate, start, control, emit)` starts at absolute sentence index `start`;
+  `Event::SegmentStarted(index)` uses the absolute index into the full
+  `sentences` slice. `Command::StepSentence(delta)` steps one sentence (keeps
+  paused state). `SpeechUi` holds `sleep_deadline: Option<Instant>` with
+  `sleep_remaining(now)`, `start_sleep_timer(now, minutes)`,
+  `cancel_sleep_timer()`. Sleep timer counts down the runtime from its start
+  (no fixed time of day), offers 5/10/15/30/60
+  minutes, survives automatic chapter changes, pauses playback (or a pending
+  chapter continuation) at zero with notice `header.sleep_done`, and is cleared
+  by stop (`stop_speech`) and manual chapter change.
+- **Automatic chapter continuation:** after `Event::Finished` in normal
+  playback, the next spine chapter loads and starts at sentence 0; chapters
+  without readable sentences are skipped; at book end playback stops. Manual
+  chapter navigation (`request_chapter`, e.g. TOC/prev/next chapter) still
+  stops speech. Chapters are only continued when settings and chapter editor are
+  closed.
+- **Targeted start / selection:** `Action::SpeakFrom(block, offset)` starts at
+  the sentence containing `(block, offset)` (`tts::sentence::sentence_index_at`,
+  else the next one); `Action::SpeakSelection` plays `selection_sentences()`
+  clipped exactly to the current selection and stops at its end (`continues =
+  false`, never spills into the next chapter). Context menu in
+  `src/shelf/chapter.rs`: right-click records the text cursor at the pointer;
+  menu entries `speech.read_from_here` and, only with a selection,
+  `speech.read_selection`. `ReaderView` exposes `chapter_sentences()`,
+  `selection_sentences()`, and `marked_sentence()`; `speech_sentences()` is now
+  the suffix of `chapter_sentences()` from the visible anchor.
+- **Hearing position:** `AppData.speech_positions: BTreeMap<String,
+  ReadingPosition>` stores the last heard sentence position per book; saved
+  through the usual debounced state save. `ReaderView::follows_speech()` reports
+  whether the view still follows the spoken sentence. Manual scroll input
+  (mouse wheel, scroll keys, scrollbar drag) or `seek` (search/bookmark jump in
+  the same chapter) clears it; programmatic follow scrolling and layout reflows
+  do not. If read-aloud is active (non-preview), `speech_manual` is not yet set
+  and `!reader.follows_speech()`, `src/app.rs` sets `speech_manual` and clears
+  any pending `position_override`. Manual scrolling or an in-chapter jump
+  therefore takes precedence for the reading position while `speech_positions`
+  keeps advancing. Manual chapter changes still stop playback. Stop sets the
+  marked sentence as reading position only when `speech_manual` is false; after
+  manual scrolling or a jump, stop does not jump back to the heard sentence.
+  Without manual scrolling or a jump, the last heard sentence remains the
+  reading position across repeated saves (`mark_sentence(None)` re-arms follow
+  mode at the next playback start). Starting read-aloud resumes at the stored
+  hearing position only if both stored positions are in the current chapter and
+  `sentence_index_at` resolves them to the same sentence (same sentence, not
+  exact `(block, char_offset)` equality); otherwise it starts at the visible
+  anchor. Preview (`Session.preview`) never marks or stores positions.
+- **Voice per book:** `SpeechUi.active_voice_id` is the effective voice for the
+  open book, separate from the global `preferences.voice_id`;
+  `SpeechUi::selected` falls back to `preferences.voice_id` when no active id is
+  set. `current_preferences()` returns the effective preferences with
+  `active_voice_id` overlaid on `preferences.voice_id` for settings and reader;
+  `display_prefs` is its per-frame snapshot in the UI pass.
+  `AppData.book_voices: BTreeMap<String, String>` maps book id
+  to the explicitly chosen book voice. `apply_book_voice(book_id, language)`
+  sets `active_voice_id` to the stored book id (even if the voice is missing;
+  missing-voice warning stays), else to a suggestion from
+  `tts::voices::suggest_voice(&voices, language, current)` (`language_for_tag`
+  maps `de*` → `german`, `en*` → `english` only), else to the global
+  preference. The suggestion is only preselected via `active_voice_id`; it does
+  not write `book_voices` and does not change `preferences.voice_id`. A matching
+  current voice is kept; unknown language or no matching installed voice keeps
+  the global choice. `apply_preferences_with` stores a book voice and updates
+  `active_voice_id` only when the voice is actually changed in the UI while a
+  book is open, and keeps the global `preferences.voice_id` unchanged; without
+  an open book the UI voice choice updates the global preference. Deleting a
+  book removes its `book_voices` and `speech_positions` entries.
+  `EpubBook::language() -> Option<&str>` returns the first non-empty
+  `dc:language` from OPF metadata (regional suffix kept). `AppData.version`
+  remains 1; both maps and `speech_rate` deserialize with defaults for older
+  profiles.
+- **Header layout:** `src/ui/header.rs` uses `wide = available_width >= 640.0`
+  and `spacious = wide && available_width >= 540.0`; in spacious mode Stop,
+  Pause/Resume and sleep timer show their labels, otherwise compact icon
+  buttons with tooltip and accessible name. Previous/next sentence are always
+  compact icon buttons (visible during Playing/Paused; stepping works paused).
+  Sleep timer button appears whenever `playback != Idle` and shows `MM:SS`
+  remaining time while active.
+- **New i18n keys (all four catalogs):** `settings.speech_rate`,
+  `settings.speech_rate_value` (`{value}`), `header.prev_sentence`,
+  `header.next_sentence`, `header.sleep_timer`, `header.sleep_remaining`
+  (`{time}`), `header.sleep_minutes` (`{minutes}`), `header.sleep_cancel`,
+  `header.sleep_done`, `speech.read_selection`, `speech.read_from_here`.
+- **Windows system voices:** reviewed as alternative, not integrated (no new
+  engine/dependency); details in [WINDOWS-STIMMEN.md](WINDOWS-STIMMEN.md).
+- **Still open:** 0.8.0 feature check marks and test protocol are tracked
+  separately; do not infer test status from these interface notes.
 
 ## Coordination rules during parallel work
 

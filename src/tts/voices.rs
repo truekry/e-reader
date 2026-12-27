@@ -641,11 +641,90 @@ fn read_up_to(file: &mut File, buffer: &mut [u8]) -> std::io::Result<usize> {
     Ok(total)
 }
 
+/// Model language folder for a book language tag (`de-DE` → `german`).
+/// Languages without a bundled configuration return `None`.
+pub fn language_for_tag(tag: &str) -> Option<&'static str> {
+    let primary = tag
+        .trim()
+        .to_ascii_lowercase()
+        .split(['-', '_', '.'])
+        .next()
+        .unwrap_or("")
+        .to_owned();
+    match primary.as_str() {
+        "de" | "deu" | "ger" | "german" => Some("german"),
+        "en" | "eng" | "english" => Some("english"),
+        _ => None,
+    }
+}
+
+/// Suggested installed voice for a book language. Keeps the current voice when
+/// it already speaks the book language; otherwise picks the first matching
+/// voice by id. Returns `None` when the book language is unknown or has no
+/// installed voice (the current choice stays).
+pub fn suggest_voice(
+    voices: &[Voice],
+    language_tag: Option<&str>,
+    current: Option<&str>,
+) -> Option<String> {
+    let language = language_for_tag(language_tag?)?;
+    let mut matching: Vec<&Voice> = voices.iter().filter(|v| v.language == language).collect();
+    matching.sort_by(|a, b| a.id.cmp(&b.id));
+    if let Some(current) = current {
+        if matching.iter().any(|voice| voice.id == current) {
+            return None;
+        }
+    }
+    matching.first().map(|voice| voice.id.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn voice(id: &str, language: &str) -> Voice {
+        Voice {
+            id: id.into(),
+            language: language.into(),
+            name: id.split('/').nth(1).unwrap_or(id).into(),
+            path: PathBuf::from(id),
+        }
+    }
+
+    #[test]
+    fn book_language_suggests_matching_installed_voice() {
+        let voices = vec![
+            voice("german/juergen", "german"),
+            voice("english/anna", "english"),
+            voice("english/alba", "english"),
+        ];
+        assert_eq!(language_for_tag("de-DE"), Some("german"));
+        assert_eq!(language_for_tag(" EN_us "), Some("english"));
+        assert_eq!(language_for_tag("fr-FR"), None);
+        assert_eq!(language_for_tag(""), None);
+        // First matching voice by id, unless the current voice already fits.
+        assert_eq!(
+            suggest_voice(&voices, Some("en-GB"), None).as_deref(),
+            Some("english/alba")
+        );
+        assert_eq!(
+            suggest_voice(&voices, Some("en-US"), Some("english/anna")),
+            None
+        );
+        assert_eq!(
+            suggest_voice(&voices, Some("de"), Some("english/alba")).as_deref(),
+            Some("german/juergen")
+        );
+        // Unknown language or no installed voice for it keeps the current one.
+        assert_eq!(suggest_voice(&voices, Some("fr"), None), None);
+        assert_eq!(suggest_voice(&[], Some("de"), None), None);
+        assert_eq!(suggest_voice(&voices, None, None), None);
+        // Only voices of the book language are suggested.
+        let only_english = vec![voice("english/alba", "english")];
+        assert_eq!(suggest_voice(&only_english, Some("de"), None), None);
+    }
 
     const LFS_POINTER_TEXT: &[u8] =
         b"version https://git-lfs.github.com/spec/v1\noid sha256:deadbeef\nsize 1234\n";

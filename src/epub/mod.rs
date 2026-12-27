@@ -60,6 +60,7 @@ pub(crate) use xml::decode_text;
 /// thread calls them.
 #[derive(Clone)]
 pub struct EpubBook {
+    language: Option<String>,
     bytes: Arc<[u8]>,
     index: BookIndex,
     limits: Limits,
@@ -80,8 +81,13 @@ impl EpubBook {
 
     fn open_bytes_with_limits(bytes: Vec<u8>, limits: Limits) -> Result<Self, ReaderError> {
         let id = sha256_hex(&bytes);
-        let (index, media_types) = opf::build_index(id, &bytes, limits)?;
+        let opf::PackageIndex {
+            index,
+            language,
+            media_types,
+        } = opf::build_index(id, &bytes, limits)?;
         Ok(Self {
+            language,
             bytes: Arc::from(bytes),
             index,
             limits,
@@ -91,6 +97,11 @@ impl EpubBook {
 
     pub fn index(&self) -> &BookIndex {
         &self.index
+    }
+
+    /// First language tag declared by the publisher, including regional suffixes.
+    pub fn language(&self) -> Option<&str> {
+        self.language.as_deref()
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
@@ -176,5 +187,65 @@ fn guess_media_type(path: &str) -> &'static str {
         Some("webp") => "image/webp",
         Some("svg") => "image/svg+xml",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use std::io::{Cursor, Write};
+
+    use zip::write::SimpleFileOptions;
+    use zip::ZipWriter;
+
+    use super::*;
+
+    fn book_with_languages(languages: &[&str]) -> Vec<u8> {
+        let elements: String = languages
+            .iter()
+            .map(|language| format!("<dc:language>{language}</dc:language>"))
+            .collect();
+        let opf = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="id">urn:uuid:test</dc:identifier>
+    <dc:title>Sprache</dc:title>
+    {elements}
+  </metadata>
+  <manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="ch1"/></spine>
+</package>"#
+        );
+        let container = r#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#;
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            for (name, content) in [
+                ("mimetype", "application/epub+zip"),
+                ("META-INF/container.xml", container),
+                ("content.opf", opf.as_str()),
+                ("ch1.xhtml", "<html><body><p>Text</p></body></html>"),
+            ] {
+                zip.start_file(name, SimpleFileOptions::default()).unwrap();
+                zip.write_all(content.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn language_returns_first_non_empty_dc_language_with_region() {
+        let book = EpubBook::open_bytes(book_with_languages(&["  ", " de-DE "])).unwrap();
+        assert_eq!(book.language(), Some("de-DE"));
+
+        let english = EpubBook::open_bytes(book_with_languages(&["en-US"])).unwrap();
+        assert_eq!(english.language(), Some("en-US"));
+
+        let missing = EpubBook::open_bytes(book_with_languages(&[])).unwrap();
+        assert_eq!(missing.language(), None);
     }
 }
