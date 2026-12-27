@@ -9,9 +9,10 @@ use eframe::egui::{
 };
 
 use crate::model::{
-    Action, LanguagePref, Preferences, ReadingFont, ThemePref, COLUMN_WIDTH_MAX, COLUMN_WIDTH_MIN,
-    COVER_WIDTH_MAX, COVER_WIDTH_MIN, FONT_SIZE_MAX, FONT_SIZE_MIN, LINE_HEIGHT_MAX,
-    LINE_HEIGHT_MIN, MARGIN_MAX, MARGIN_MIN,
+    Action, LanguagePref, Preferences, ReadingFont, ReadingMode, ThemePref, AUTO_SCROLL_SPEED_MAX,
+    AUTO_SCROLL_SPEED_MIN, COLUMN_WIDTH_MAX, COLUMN_WIDTH_MIN, COVER_WIDTH_MAX, COVER_WIDTH_MIN,
+    FONT_SIZE_MAX, FONT_SIZE_MIN, LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX,
+    LINE_HEIGHT_MIN, MARGIN_MAX, MARGIN_MIN, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN,
 };
 use crate::platform::{I18n, Palette};
 
@@ -73,6 +74,24 @@ pub(crate) fn format_line_height(i18n: &I18n, value: f64) -> String {
 pub(crate) fn format_px(i18n: &I18n, value: f64) -> String {
     let text = format!("{}", value.round() as i32);
     i18n.tr_args("settings.px_value", &[("value", &text)])
+}
+
+/// Format a paragraph spacing multiplier (`settings.paragraph_spacing_value`).
+pub(crate) fn format_paragraph_spacing(i18n: &I18n, value: f64) -> String {
+    let text = format!("{value:.2}");
+    i18n.tr_args("settings.paragraph_spacing_value", &[("value", &text)])
+}
+
+/// Format a letter spacing value (`settings.letter_spacing_value`).
+pub(crate) fn format_letter_spacing(i18n: &I18n, value: f64) -> String {
+    let text = format!("{value:.1}");
+    i18n.tr_args("settings.letter_spacing_value", &[("value", &text)])
+}
+
+/// Format an auto-scroll speed (`settings.auto_scroll_speed_value`).
+pub(crate) fn format_auto_scroll_speed(i18n: &I18n, value: f64) -> String {
+    let text = format!("{}", value.round() as i32);
+    i18n.tr_args("settings.auto_scroll_speed_value", &[("value", &text)])
 }
 
 /// Parse a typed slider value such as `"20 pt"`, `"1.50×"` or `"720 px"`.
@@ -526,6 +545,8 @@ fn appearance_controls(
         theme,
         language,
         highlight_rgb,
+        reader_bg_rgb,
+        reader_text_rgb,
         ..
     } = prefs;
     panel(ui, palette, |ui| {
@@ -539,6 +560,103 @@ fn appearance_controls(
     });
     ui.add_space(12.0);
     highlight_panel(ui, highlight_rgb, i18n, palette, chrome);
+    ui.add_space(12.0);
+    reader_colors_panel(ui, reader_bg_rgb, reader_text_rgb, i18n, palette);
+}
+
+/// Custom text and background colours for the reading surface only, with a
+/// live preview using the same contrast correction as the reader.
+fn reader_colors_panel(
+    ui: &mut Ui,
+    reader_bg_rgb: &mut Option<[u8; 3]>,
+    reader_text_rgb: &mut Option<[u8; 3]>,
+    i18n: &I18n,
+    palette: &Palette,
+) {
+    panel(ui, palette, |ui| {
+        panel_title(ui, &i18n.tr("settings.reader_colors"), palette);
+        wrapped_label(
+            ui,
+            &i18n.tr("settings.reader_colors_hint"),
+            palette.muted,
+            false,
+        );
+        ui.add_space(4.0);
+        let default_bg = [palette.bg.r(), palette.bg.g(), palette.bg.b()];
+        let default_text = [palette.text.r(), palette.text.g(), palette.text.b()];
+        reader_color_row(
+            ui,
+            palette,
+            i18n,
+            "settings.reader_bg_default",
+            &i18n.tr("settings.reader_bg"),
+            reader_bg_rgb,
+            default_bg,
+        );
+        reader_color_row(
+            ui,
+            palette,
+            i18n,
+            "settings.reader_text_default",
+            &i18n.tr("settings.reader_text"),
+            reader_text_rgb,
+            default_text,
+        );
+        ui.add_space(6.0);
+        ui.add(
+            Label::new(
+                RichText::new(i18n.tr("settings.highlight_preview"))
+                    .size(13.0)
+                    .color(palette.muted),
+            )
+            .selectable(false),
+        );
+        let preview = palette.with_reader_colors(*reader_bg_rgb, *reader_text_rgb);
+        Frame::new()
+            .fill(preview.bg)
+            .stroke(Stroke::new(1.0, preview.border))
+            .corner_radius(8)
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.add(
+                    Label::new(
+                        RichText::new(i18n.tr("settings.highlight_preview_sentence"))
+                            .size(17.0)
+                            .color(preview.text),
+                    )
+                    .selectable(false),
+                );
+            });
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reader_color_row(
+    ui: &mut Ui,
+    palette: &Palette,
+    i18n: &I18n,
+    id: &str,
+    label: &str,
+    value: &mut Option<[u8; 3]>,
+    default_rgb: [u8; 3],
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        ui.add(Label::new(RichText::new(label).color(palette.text)).selectable(false));
+        let default_label = i18n.tr(id);
+        if choice_button(ui, palette, id, &default_label, value.is_none()) {
+            *value = None;
+        }
+        let mut rgb = value.unwrap_or(default_rgb);
+        let picker = ui.color_edit_button_srgb(&mut rgb);
+        let picker = picker.on_hover_text(label);
+        if picker.changed() {
+            *value = Some(rgb);
+        }
+        let hex = format_hex_color(value.unwrap_or(default_rgb));
+        ui.add(Label::new(RichText::new(hex).size(12.5).color(palette.muted)).selectable(false));
+    });
 }
 
 /// Shared highlight colour: colour picker, direct hex input, "Theme default"
@@ -681,15 +799,18 @@ fn highlight_panel(
 }
 
 fn theme_swatches(ui: &mut Ui, theme: &mut ThemePref, i18n: &I18n, palette: &Palette) {
-    const OPTIONS: [(ThemePref, &str); 4] = [
+    const OPTIONS: [(ThemePref, &str); 5] = [
         (ThemePref::System, "settings.theme.system"),
         (ThemePref::Light, "settings.theme.light"),
         (ThemePref::Dark, "settings.theme.dark"),
         (ThemePref::Oled, "settings.theme.oled"),
+        (ThemePref::Sepia, "settings.theme.sepia"),
     ];
     let gap = 10.0;
     let avail = ui.available_width().max(1.0);
-    let cols = if avail >= 420.0 {
+    let cols = if avail >= 560.0 {
+        5
+    } else if avail >= 420.0 {
         4
     } else if avail >= 300.0 {
         3
@@ -798,6 +919,7 @@ fn paint_swatch_preview(painter: &Painter, rect: Rect, value: ThemePref) {
         ThemePref::Light => paint_mini_page(painter, rect, &Palette::light()),
         ThemePref::Dark => paint_mini_page(painter, rect, &Palette::dark()),
         ThemePref::Oled => paint_mini_page(painter, rect, &Palette::oled()),
+        ThemePref::Sepia => paint_mini_page(painter, rect, &Palette::sepia()),
     }
 }
 
@@ -1007,6 +1129,95 @@ fn typography_controls(
             prefs.cover_width = cover_width as f32;
         }
     });
+
+    ui.add_space(12.0);
+    panel(ui, palette, |ui| {
+        panel_title(ui, &i18n.tr("settings.text_layout"), palette);
+        ui.checkbox(&mut prefs.justify, i18n.tr("settings.justify"));
+        ui.checkbox(&mut prefs.hyphenation, i18n.tr("settings.hyphenation"));
+
+        // Paragraph spacing, 0.5..=2.5 in 0.05 steps.
+        let spacing_label = ui.label(i18n.tr("settings.paragraph_spacing"));
+        let mut spacing = f64::from(prefs.paragraph_spacing);
+        let resp = ui
+            .add(
+                Slider::new(
+                    &mut spacing,
+                    f64::from(PARAGRAPH_SPACING_MIN)..=f64::from(PARAGRAPH_SPACING_MAX),
+                )
+                .step_by(0.05)
+                .custom_formatter(|n, _| format_paragraph_spacing(i18n, n))
+                .custom_parser(parse_leading_number),
+            )
+            .labelled_by(spacing_label.id);
+        if resp.changed() {
+            prefs.paragraph_spacing = (((spacing * 20.0).round() / 20.0) as f32)
+                .clamp(PARAGRAPH_SPACING_MIN, PARAGRAPH_SPACING_MAX);
+        }
+
+        // Extra letter spacing, 0.0..=4.0 in 0.1 steps.
+        let letter_label = ui.label(i18n.tr("settings.letter_spacing"));
+        let mut letter = f64::from(prefs.letter_spacing);
+        let resp = ui
+            .add(
+                Slider::new(
+                    &mut letter,
+                    f64::from(LETTER_SPACING_MIN)..=f64::from(LETTER_SPACING_MAX),
+                )
+                .step_by(0.1)
+                .custom_formatter(|n, _| format_letter_spacing(i18n, n))
+                .custom_parser(parse_leading_number),
+            )
+            .labelled_by(letter_label.id);
+        if resp.changed() {
+            prefs.letter_spacing = (((letter * 10.0).round() / 10.0) as f32)
+                .clamp(LETTER_SPACING_MIN, LETTER_SPACING_MAX);
+        }
+    });
+
+    ui.add_space(12.0);
+    panel(ui, palette, |ui| {
+        panel_title(ui, &i18n.tr("settings.reading_mode"), palette);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (mode, key) in [
+                (ReadingMode::Scroll, "settings.mode.scroll"),
+                (ReadingMode::SinglePage, "settings.mode.single"),
+                (ReadingMode::DoublePage, "settings.mode.double"),
+            ] {
+                let label = i18n.tr(key);
+                if choice_button(ui, palette, key, &label, prefs.reading_mode == mode) {
+                    prefs.reading_mode = mode;
+                }
+            }
+        });
+        ui.add_space(6.0);
+        let scroll_mode = prefs.reading_mode == ReadingMode::Scroll;
+        ui.add_enabled(
+            scroll_mode,
+            egui::Checkbox::new(&mut prefs.auto_scroll, i18n.tr("settings.auto_scroll")),
+        );
+        let auto_label = ui.label(i18n.tr("settings.auto_scroll_speed"));
+        let mut speed = prefs.auto_scroll_speed.round() as i32;
+        let resp = ui
+            .add_enabled(
+                scroll_mode && prefs.auto_scroll,
+                Slider::new(
+                    &mut speed,
+                    AUTO_SCROLL_SPEED_MIN as i32..=AUTO_SCROLL_SPEED_MAX as i32,
+                )
+                .step_by(5.0)
+                .custom_formatter(|n, _| format_auto_scroll_speed(i18n, n))
+                .custom_parser(parse_leading_number),
+            )
+            .labelled_by(auto_label.id);
+        if resp.changed() {
+            prefs.auto_scroll_speed = speed as f32;
+        }
+    });
+
+    ui.add_space(4.0);
+    wrapped_label(ui, &i18n.tr("settings.profile_hint"), palette.muted, false);
 }
 
 #[cfg(test)]
@@ -1316,5 +1527,126 @@ mod tests {
             ),
             "Already used by Toggle contents"
         );
+    }
+
+    #[test]
+    fn formats_typography_and_auto_scroll_values() {
+        let en = I18n::load(LanguagePref::En, Language::En);
+        assert_eq!(format_paragraph_spacing(&en, 1.0), "1.00×");
+        assert_eq!(format_paragraph_spacing(&en, 1.35), "1.35×");
+        assert_eq!(format_letter_spacing(&en, 0.5), "0.5 px");
+        assert_eq!(format_letter_spacing(&en, 2.0), "2.0 px");
+        assert_eq!(format_auto_scroll_speed(&en, 40.0), "40 px/s");
+        assert_eq!(
+            parse_leading_number(&format_paragraph_spacing(&en, 1.25)),
+            Some(1.25)
+        );
+        assert_eq!(
+            parse_leading_number(&format_letter_spacing(&en, 1.5)),
+            Some(1.5)
+        );
+        assert_eq!(
+            parse_leading_number(&format_auto_scroll_speed(&en, 120.0)),
+            Some(120.0)
+        );
+        for (pref, code) in [
+            (LanguagePref::De, "de"),
+            (LanguagePref::Fr, "fr"),
+            (LanguagePref::Es, "es"),
+        ] {
+            let i18n = I18n::load(pref, Language::En);
+            let paragraph = format_paragraph_spacing(&i18n, 1.35);
+            let letter = format_letter_spacing(&i18n, 0.5);
+            let speed = format_auto_scroll_speed(&i18n, 40.0);
+            assert!(paragraph.contains("1.35"), "{code}: {paragraph}");
+            assert!(letter.contains("0.5"), "{code}: {letter}");
+            assert!(speed.contains("40"), "{code}: {speed}");
+            assert!(!paragraph.contains('{'), "{code}: {paragraph}");
+            assert!(!letter.contains('{'), "{code}: {letter}");
+            assert!(!speed.contains('{'), "{code}: {speed}");
+        }
+    }
+
+    #[test]
+    fn typography_mode_and_book_colour_controls_render_in_all_languages() {
+        let fonts = vec!["Arial".to_owned()];
+        let keys = [
+            "settings.theme.sepia",
+            "settings.reader_colors",
+            "settings.reader_colors_hint",
+            "settings.reader_bg",
+            "settings.reader_text",
+            "settings.reader_bg_default",
+            "settings.reader_text_default",
+            "settings.text_layout",
+            "settings.justify",
+            "settings.hyphenation",
+            "settings.paragraph_spacing",
+            "settings.letter_spacing",
+            "settings.reading_mode",
+            "settings.mode.scroll",
+            "settings.mode.single",
+            "settings.mode.double",
+            "settings.auto_scroll",
+            "settings.auto_scroll_speed",
+            "settings.profile_hint",
+        ];
+        for language in [Language::En, Language::De, Language::Fr, Language::Es] {
+            for width in [900.0_f32, 400.0] {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let i18n = I18n::load(LanguagePref::System, language);
+                let palette = Palette::light();
+                palette.apply(&ctx);
+                let mut prefs = Preferences::default();
+                let mut chrome = Chrome::new();
+                let mut labels = Vec::new();
+                for _ in 0..2 {
+                    let raw = RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            Pos2::ZERO,
+                            egui::vec2(width, 4000.0),
+                        )),
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(raw, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            typography_controls(ui, &mut prefs, &i18n, &palette, &fonts);
+                            appearance_controls(ui, &mut prefs, &i18n, &palette, &mut chrome);
+                        });
+                    });
+                    out.textures_delta.clear();
+                    if let Some(update) = &out.platform_output.accesskit_update {
+                        for (_, node) in &update.nodes {
+                            if let Some(label) = node.label() {
+                                labels.push(label.to_owned());
+                            }
+                            if let Some(value) = node.value() {
+                                labels.push(value.to_owned());
+                            }
+                            if let Some(rect) = node.bounds() {
+                                let ppp = ctx.pixels_per_point() as f64;
+                                assert!(
+                                    rect.x0 / ppp >= -1.0 && rect.x1 / ppp <= width as f64 + 1.0,
+                                    "{} at width {width}: {:?} exceeds bounds {rect:?}",
+                                    language.code(),
+                                    node.label()
+                                );
+                            }
+                        }
+                    }
+                }
+                assert_eq!(prefs, Preferences::default(), "rendering keeps defaults");
+                for key in keys {
+                    let text = i18n.tr(key);
+                    assert_ne!(text, key, "{}: missing {key}", language.code());
+                    assert!(
+                        labels.iter().any(|label| label == &text),
+                        "{} at width {width}: {key} ({text}) not rendered",
+                        language.code()
+                    );
+                }
+            }
+        }
     }
 }

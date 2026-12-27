@@ -8,7 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ErrorKind, Preferences, ReaderError, ReadingPosition, SETTINGS_VERSION};
+use crate::model::{
+    ErrorKind, Preferences, ReaderError, ReadingPosition, ReadingProfile, SETTINGS_VERSION,
+};
 
 /// Longest accepted bookmark name in Unicode scalar values.
 pub const BOOKMARK_NAME_MAX: usize = 120;
@@ -79,6 +81,8 @@ pub struct AppData {
     pub book_voices: BTreeMap<String, String>,
     /// Last sentence heard per book (for resuming after a restart).
     pub speech_positions: BTreeMap<String, ReadingPosition>,
+    /// Typography, layout, reading-mode and colour profile per book id.
+    pub reading_profiles: BTreeMap<String, ReadingProfile>,
 }
 
 impl Default for AppData {
@@ -90,6 +94,7 @@ impl Default for AppData {
             bookmarks: BTreeMap::new(),
             book_voices: BTreeMap::new(),
             speech_positions: BTreeMap::new(),
+            reading_profiles: BTreeMap::new(),
         }
     }
 }
@@ -121,6 +126,11 @@ impl AppData {
         });
         self.speech_positions
             .retain(|key, pos| valid_position(key, pos));
+        self.reading_profiles
+            .retain(|book, _| !book.trim().is_empty() && !book.contains('\0'));
+        for profile in self.reading_profiles.values_mut() {
+            profile.sanitize();
+        }
     }
 }
 
@@ -1166,6 +1176,67 @@ mod tests {
             data.speech_positions.get("book-a"),
             Some(&sample_position("book-a", "ch1.xhtml", 2, 5))
         );
+
+        let after = data.clone();
+        data.sanitize();
+        assert_eq!(data, after, "sanitize must be idempotent");
+    }
+
+    #[test]
+    fn book_reading_profiles_roundtrip_and_sanitize() {
+        let dir = TestDir::new("profiles");
+        let mut storage = Storage::with_paths(&dir.exe_dir(), Some(&dir.config_root()));
+        let mut data = AppData::default();
+        let profile = ReadingProfile {
+            reading_mode: crate::model::ReadingMode::DoublePage,
+            font_size: 26.0,
+            justify: true,
+            hyphenation: true,
+            paragraph_spacing: 1.4,
+            letter_spacing: 0.6,
+            margin: 40.0,
+            reader_bg_rgb: Some([0x10, 0x14, 0x18]),
+            reader_text_rgb: Some([0xE0, 0xC0, 0x80]),
+            ..ReadingProfile::default()
+        };
+        data.reading_profiles
+            .insert("book-a".into(), profile.clone());
+        data.reading_profiles
+            .insert("  ".into(), ReadingProfile::default());
+        data.reading_profiles.insert(
+            "book-b".into(),
+            ReadingProfile {
+                font_size: 999.0,
+                paragraph_spacing: -4.0,
+                ..ReadingProfile::default()
+            },
+        );
+        data.sanitize();
+        assert!(!data.reading_profiles.contains_key("  "));
+        assert_eq!(data.reading_profiles["book-a"], profile);
+        assert_eq!(
+            data.reading_profiles["book-b"].font_size,
+            crate::model::FONT_SIZE_MAX
+        );
+        assert_eq!(
+            data.reading_profiles["book-b"].paragraph_spacing,
+            crate::model::PARAGRAPH_SPACING_MIN
+        );
+        // Global preferences are untouched by stored profiles.
+        assert_eq!(data.preferences, Preferences::default());
+
+        storage.save(&data).unwrap();
+        let loaded = storage.load();
+        assert_eq!(loaded.reading_profiles["book-a"], profile);
+        assert_eq!(
+            loaded.reading_profiles["book-b"],
+            data.reading_profiles["book-b"]
+        );
+        assert_eq!(loaded.preferences, Preferences::default());
+
+        // Older files without profiles load with an empty map.
+        let legacy: AppData = serde_json::from_str(r#"{"version":1,"preferences":{}}"#).unwrap();
+        assert!(legacy.reading_profiles.is_empty());
 
         let after = data.clone();
         data.sanitize();

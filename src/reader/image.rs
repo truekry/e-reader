@@ -8,6 +8,59 @@ use std::io::Cursor;
 
 use crate::model::ReaderError;
 
+/// Render on the chapter worker. SVG references must never access the host filesystem.
+pub(crate) fn svg_png(bytes: &[u8]) -> Result<Vec<u8>, ReaderError> {
+    use resvg::{tiny_skia, usvg};
+    let invalid = || ReaderError::invalid_image("SVG");
+    if bytes.len() > 2 * 1024 * 1024 {
+        return Err(invalid());
+    }
+    // Accept plain SVG only: nested gzip streams and DTD entities are not needed
+    // for book illustrations and could bypass the input limit.
+    let svg = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    if svg.to_ascii_lowercase().contains("<!doctype") {
+        return Err(invalid());
+    }
+    let mut resolvers = usvg::Resolvers::default();
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
+    resolvers.image_href.resolve_data = Box::new(|_, _, _, _| None);
+    let options = usvg::Options {
+        max_depth: 64,
+        ..usvg::Options::default()
+    };
+    let tree = usvg::Tree::from_str(svg, &options, &resolvers).map_err(|_| invalid())?;
+    let size = tree.size().to_int_size();
+    let (w, h) = (size.width(), size.height());
+    if w > MAX_IMAGE_SIDE || h > MAX_IMAGE_SIDE || u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
+        return Err(invalid());
+    }
+    let mut pixmap = tiny_skia::Pixmap::new(w, h).ok_or_else(invalid)?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    let mut png = Vec::new();
+    let mut rgba = pixmap.take();
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3] as u16;
+        if alpha > 0 && alpha < 255 {
+            for value in &mut pixel[..3] {
+                *value = ((*value as u16 * 255) / alpha) as u8;
+            }
+        }
+    }
+    image::ImageEncoder::write_image(
+        image::codecs::png::PngEncoder::new(&mut png),
+        &rgba,
+        w,
+        h,
+        image::ExtendedColorType::Rgba8,
+    )
+    .map_err(|_| invalid())?;
+    Ok(png)
+}
+
 /// Maximum width/height of an accepted image in pixels.
 pub(crate) const MAX_IMAGE_SIDE: u32 = 4096;
 /// Maximum number of pixels of an accepted image.
@@ -87,6 +140,33 @@ mod tests {
     use super::*;
     use crate::model::ErrorKind;
     use crate::sample::{sample_book, SAMPLE_IMAGE};
+
+    #[test]
+    fn local_svg_is_bounded() {
+        let bytes = svg_png(br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>"#).unwrap();
+        assert_eq!(
+            &decode_image_limited(&bytes, 4).unwrap().rgba[..4],
+            &[255, 0, 0, 255]
+        );
+        assert!(svg_png(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="9000" height="9000"/>"#
+        )
+        .is_err());
+        // External, data and recursive references never load or hang.
+        let refs = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+            <image href="file:///C:/Windows/win.ini" width="4" height="4"/>
+            <image href="data:image/png;base64,AAAA" width="4" height="4"/>
+            <use href="#loop" id="loop"/>
+        </svg>"##;
+        assert!(svg_png(refs).is_ok());
+        let deep = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">{}{}</svg>"#,
+            "<g>".repeat(80),
+            "</g>".repeat(80)
+        );
+        assert!(svg_png(deep.as_bytes()).is_err());
+        assert!(svg_png(b"<!DOCTYPE svg [<!ENTITY a 'x'>]><svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>").is_err());
+    }
 
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc = 0xFFFF_FFFFu32;

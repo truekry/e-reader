@@ -104,6 +104,21 @@ impl EpubBook {
         self.language.as_deref()
     }
 
+    pub(crate) fn font_paths(&self) -> Vec<&str> {
+        let mut paths: Vec<_> = self
+            .media_types
+            .keys()
+            .map(String::as_str)
+            .filter(|p| {
+                p.rsplit_once('.').is_some_and(|(_, ext)| {
+                    ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf")
+                })
+            })
+            .collect();
+        paths.sort_unstable();
+        paths
+    }
+
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }

@@ -635,7 +635,7 @@ All keys currently in `assets/i18n/en.json` must exist in en/de/fr/es:
   the test sentence at 120 Unicode scalar values, including paste; umlauts
   count as one character.
 
-## 0.8.0 notes (current)
+## 0.8.0 notes
 
 - **Speech rate:** `Preferences.speech_rate` (default 1.0, `SPEECH_RATE_MIN = 0.5`,
   `SPEECH_RATE_MAX = 2.0`, sanitized to 0.05 steps; non-finite falls back to
@@ -731,6 +731,198 @@ All keys currently in `assets/i18n/en.json` must exist in en/de/fr/es:
   engine/dependency); details in [WINDOWS-STIMMEN.md](WINDOWS-STIMMEN.md).
 - **Still open:** 0.8.0 feature check marks and test protocol are tracked
   separately; do not infer test status from these interface notes.
+
+## 0.9.0 notes (current)
+
+- **Shared model (`src/model.rs`):** `ThemePref::Sepia` and
+  `ThemeMode::Sepia`; `ReadingMode { Scroll, SinglePage, DoublePage }`
+  (default `Scroll`). `Preferences` adds `reading_mode`, `justify`,
+  `hyphenation`, `paragraph_spacing` (default 1.0, 0.5..=2.5 in 0.05 steps),
+  `letter_spacing` (default 0.0, 0.0..=4.0 in 0.1 steps), `auto_scroll`
+  (default false), `auto_scroll_speed` (default 40, 10..=300 rounded),
+  `reader_bg_rgb` and `reader_text_rgb` (`Option<[u8; 3]>`). All fields use
+  `#[serde(default)]`; `sanitize()` clamps and rounds them.
+  `ReadingProfile` holds only `reading_mode`, `reading_font`, `system_font`,
+  `font_size`, `line_height`, `max_column_width`, `margin`, `justify`,
+  `hyphenation`, `paragraph_spacing`, `letter_spacing`, `reader_bg_rgb`,
+  `reader_text_rgb`, with `from_preferences`, `apply_to`, `Default` and
+  `sanitize`; it never contains theme, voice/speech, auto-scroll or shortcut
+  settings. `ShortcutCommand` gains `GoTo`, `Back`, `Forward` (`ALL` is now 24
+  entries); defaults are Ctrl+G, Alt+Shift+Left, Alt+Shift+Right. Alt+Left/Right
+  stay `PrevChapter`/`NextChapter`. Old 0.8 shortcut entries are kept and
+  missing new commands get their defaults; an already occupied key keeps its
+  existing binding and leaves the new command unbound.
+- **Settings/state (`src/settings/mod.rs`):** `AppData.reading_profiles:
+  BTreeMap<String, ReadingProfile>` is persisted in `state.json`; schema
+  `version` remains 1, missing `reading_profiles` loads empty, and `sanitize()`
+  drops invalid book keys and sanitizes each profile. Deleting a book removes
+  its profile, book voice and speech position. `pronunciation.json` remains
+  separate and unchanged.
+- **Profile lifecycle (`src/app.rs`):** `current_preferences()` starts from
+  the global `data.preferences` and overlays the open book's profile (and
+  active book voice) for UI/reader use. `apply_preferences_with` always keeps
+  the global preferences free of per-book reading values; with an open book it
+  writes the reading fields into that book's `ReadingProfile`, without a book
+  it updates global preferences. `apply_book_profile(book_id)` creates a
+  profile from current global preferences on first open and invalidates layout;
+  it does not change global preferences or other books. `ResetPreferences`
+  removes the open book's profile and applies defaults while other profiles
+  remain. `ReaderApp` owns `nav: navigation::Navigation`, reset on book close.
+  Esc closes image zoom, footnote popup and Go-to dialog before other layers;
+  restoring focus to `chapter::document_id()`.
+- **Navigation (`src/app/navigation.rs`):** `Navigation` stores `back`/
+  `forward` stacks (max 256 entries), `regular` first regular position and
+  Go-to dialog state. `remember_jump()` records the current position before
+  jumps: `Action::Jump` (TOC/internal links), `chrome.destination`
+  (search/bookmark), progress-bar/dialog jumps and footnote Go to. New jumps
+  clear `forward`; `navigate(forward)` moves between stacks;
+  `resume_regular()` returns to `regular` and clears both stacks. History is
+  in-memory per open book, not persisted. `open_navigation()` opens the Go-to
+  dialog; dialog controls are `nav.back` (enabled when back non-empty),
+  `nav.forward`, `nav.resume` (enabled when `regular` exists), chapter
+  `DragValue` 1..=chapter count (labelled by `nav.chapter`) and percent slider
+  0..=100 (labelled by `nav.percent`, disabled until count worker delivers),
+  followed by the full progress summary lines. `Navigation::start(book, ctx)`
+  computes cumulative chapter word counts on a worker from parsed
+  `block.plain_text` `split_whitespace`, each chapter at least 1 word;
+  `progress(chapter, fraction) -> Option<(f32, usize, usize)>` returns weighted
+  fraction, words left in chapter and words left in book;
+  `destination(fraction)` maps a weighted fraction back to
+  `(chapter, local_fraction)`. `progress` returns `None` until counts are
+  ready. The clickable progress strip is the bottom 6 px of the window title
+  bar (`Panel::top("titlebar")`, not under the menu/header bar; an open Go-to
+  dialog, footnote or zoom hides/blocks it and the surrounding controls):
+  primary click seeks to that weighted fraction (or opens Go-to if counts are
+  not ready), secondary click opens Go-to; hover tooltip joins the full summary
+  lines and accessibility label is `nav.go`.
+  `progress_summary_lines(chapter_idx, chapter_count, chapter_progress)`
+  returns `progress.title`, `progress.chapter` (`{current}`, `{total}`) with
+  optional `progress.percent` (`{value}`), a `nav.chapter` line and a
+  `progress.book` line; both remaining-time lines use
+  `progress.remaining_reading`/`progress.remaining_listening` (`{time}`).
+  Times come from `format_duration`: zero -> `time.minutes` with 0, positive
+  <1 min -> `time.less_than_minute`, >=60 min -> `time.hours_minutes`
+  (`{hours}`, `{minutes}`), otherwise ceil `time.minutes`; reading uses
+  220 wpm, listening 150 wpm × validated `speech_rate` (`valid_speech_rate`
+  clamps 0.5..=2.0, fallback 1.0). The same summary (chapter number,
+  percentage, chapter and book remaining times) is shown in the Go-to dialog so
+  narrow windows still expose the full details in all four languages. The
+  centered title-bar caption is shortened/omitted when width does not permit
+  (`src/app/titlebar.rs` uses `reading_minutes`/`listening_minutes`). `Ctrl+G`
+  (`GoTo`) opens the same dialog; while it is open, underlying header,
+  shortcuts and strip are blocked.
+- **Footnotes (`src/app/navigation.rs`, `src/reader/parse.rs`):** local anchor
+  `<a>` links with `type` token `noteref` (local XML name strips `epub:`) or
+  `role="doc-noteref"` become `LinkTarget::Footnote(Target)`; other internal
+  links stay `LinkTarget::Internal`, external links `LinkTarget::External`.
+  Clicking a footnote emits `ReaderView.footnote`/`take_footnote()` without
+  navigating. `show_footnote(target)` loads the target chapter on a worker,
+  extracts `footnote_excerpt` = clicked anchor block's `plain_text` and shows a
+  modal (placeholder until delivered) with strong title `footnote.title`,
+  `nav.go` (jump, records history) and `notice.dismiss` buttons; Esc/dismiss
+  closes and restores document focus. The channel is polled only while no text
+  is available; an already shown excerpt is never overwritten by a disconnect
+  or late error. Missing chapter/anchor or a failed load shows the dedicated
+  `footnote.missing` text (not the generic `notice.anchor_missing`), so the
+  popup remains stable.
+- **Reader fonts (`src/epub/mod.rs`, `src/reader/fonts.rs`):**
+  `EpubBook::font_paths()` returns sorted local `.ttf`/`.otf` manifest paths.
+  `reader::fonts::book_font(&book) -> Option<SystemFont>` consumes at most 8
+  files and 16 MiB total, validates faces via `fontfile::validate_face`,
+  requires a regular face and matches bold/italic faces of the same family;
+  missing faces reuse regular, missing italic sets `synthetic_italic`. An
+  obfuscated/invalid font is skipped. `load_reading_font` precedence: chosen
+  manual `system_font` → book embedded font (only when no manual font is
+  chosen or the manual one fails to load, with `settings.font_missing`) →
+  built-in serif. `EpubBook::resource` media type `image/svg+xml` is rendered
+  through `reader::svg_png` on the chapter worker.
+- **Reader images (`src/reader/image.rs`, `src/reader/view.rs`):**
+  `svg_png(bytes) -> Result<Vec<u8>, ReaderError>` uses resvg/usvg with max
+  2 MiB input, rejects non-UTF-8 and `<!doctype`, disables `image_href`
+  string/data resolvers, limits tree depth to 64, checks side/pixels after
+  sizing and returns PNG; decoded SVG obeys existing `MAX_IMAGE_SIDE = 4096`
+  and `MAX_IMAGE_PIXELS = 8_000_000` limits. Local PNG/JPEG limits remain.
+  At most `MAX_IMAGES_PER_CHAPTER = 24` images are loaded per chapter
+  (`src/app.rs`). `ReaderView.zoom: Option<(TextureId, Vec2)>` opens on primary
+  click on an image (cursor ZoomIn) and paints `show_image_zoom` on the
+  foreground layer fit inside the window with 24 px padding. Esc or a primary
+  click on the reading surface closes it (`close_image`); the click is detected
+  only when its position is inside the reading rect and not covered by another
+  layer (`pointer_over_reader_at`, layer id check) and is consumed before the
+  content sees it, so no underlying link, footnote, image, page-edge turn,
+  header button or sidebar control fires (no click-through). Clicks on other
+  layers neither close the zoom nor pass through; while zoom is open
+  `overlay_open`/`show_input=false`, the titlebar is non-interactive and wheel
+  events over the reader are removed; in paged mode wheel/edge page turns
+  additionally require the pointer over the reading surface. `ReaderTexts`
+  still carries `image_unavailable`.
+- **Reader layout/input (`src/reader/view.rs`):** `StartPosition::Fraction(f32)`
+  (clamped 0..=1, 1.0 = chapter end), `seek_fraction`, and
+  `PendingScroll::Fraction`; `ChapterLayout::page_starts(page_h)` breaks pages
+  only at row/block edges (oversized row/image gets its own page);
+  `reachable_max_scroll` depends on mode. `show_paged` renders one column or
+  two columns (`DoublePage`, spread starts on even page, `step = 2`), clips
+  each page; turn inputs are wheel, configured `PageUp/PageDown` and
+  `LineUp/LineDown`, plain Left/Right arrows in paged modes, and primary click
+  in the outer 12% band (clamped 36..96 px) of the reading area. Selection
+  drag, links, footnotes and zoom take precedence. Turning past the last page
+  or before the first sets `chapter_step`/`prev_clicked`/`next_clicked`;
+  `take_chapter_step()` returns `Some(true)` (next, start) or `Some(false)`
+  (previous, end); `step_chapter` uses `StartPosition::Fraction(1.0)` only for
+  a previous-chapter boundary turn, while header/Alt+Left/Right chapter
+  buttons still open chapter start. Auto-scroll runs only in `Scroll` mode at
+  clamped `auto_scroll_speed`, requests the next chapter at the end; the app
+  passes `reader_preferences` with `auto_scroll=false` while an overlay
+  (zoom/footnote/Go-to), speech loading before its first sentence mark, or a
+  chapter load/opening is pending, and the reader also pauses with
+  `turn_pending`/no-next, zoom, footnote, marked reading sentence, drag/pointer
+  down or focused text edit. `chapter_progress()` tracks
+  scroll/mode fraction. `ReaderView` rebuilds layout on mode/typography/colour
+  change and snaps to the page containing the first visible text position.
+- **Typography/colors (`src/reader/view.rs`, `src/platform/palette.rs`):**
+  `justify` sets `LayoutJob.justify`; `letter_spacing` maps to
+  `TextFormat::extra_letter_spacing`; `paragraph_spacing` scales
+  `space_before`/`space_after`; `hyphenation` uses `hyphen_points` heuristic
+  (Latin vowel/consonant clusters, words ≥5 alphabetic chars, skips
+  all-uppercase/acronyms/numbers), inserts synthetic hyphen + newline and keeps
+  a plain↔layout character map (`BlockOffsets`) for positions/selection/links;
+  emergency splits with at least 2 chars per side are allowed when a word does
+  not fit an empty line. `Palette::sepia()` is the warm paper palette and uses
+  light egui visuals. `Palette::with_reader_colors(bg, text)` overrides only
+  reader-surface `bg`/`text`, keeps chrome palette (`panel`, `panel_alt`,
+  `accent`, `on_accent`, `border`, status colors) and adjusts ink, muted, link
+  and selection/sentence outline for contrast (4.5:1 text, 3:1 marks; auto ink
+  targets 7:1; chosen background kept, chosen text corrected if unreadable).
+  The settings Appearance tab shows the same derived preview plus default
+  reset buttons and the Sepia swatch; Typography tab adds layout controls and
+  reading-mode/auto-scroll controls.
+- **New i18n keys (all four catalogs):** `nav.go`, `nav.back`, `nav.forward`,
+  `nav.resume`, `nav.chapter`, `nav.percent`, `nav.listen`, `nav.read`,
+  `settings.theme.sepia`, `settings.theme_default`,
+  `settings.reader_colors`, `settings.reader_colors_hint`,
+  `settings.reader_bg`, `settings.reader_text`, `settings.reader_bg_default`,
+  `settings.reader_text_default`, `settings.text_layout`,
+  `settings.justify`, `settings.hyphenation`, `settings.paragraph_spacing`,
+  `settings.paragraph_spacing_value` (`{value}`), `settings.letter_spacing`,
+  `settings.letter_spacing_value` (`{value}`), `settings.reading_mode`,
+  `settings.mode.scroll`, `settings.mode.single`, `settings.mode.double`,
+  `settings.auto_scroll`, `settings.auto_scroll_speed`,
+  `settings.auto_scroll_speed_value` (`{value}`), `settings.profile_hint`,
+  `progress.title`, `progress.chapter` (`{current}`, `{total}`),
+  `progress.book`, `progress.percent` (`{value}`),
+  `progress.remaining_reading` (`{time}`),
+  `progress.remaining_listening` (`{time}`), `time.hours_minutes`
+  (`{hours}`, `{minutes}`), `time.minutes` (`{minutes}`),
+  `time.less_than_minute`, `footnote.title`, `footnote.missing`. UI code uses
+  `nav.*`, `progress.*` (including `progress.book`), `time.*`, `footnote.*`,
+  `settings.*` and `notice.anchor_missing`; the previously listed unused
+  `image.*` keys are removed.
+- **Packaging/docs:** release notes `docs/RELEASE-0.9.0.md` and
+  `packaging/README-portable.md` describe the 0.9 behaviour in DE/EN/FR/ES;
+  `docs/EINSCHRAENKUNGEN.md` documents the updated CSS/font/SVG/table limits.
+  The ZIP still does not bundle speech models/tokenizers/voices.
+- **Still open:** 0.9.0 roadmap check marks and acceptance are tracked
+  separately; these interface notes do not claim tests or device acceptance.
 
 ## Coordination rules during parallel work
 

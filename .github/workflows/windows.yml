@@ -39,56 +39,56 @@ jobs:
         run: |
           # Testfilter je Zwischenversion (0.6-0.10, 1.0.0-alpha); ab 1.0.0-rc oder stabil >= 1.0 volle Suite.
           $targetFilters = @(
-            # 0.8 Vorlesen: Sprechtempo, Satzgrenzen, Sleep-Timer, Player
-            'tts::stretch',
-            'tts::sentence',
-            'tts::tests',
-            'tts::player',
-            # App-Integration: Wiedergabe, Kapitelwechsel, Hörposition, Buchstimme
-            'app::speech',
-            'app::tests::shelf_and_reading_page_settle_without_a_repaint_timer',
-            # Buchsprache und Stimmenvorschlag
-            'voices::tests::book_language',
-            'epub::language_tests::language_returns_first_non_empty_dc_language_with_region',
-            # Modell- und gespeicherte Daten: Tempo, Altbestand, Sanitize
-            'model::tests::preferences_defaults_and_sanitize',
-            'model::tests::highlight_and_voice_preferences_default_missing_and_roundtrip',
-            'model::tests::sanitize_drops_blank_voice_id_and_keeps_highlight',
-            'settings::tests::speech_rate_voice_and_listening_position_survive_restart_and_legacy_files',
-            'settings::tests::sanitize_drops_bad_book_voices_and_speech_positions',
-            # Leser-Auswahl und Satzmarkierung
-            'reader::view::tests::chapter_sentences_and_selection_cover_clipped_text',
-            'reader::view::tests::selection_',
-            'reader::view::tests::pointer_selection',
-            'reader::view::tests::speech_',
-            'reader::view::tests::sentence_',
-            'reader::view::tests::mark_sentence_is_cleared',
-            'reader::view::tests::marking_scrolls',
-            'reader::view::tests::scrollbar_drag',
-            'reader::view::tests::keyboard_scroll_also',
-            'reader::view::tests::overhigh_sentence',
-            'reader::view::tests::search_seek',
-            # Kontextmenü
-            'shelf::chapter::tests::context_menu',
-            # Kopfzeile/UI: Satz, Timer, Tempo, schmale Einstellungen
-            'ui::tests::header_sentence_',
-            'ui::tests::narrow_header_sleep_timer_',
-            'ui::tests::header_sleep_timer_',
-            'ui::tests::speech_rate_slider_changes_preference',
-            'ui::tests::settings_voice_dropdown_selects_and_preselects_single_voice',
-            'ui::tests::book_active_voice_matches_dropdown_warning_preview_and_global_fallback',
-            'ui::tests::header_shows_read_aloud_controls_for_each_playback_state',
-            'ui::tests::narrow_header_keeps_voice_controls_inside_the_window',
-            'ui::tests::fullscreen_stays_between_speech_and_settings_at_minimum_width',
+            # 0.9 Modelle, Leseprofile und Altbestand (serde-default, Shortcut-Konflikte)
+            'model::tests::typography_reading_mode_and_color_preferences_default_and_clamp',
+            'model::tests::reading_profile_copies_and_applies_only_reading_preferences',
+            'model::tests::preferences_json_defaults_missing_fields',
+            'model::tests::shortcut_',
+            'model::tests::update_from_0_8_keeps_keyboard_and_adds_navigation_defaults',
+            'settings::tests::book_reading_profiles_roundtrip_and_sanitize',
+            'settings::tests::missing_fields_use_serde_defaults',
+            'settings::tests::state_written_by_0_4_1_loads_saves_and_reloads',
+            # Sepia-Kontrast, gespeicherte Lesefarben und Tastenkürzel
+            'platform::palette::tests::',
+            'platform::shortcuts::tests::',
+            'ui::settings::tests::recording_assigns_clears_and_reports_conflicts',
+            'ui::shortcuts::shortcuts_tests::navigation_shortcuts_are_translated_and_fit_wide_and_narrow',
+            # App: Navigation, Titelleiste und Integration inkl. Buchwechsel/Profil
+            'app::navigation::tests::',
+            'app::titlebar::',
+            'app::tests::',
+            'app::speech::tests::speech_sentence_updates_do_not_undo_search_or_bookmark_jumps_in_chapter',
+            'app::speech::tests::selection_step_never_enters_next_chapter_and_end_stops',
+            # Leser: Layout/Modi/Umbruch/Schrift/Seiten, Auswahl/Folgen, Bilder/Zoom, Fortschritt/Auto-scroll
+            'reader::view::tests::',
+            'reader::parse::tests::table_headings_css_svg_wrappers_and_note_links',
+            'reader::parse::tests::footnote_links_need_local_target_and_keep_other_links',
+            'reader::image::tests::local_svg_is_bounded',
+            'reader::fonts::tests::book_font_uses_valid_local_faces_and_falls_back',
+            # Einstellungen, Lesekomfort und schmale Darstellung
+            'ui::settings::tests::formats_typography_and_auto_scroll_values',
+            'ui::settings::tests::typography_mode_and_book_colour_controls_render_in_all_languages',
+            'ui::tests::settings_page_edits_reset_and_closes',
             'ui::tests::settings_page_is_responsive_on_narrow_windows',
-            'ui::tests::narrow_voice_and_dictionary_pages_fit_german_labels',
+            'ui::tests::reading_comfort_controls_edit_and_render_in_every_language_when_narrow',
             # i18n: Bibliothek und Integrationstest
             'platform::i18n',
             'language_preference_and_system_language_resolution',
             'four_catalogs_produce_distinct_interface_languages',
             'catalogs_share_the_same_non_empty_key_set',
             'translations_substitute_placeholders_and_errors',
-            'missing_single_key_falls_back_to_english_then_to_the_key'
+            'missing_single_key_falls_back_to_english_then_to_the_key',
+            'reading_comfort_keys_exist_and_format_in_all_catalogs',
+            'defaults_match_the_documented_start_values',
+            'partial_state_uses_field_defaults_and_clamps_limits',
+            'save_load_roundtrip_is_atomic_and_versioned',
+            # Reader-Pipeline-Integration (Parser und View)
+            'epub2_',
+            'epub3_',
+            'parse_chapter_handles_entities_inline_ids_breaks_and_hidden_content',
+            'sample_book_inline_anchor_maps_to_reading_position',
+            'reader_view_',
+            'all_fixture_chapters_parse_consistently'
           )
           $line = Get-Content -Path Cargo.toml | Where-Object { $_ -match '^version\s*=' } | Select-Object -First 1
           if ($line -notmatch '^version\s*=\s*"([^"]+)"\s*$') { throw 'Cannot read package version from Cargo.toml' }
@@ -99,7 +99,7 @@ jobs:
           $targeted = ($version -match '^0\.(6|7|8|9|10)\.') -or ($version -match '^1\.0\.0-alpha')
           if ($targeted) {
             Write-Host "Targeted tests for $version"
-            & cargo test --locked --lib --test i18n_settings -- @targetFilters
+            & cargo test --locked --lib --test i18n_settings --test reader_pipeline -- @targetFilters
           } else {
             Write-Host "Full test suite for $version"
             & cargo test --locked

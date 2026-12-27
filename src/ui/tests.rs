@@ -11,7 +11,7 @@ use eframe::egui::{
 
 use crate::model::{
     Action, BookIndex, ChapterRef, ErrorKind, Language, LanguagePref, Notice, Preferences,
-    ReaderError, ReadingFont, Severity, Target, ThemeMode, ThemePref,
+    ReaderError, ReadingFont, ReadingMode, Severity, Target, ThemeMode, ThemePref,
 };
 use crate::platform::{I18n, Palette};
 use crate::reader::{ReaderOutput, ReaderTexts};
@@ -357,6 +357,22 @@ fn only_button<'a>(list: &'a [AkNode], label: &str) -> &'a AkNode {
     found.remove(0)
 }
 
+fn only_checkbox<'a>(list: &'a [AkNode], label: &str) -> &'a AkNode {
+    let mut found: Vec<&AkNode> = list
+        .iter()
+        .filter(|n| {
+            n.label.as_deref() == Some(label)
+                && matches!(
+                    n.role,
+                    accesskit::Role::CheckBox | accesskit::Role::RadioButton
+                )
+        })
+        .collect();
+    assert!(!found.is_empty(), "checkbox {label:?} not found");
+    assert_eq!(found.len(), 1, "checkbox {label:?} not unique");
+    found.remove(0)
+}
+
 fn only_combo(list: &[AkNode]) -> &AkNode {
     let found: Vec<&AkNode> = list
         .iter()
@@ -402,6 +418,7 @@ struct TextInfo {
     rect: Rect,
     elided: bool,
     rows: usize,
+    color: Color32,
 }
 
 fn text_shapes(shapes: &[egui::epaint::ClippedShape]) -> Vec<TextInfo> {
@@ -413,6 +430,13 @@ fn text_shapes(shapes: &[egui::epaint::ClippedShape]) -> Vec<TextInfo> {
                     rect: text.visual_bounding_rect(),
                     elided: text.galley.elided,
                     rows: text.galley.rows.len(),
+                    color: text
+                        .galley
+                        .job
+                        .sections
+                        .first()
+                        .map(|section| section.format.color)
+                        .unwrap_or(Color32::PLACEHOLDER),
                 });
             }
             Shape::Vec(inner) => {
@@ -923,7 +947,7 @@ fn single_chapter_without_toc_still_has_bookmark_access() {
 fn settings_page_edits_reset_and_closes() {
     let book = sample_book();
     let index = &book.index;
-    let mut h = Harness::new(1000.0, 720.0);
+    let mut h = Harness::new(1000.0, 1500.0);
     h.prefs.sidebar_open = false;
     let scene = Scene::reading(index, 0);
     let r = h.warm(&scene, 3);
@@ -954,8 +978,14 @@ fn settings_page_edits_reset_and_closes() {
         "Light",
         "Dark",
         "OLED",
+        "Sepia",
         "Language",
         "Deutsch",
+        "Book colors",
+        "Background",
+        "Text color",
+        "Theme background",
+        "Theme text color",
     ] {
         assert!(has_text(&list, label), "missing settings label {label:?}");
     }
@@ -1010,6 +1040,17 @@ fn settings_page_edits_reset_and_closes() {
         "Maximum column width",
         "Inner margin",
         "Cover size",
+        "Text layout",
+        "Justify text",
+        "Hyphenation",
+        "Paragraph spacing",
+        "Letter spacing",
+        "Reading mode",
+        "Scroll",
+        "Single page",
+        "Two pages",
+        "Auto-scroll",
+        "Speed",
         "Back",
         "Reset",
     ] {
@@ -1026,10 +1067,11 @@ fn settings_page_edits_reset_and_closes() {
     assert_eq!(prefs.theme, ThemePref::Dark);
     h.prefs.system_font = prefs.system_font.clone();
 
-    // Five sliders in order: font size, line height, column width, margin, cover size.
+    // Sliders in order: font size, line height, column width, margin, cover
+    // size, paragraph spacing, letter spacing and auto-scroll speed.
     let r = h.frame(Vec::new(), &scene);
     let sliders = sorted_sliders(&nodes(&r.ak, r.ppp));
-    assert_eq!(sliders.len(), 5, "expected five sliders");
+    assert_eq!(sliders.len(), 8, "expected eight sliders");
     assert_eq!(Preferences::default().cover_width, 160.0);
     let font_rect = sliders[0].rect.unwrap();
     let r = h.click(&scene, pos2(font_rect.right() - 1.0, font_rect.center().y));
@@ -1800,7 +1842,7 @@ fn settings_window_offers_oled_theme() {
 fn settings_page_is_responsive_on_narrow_windows() {
     let book = sample_book();
     let index = &book.index;
-    let mut h = Harness::new(400.0, 760.0);
+    let mut h = Harness::new(400.0, 1600.0);
     h.prefs.sidebar_open = false;
     let scene = Scene::reading(index, 0);
     let r = h.warm(&scene, 3);
@@ -1819,6 +1861,10 @@ fn settings_page_is_responsive_on_narrow_windows() {
         "Typography",
         "Keyboard shortcuts",
         "Color scheme",
+        "Sepia",
+        "Book colors",
+        "Theme background",
+        "Theme text color",
         "Language",
     ] {
         assert!(has_text(&list, label), "missing narrow label {label:?}");
@@ -1847,11 +1893,22 @@ fn settings_page_is_responsive_on_narrow_windows() {
         "Maximum column width",
         "Inner margin",
         "Cover size",
+        "Text layout",
+        "Justify text",
+        "Hyphenation",
+        "Paragraph spacing",
+        "Letter spacing",
+        "Reading mode",
+        "Scroll",
+        "Single page",
+        "Two pages",
+        "Auto-scroll",
+        "Speed",
     ] {
         assert!(has_text(&list, label), "missing narrow label {label:?}");
     }
     let sliders = sorted_sliders(&list);
-    assert_eq!(sliders.len(), 5);
+    assert_eq!(sliders.len(), 8);
     for slider in &sliders {
         let rect = slider.rect.unwrap();
         assert!(
@@ -3325,6 +3382,268 @@ fn ctrl_key_events(key: Key) -> Vec<Event> {
             },
         },
     ]
+}
+
+#[test]
+fn reading_comfort_controls_edit_and_render_in_every_language_when_narrow() {
+    let book = sample_book();
+    let index = &book.index;
+    for language in [Language::En, Language::De, Language::Fr, Language::Es] {
+        let code = language.code();
+        let i18n = I18n::load(LanguagePref::System, language);
+        let tr = |key: &str| i18n.tr(key);
+        let mut h = Harness::new(400.0, 1600.0);
+        h.i18n = i18n.clone();
+        h.prefs.sidebar_open = false;
+        let scene = Scene::reading(index, 0);
+        let _ = h.warm(&scene, 3);
+        h.chrome.open_settings();
+        let r = h.warm(&scene, 4);
+        let list = nodes(&r.ak, r.ppp);
+
+        // Appearance: Sepia swatch, reader colours and reset buttons.
+        for key in [
+            "settings.theme.sepia",
+            "settings.reader_colors",
+            "settings.reader_colors_hint",
+            "settings.reader_bg",
+            "settings.reader_text",
+            "settings.reader_bg_default",
+            "settings.reader_text_default",
+        ] {
+            let text = tr(key);
+            assert_ne!(text, key, "{code}: untranslated {key}");
+            assert!(has_text(&list, &text), "{code}: missing {text}");
+        }
+        let sepia = only_button(&list, &tr("settings.theme.sepia")).clone();
+        assert!(node_center(&sepia).x >= 0.0);
+        let r = h.click(&scene, node_center(&sepia));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from Sepia swatch");
+        assert_eq!(prefs.theme, ThemePref::Sepia, "{code}");
+        h.prefs.theme = ThemePref::Sepia;
+        h.palette = Palette::sepia();
+        h.palette.apply(&h.ctx);
+
+        // Low-contrast custom colours are corrected in the live preview.
+        let bg = [0xF0, 0xF0, 0xF0];
+        let text = [0xF8, 0xF8, 0xF8];
+        h.prefs.reader_bg_rgb = Some(bg);
+        h.prefs.reader_text_rgb = Some(text);
+        let r = h.frame(Vec::new(), &scene);
+        let expected = Palette::sepia().with_reader_colors(Some(bg), Some(text));
+        assert_ne!(
+            expected.text,
+            Color32::from_rgb(text[0], text[1], text[2]),
+            "{code}: contrast correction must darken the text"
+        );
+        let shapes = text_shapes(&r.shapes);
+        let sentence = tr("settings.highlight_preview_sentence");
+        assert!(
+            shapes
+                .iter()
+                .any(|shape| shape.text == sentence && shape.color == expected.text),
+            "{code}: reader-colour preview text uses the corrected colour"
+        );
+        assert!(
+            filled_rects(&r.shapes)
+                .iter()
+                .any(|(_, fill)| *fill == expected.bg),
+            "{code}: reader-colour preview background is painted"
+        );
+        let list = nodes(&r.ak, r.ppp);
+        assert!(has_text(
+            &list,
+            &format!("#{:02X}{:02X}{:02X}", bg[0], bg[1], bg[2])
+        ));
+        assert!(has_text(
+            &list,
+            &format!("#{:02X}{:02X}{:02X}", text[0], text[1], text[2])
+        ));
+
+        let bg_reset = only_button(&list, &tr("settings.reader_bg_default")).clone();
+        let r = h.click(&scene, node_center(&bg_reset));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from background reset");
+        assert_eq!(prefs.reader_bg_rgb, None, "{code}: background reset");
+        assert_eq!(
+            prefs.reader_text_rgb,
+            Some(text),
+            "{code}: text colour kept"
+        );
+        h.prefs = (*prefs).clone();
+        let r = h.frame(Vec::new(), &scene);
+        let text_reset =
+            only_button(&nodes(&r.ak, r.ppp), &tr("settings.reader_text_default")).clone();
+        let r = h.click(&scene, node_center(&text_reset));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from text reset");
+        assert_eq!(prefs.reader_text_rgb, None, "{code}: text colour reset");
+        assert_eq!(prefs.reader_bg_rgb, None);
+        h.prefs = (*prefs).clone();
+
+        // Typography tab: text layout, reading mode and auto-scroll.
+        let r = h.frame(Vec::new(), &scene);
+        let typography = only_button(&nodes(&r.ak, r.ppp), &tr("settings.typography")).clone();
+        let r = h.click(&scene, node_center(&typography));
+        assert!(
+            set_pref_action(&r.actions).is_none(),
+            "{code}: switching tabs must not change preferences"
+        );
+        let r = h.frame(Vec::new(), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        for key in [
+            "settings.text_layout",
+            "settings.justify",
+            "settings.hyphenation",
+            "settings.paragraph_spacing",
+            "settings.letter_spacing",
+            "settings.reading_mode",
+            "settings.mode.scroll",
+            "settings.mode.single",
+            "settings.mode.double",
+            "settings.auto_scroll",
+            "settings.auto_scroll_speed",
+            "settings.profile_hint",
+        ] {
+            let text = tr(key);
+            assert_ne!(text, key, "{code}: untranslated {key}");
+            assert!(has_text(&list, &text), "{code}: missing {text}");
+        }
+        for node in &list {
+            if let Some(rect) = node.rect {
+                assert!(
+                    rect.left() >= -0.5 && rect.right() <= 400.5,
+                    "{code}: {:?} exceeds narrow window: {rect:?}",
+                    node.label
+                );
+            }
+        }
+
+        let justify = only_checkbox(&list, &tr("settings.justify")).clone();
+        let r = h.click(&scene, node_center(&justify));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from justify");
+        assert!(prefs.justify, "{code}: justify enabled");
+        h.prefs.justify = true;
+        let r = h.frame(Vec::new(), &scene);
+        let hyphenation = only_checkbox(&nodes(&r.ak, r.ppp), &tr("settings.hyphenation")).clone();
+        let r = h.click(&scene, node_center(&hyphenation));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from hyphenation");
+        assert!(prefs.hyphenation, "{code}: hyphenation enabled");
+        assert!(prefs.justify, "{code}: justify kept");
+        h.prefs.hyphenation = true;
+
+        // Paragraph spacing slider (index 5) max 2.5.
+        let r = h.frame(Vec::new(), &scene);
+        let sliders = sorted_sliders(&nodes(&r.ak, r.ppp));
+        assert!(
+            sliders.len() >= 8,
+            "{code}: expected typography sliders, got {}",
+            sliders.len()
+        );
+        let rect = sliders[5].rect.unwrap();
+        let r = h.click(&scene, pos2(rect.right() - 1.0, rect.center().y));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from paragraph spacing");
+        assert!(
+            prefs.paragraph_spacing >= 2.45 && prefs.paragraph_spacing <= 2.5,
+            "{code}: paragraph spacing max {}",
+            prefs.paragraph_spacing
+        );
+        h.prefs.paragraph_spacing = prefs.paragraph_spacing;
+        let r = h.frame(Vec::new(), &scene);
+        let rect = sorted_sliders(&nodes(&r.ak, r.ppp))[5].rect.unwrap();
+        let r = h.click(&scene, pos2(rect.left() + 1.0, rect.center().y));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from paragraph spacing min");
+        assert!(
+            prefs.paragraph_spacing >= 0.5 && prefs.paragraph_spacing <= 0.55,
+            "{code}: paragraph spacing min {}",
+            prefs.paragraph_spacing
+        );
+        h.prefs.paragraph_spacing = prefs.paragraph_spacing;
+
+        // Letter spacing slider (index 6) 0.0..=4.0.
+        let r = h.frame(Vec::new(), &scene);
+        let rect = sorted_sliders(&nodes(&r.ak, r.ppp))[6].rect.unwrap();
+        let r = h.click(&scene, pos2(rect.right() - 1.0, rect.center().y));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from letter spacing");
+        assert!(
+            prefs.letter_spacing >= 3.9 && prefs.letter_spacing <= 4.0,
+            "{code}: letter spacing max {}",
+            prefs.letter_spacing
+        );
+        h.prefs.letter_spacing = prefs.letter_spacing;
+        let r = h.frame(Vec::new(), &scene);
+        let rect = sorted_sliders(&nodes(&r.ak, r.ppp))[6].rect.unwrap();
+        let r = h.click(&scene, pos2(rect.left() + 1.0, rect.center().y));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from letter spacing min");
+        assert!(
+            prefs.letter_spacing >= 0.0 && prefs.letter_spacing <= 0.05,
+            "{code}: letter spacing min {}",
+            prefs.letter_spacing
+        );
+        h.prefs.letter_spacing = prefs.letter_spacing;
+
+        // Reading modes: single and double page disable auto-scroll.
+        let r = h.frame(Vec::new(), &scene);
+        let single = only_button(&nodes(&r.ak, r.ppp), &tr("settings.mode.single")).clone();
+        let r = h.click(&scene, node_center(&single));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from single page");
+        assert_eq!(prefs.reading_mode, ReadingMode::SinglePage, "{code}");
+        h.prefs.reading_mode = ReadingMode::SinglePage;
+        let r = h.frame(Vec::new(), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        assert!(
+            only_checkbox(&list, &tr("settings.auto_scroll")).disabled,
+            "{code}: auto-scroll disabled outside scroll mode"
+        );
+        let double = only_button(&list, &tr("settings.mode.double")).clone();
+        let r = h.click(&scene, node_center(&double));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from double page");
+        assert_eq!(prefs.reading_mode, ReadingMode::DoublePage, "{code}");
+        h.prefs.reading_mode = ReadingMode::DoublePage;
+        let r = h.frame(Vec::new(), &scene);
+        let scroll = only_button(&nodes(&r.ak, r.ppp), &tr("settings.mode.scroll")).clone();
+        let r = h.click(&scene, node_center(&scroll));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from scroll mode");
+        assert_eq!(prefs.reading_mode, ReadingMode::Scroll, "{code}");
+        h.prefs.reading_mode = ReadingMode::Scroll;
+
+        // Auto-scroll toggle enables the speed slider (index 7), 10..=300.
+        let r = h.frame(Vec::new(), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        let auto = only_checkbox(&list, &tr("settings.auto_scroll")).clone();
+        assert!(
+            !auto.disabled,
+            "{code}: auto-scroll available in scroll mode"
+        );
+        let r = h.click(&scene, node_center(&auto));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from auto-scroll");
+        assert!(prefs.auto_scroll, "{code}: auto-scroll enabled");
+        h.prefs.auto_scroll = true;
+        let r = h.frame(Vec::new(), &scene);
+        let sliders = sorted_sliders(&nodes(&r.ak, r.ppp));
+        let speed = sliders[7].clone();
+        assert!(
+            !speed.disabled,
+            "{code}: speed slider enabled with auto-scroll"
+        );
+        let rect = speed.rect.unwrap();
+        let r = h.click(&scene, pos2(rect.right() - 1.0, rect.center().y));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from auto-scroll speed");
+        assert!(
+            prefs.auto_scroll_speed >= 290.0 && prefs.auto_scroll_speed <= 300.0,
+            "{code}: auto-scroll speed max {}",
+            prefs.auto_scroll_speed
+        );
+        h.prefs = (*prefs).clone();
+        let r = h.frame(Vec::new(), &scene);
+        let rect = sorted_sliders(&nodes(&r.ak, r.ppp))[7].rect.unwrap();
+        let r = h.click(&scene, pos2(rect.left() + 1.0, rect.center().y));
+        let prefs = set_pref_action(&r.actions).expect("SetPreferences from auto-scroll min");
+        assert!(
+            prefs.auto_scroll_speed >= 10.0 && prefs.auto_scroll_speed <= 15.0,
+            "{code}: auto-scroll speed min {}",
+            prefs.auto_scroll_speed
+        );
+        h.prefs = (*prefs).clone();
+    }
 }
 
 #[test]

@@ -155,6 +155,44 @@ pub fn load_system_font(name: &str) -> Option<SystemFont> {
     load_family(name, faces)
 }
 
+/// Use only validated, local, unobfuscated faces of a single family.
+pub(crate) fn book_font(book: &crate::epub::EpubBook) -> Option<SystemFont> {
+    let mut faces = Vec::new();
+    let mut budget = 16 * 1024 * 1024;
+    for path in book.font_paths().into_iter().take(8) {
+        let Ok(resource) = book.resource(path) else {
+            continue;
+        };
+        if resource.data.len() > budget {
+            break;
+        }
+        budget -= resource.data.len();
+        if let Some(meta) = fontfile::validate_face(&resource.data, 0) {
+            faces.push((meta, Arc::new(FontData::from_owned(resource.data))));
+        }
+    }
+    let (meta, regular) = faces.iter().find(|(m, _)| !m.bold && !m.italic)?;
+    let find = |bold, italic| {
+        faces
+            .iter()
+            .find(|(m, _)| m.family == meta.family && m.bold == bold && m.italic == italic)
+            .map(|(_, f)| f.clone())
+    };
+    let italic = find(false, true);
+    Some(SystemFont {
+        name: meta.family.clone(),
+        synthetic_italic: italic.is_none(),
+        faces: [
+            regular.clone(),
+            find(true, false).unwrap_or_else(|| regular.clone()),
+            italic.clone().unwrap_or_else(|| regular.clone()),
+            find(true, true)
+                .or(italic)
+                .unwrap_or_else(|| regular.clone()),
+        ],
+    })
+}
+
 /// Apply a loaded system font on the UI thread (`Some`), or restore the
 /// embedded serif fallback (`None`).
 ///
@@ -1023,5 +1061,71 @@ mod tests {
         assert_eq!(family_chain(&defs, SERIF_BOLD_FAMILY)[0], regular);
         assert_eq!(family_chain(&defs, SERIF_ITALIC_FAMILY)[0], regular);
         assert_eq!(family_chain(&defs, SERIF_BOLD_ITALIC_FAMILY)[0], regular);
+    }
+
+    fn book_with_fonts(fonts: &[(&str, &[u8])]) -> crate::epub::EpubBook {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+        let manifest: String = fonts
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| {
+                format!(r#"<item id="f{i}" href="fonts/{name}" media-type="font/ttf"/>"#)
+            })
+            .collect();
+        let opf = format!(
+            r#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="id">urn:uuid:test</dc:identifier><dc:title>Fonts</dc:title>
+  </metadata>
+  <manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>{manifest}</manifest>
+  <spine><itemref idref="ch1"/></spine>
+</package>"#
+        );
+        let container = r#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#;
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            for (name, data) in [
+                ("META-INF/container.xml", container.as_bytes()),
+                ("content.opf", opf.as_bytes()),
+                ("ch1.xhtml", b"<html><body><p>Text</p></body></html>"),
+            ] {
+                zip.start_file(name, SimpleFileOptions::default()).unwrap();
+                zip.write_all(data).unwrap();
+            }
+            for (name, data) in fonts {
+                zip.start_file(format!("fonts/{name}"), SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(data).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        crate::epub::EpubBook::open_bytes(cursor.into_inner()).unwrap()
+    }
+
+    #[test]
+    fn book_font_uses_valid_local_faces_and_falls_back() {
+        let regular = EMBEDDED_SERIF_BYTES[0];
+        let bold = EMBEDDED_SERIF_BYTES[1];
+        let bad = b"not a font";
+        let book = book_with_fonts(&[
+            ("Regular.ttf", regular),
+            ("Bold.ttf", bold),
+            ("Corrupt.otf", bad),
+        ]);
+        let font = book_font(&book).expect("book font");
+        assert_eq!(font.name(), "Noto Serif");
+        assert!(font.synthetic_italic);
+        assert!(!Arc::ptr_eq(&font.faces[0], &font.faces[1]));
+        assert!(Arc::ptr_eq(&font.faces[0], &font.faces[2]));
+
+        let corrupt_only = book_with_fonts(&[("Corrupt.ttf", bad)]);
+        assert!(book_font(&corrupt_only).is_none());
     }
 }

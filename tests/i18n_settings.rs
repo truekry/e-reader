@@ -337,6 +337,129 @@ fn missing_single_key_falls_back_to_english_then_to_the_key() {
     for key in json_object(EN_JSON).keys() {
         assert_ne!(real_fr.tr(key), key.as_str(), "French catalog lacks {key}");
     }
+    for (pref, code) in [
+        (LanguagePref::En, "en"),
+        (LanguagePref::De, "de"),
+        (LanguagePref::Fr, "fr"),
+        (LanguagePref::Es, "es"),
+    ] {
+        let i18n = I18n::load(pref, Language::En);
+        for key in json_object(EN_JSON).keys() {
+            assert_ne!(i18n.tr(key), key.as_str(), "{code} catalog lacks {key}");
+        }
+    }
+}
+
+#[test]
+fn reading_comfort_keys_exist_and_format_in_all_catalogs() {
+    let keys = [
+        "nav.go",
+        "nav.back",
+        "nav.forward",
+        "nav.resume",
+        "nav.chapter",
+        "nav.read",
+        "nav.listen",
+        "nav.percent",
+        "progress.title",
+        "progress.book",
+        "progress.chapter",
+        "progress.percent",
+        "progress.remaining_reading",
+        "progress.remaining_listening",
+        "time.hours_minutes",
+        "time.minutes",
+        "time.less_than_minute",
+        "footnote.title",
+        "footnote.missing",
+        "settings.theme.sepia",
+        "settings.reader_colors",
+        "settings.reader_colors_hint",
+        "settings.reader_bg",
+        "settings.reader_text",
+        "settings.reader_bg_default",
+        "settings.reader_text_default",
+        "settings.text_layout",
+        "settings.justify",
+        "settings.hyphenation",
+        "settings.paragraph_spacing",
+        "settings.paragraph_spacing_value",
+        "settings.letter_spacing",
+        "settings.letter_spacing_value",
+        "settings.reading_mode",
+        "settings.mode.scroll",
+        "settings.mode.single",
+        "settings.mode.double",
+        "settings.auto_scroll",
+        "settings.auto_scroll_speed",
+        "settings.auto_scroll_speed_value",
+        "settings.profile_hint",
+    ];
+    let placeholder_cases: [(&str, &[(&str, &str)]); 8] = [
+        ("progress.chapter", &[("current", "2"), ("total", "5")]),
+        ("progress.percent", &[("value", "42")]),
+        ("progress.remaining_reading", &[("time", "12 min")]),
+        ("progress.remaining_listening", &[("time", "1 h 5 min")]),
+        ("time.hours_minutes", &[("hours", "1"), ("minutes", "5")]),
+        ("time.minutes", &[("minutes", "12")]),
+        ("settings.paragraph_spacing_value", &[("value", "1.35")]),
+        ("settings.letter_spacing_value", &[("value", "0.5")]),
+    ];
+    for (pref, code) in [
+        (LanguagePref::En, "en"),
+        (LanguagePref::De, "de"),
+        (LanguagePref::Fr, "fr"),
+        (LanguagePref::Es, "es"),
+    ] {
+        let i18n = I18n::load(pref, Language::En);
+        for key in keys {
+            let text = i18n.tr(key);
+            assert_ne!(text, key, "{code}: untranslated {key}");
+            assert!(!text.trim().is_empty(), "{code}: empty {key}");
+        }
+        for (key, args) in placeholder_cases {
+            let text = i18n.tr_args(key, args);
+            assert_ne!(text, key, "{code}: untranslated {key}");
+            assert!(
+                !text.contains('{'),
+                "{code}: unreplaced placeholder in {key}: {text}"
+            );
+            for (_, value) in args {
+                assert!(
+                    text.contains(value),
+                    "{code}: {key} missing {value}: {text}"
+                );
+            }
+        }
+        let book_label = match code {
+            "de" => "Buch",
+            "en" => "Book",
+            "fr" => "Livre",
+            "es" => "Libro",
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            i18n.tr("progress.book"),
+            book_label,
+            "{code}: progress.book"
+        );
+        for command in [
+            e_reader::model::ShortcutCommand::GoTo,
+            e_reader::model::ShortcutCommand::Back,
+            e_reader::model::ShortcutCommand::Forward,
+        ] {
+            let key = command.key();
+            assert_ne!(i18n.tr(key), key, "{code}: shortcut label {key}");
+        }
+    }
+    let en = I18n::load(LanguagePref::En, Language::En);
+    assert_eq!(
+        en.tr_args("progress.chapter", &[("current", "2"), ("total", "5")]),
+        "Chapter 2 of 5"
+    );
+    assert_eq!(en.tr("footnote.title"), "Footnote");
+    assert_eq!(en.tr("progress.book"), "Book");
+    assert_eq!(en.tr("settings.theme.sepia"), "Sepia");
 }
 
 // ---------------------------------------------------------------------------

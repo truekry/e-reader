@@ -318,14 +318,15 @@ struct Parser<'a> {
     anchors: BTreeMap<String, Anchor>,
     /// Anchors on block-level elements: `(fragment, block index)`.
     pending_anchors: Vec<(String, usize)>,
-    bold: usize,
-    italic: usize,
+    bold: bool,
+    italic: bool,
     /// One entry per open `<a>` element; `None` for anchors without `href`.
     links: Vec<Option<LinkTarget>>,
     quote_depth: usize,
     /// One entry per open `<ul>`/`<ol>`: `true` for ordered.
     list_stack: Vec<bool>,
     ignore_depth: usize,
+    styles: Vec<(String, bool, bool)>,
 }
 
 impl<'a> Parser<'a> {
@@ -337,19 +338,20 @@ impl<'a> Parser<'a> {
             current: None,
             anchors: BTreeMap::new(),
             pending_anchors: Vec::new(),
-            bold: 0,
-            italic: 0,
+            bold: false,
+            italic: false,
             links: Vec::new(),
             quote_depth: 0,
             list_stack: Vec::new(),
             ignore_depth: 0,
+            styles: Vec::new(),
         }
     }
 
     fn current_style(&self) -> Style {
         Style {
-            bold: self.bold > 0,
-            italic: self.italic > 0,
+            bold: self.bold,
+            italic: self.italic,
             link: self.links.last().cloned().flatten(),
         }
     }
@@ -448,6 +450,28 @@ impl<'a> Parser<'a> {
     }
 
     fn start_element(&mut self, name: &str, attrs: &[(String, String)], start: usize, end: usize) {
+        if !matches!(name, "br" | "img" | "hr" | "wbr" | "image") {
+            self.styles.push((name.to_owned(), self.bold, self.italic));
+            match name {
+                "th" | "b" | "strong" => self.bold = true,
+                "i" | "em" => self.italic = true,
+                _ => {}
+            }
+            if let Some(css) = attr(attrs, "style") {
+                let css = css.to_ascii_lowercase();
+                for (key, value) in css.split(';').filter_map(|s| s.split_once(':')) {
+                    match (key.trim(), value.trim()) {
+                        ("font-weight", "bold" | "bolder" | "600" | "700" | "800" | "900") => {
+                            self.bold = true
+                        }
+                        ("font-style", "italic" | "oblique") => self.italic = true,
+                        ("font-weight", "normal") => self.bold = false,
+                        ("font-style", "normal") => self.italic = false,
+                        _ => {}
+                    }
+                }
+            }
+        }
         let is_anchor_tag = name == "a";
         match name {
             "blockquote" => {
@@ -509,7 +533,7 @@ impl<'a> Parser<'a> {
             }
             // HTML void elements written without the XML self-closing slash.
             "br" => self.append_break(start, end),
-            "img" => self.insert_image(attrs, start, end),
+            "img" | "image" => self.insert_image(attrs, start, end),
             "hr" => {
                 self.finish_current(None);
                 self.record_attrs_anchor(attrs, false);
@@ -525,14 +549,7 @@ impl<'a> Parser<'a> {
                 self.record_attrs_anchor(attrs, false);
                 self.current = Some(BlockBuilder::wrapped(self.lazy_kind(), start, end, tag));
             }
-            "b" | "strong" => {
-                self.bold += 1;
-                self.record_attrs_anchor(attrs, false);
-                self.mark_content_start(start);
-                self.touch_current(end);
-            }
-            "i" | "em" => {
-                self.italic += 1;
+            "b" | "strong" | "i" | "em" => {
                 self.record_attrs_anchor(attrs, false);
                 self.mark_content_start(start);
                 self.touch_current(end);
@@ -541,6 +558,13 @@ impl<'a> Parser<'a> {
                 self.record_attrs_anchor(attrs, true);
                 let link =
                     attr(attrs, "href").and_then(|href| match resolve_href(self.base_path, href) {
+                        Href::Internal(target)
+                            if attr(attrs, "type")
+                                .is_some_and(|s| s.split_whitespace().any(|t| t == "noteref"))
+                                || attr(attrs, "role") == Some("doc-noteref") =>
+                        {
+                            Some(LinkTarget::Footnote(target))
+                        }
                         Href::Internal(target) => Some(LinkTarget::Internal(target)),
                         Href::External(uri) => Some(LinkTarget::External(uri)),
                         Href::Empty => None,
@@ -559,14 +583,6 @@ impl<'a> Parser<'a> {
 
     fn end_element(&mut self, name: &str, start: usize, end: usize) {
         match name {
-            "b" | "strong" => {
-                self.bold = self.bold.saturating_sub(1);
-                self.touch_current(end);
-            }
-            "i" | "em" => {
-                self.italic = self.italic.saturating_sub(1);
-                self.touch_current(end);
-            }
             "a" => {
                 self.links.pop();
                 self.touch_current(end);
@@ -587,12 +603,16 @@ impl<'a> Parser<'a> {
             }
             _ => self.touch_current(end),
         }
+        if let Some((_, bold, italic)) = self.styles.pop_if(|s| s.0 == name) {
+            self.bold = bold;
+            self.italic = italic;
+        }
     }
 
     fn empty_element(&mut self, name: &str, attrs: &[(String, String)], start: usize, end: usize) {
         match name {
             "br" => self.append_break(start, end),
-            "img" => self.insert_image(attrs, start, end),
+            "img" | "image" => self.insert_image(attrs, start, end),
             "hr" => {
                 self.finish_current(None);
                 self.record_attrs_anchor(attrs, false);
@@ -649,10 +669,12 @@ impl<'a> Parser<'a> {
     }
 
     fn insert_image(&mut self, attrs: &[(String, String)], start: usize, end: usize) {
-        let src = attr(attrs, "src").and_then(|raw| match resolve_href(self.base_path, raw) {
-            Href::Internal(target) => Some(target.path),
-            Href::External(_) | Href::Empty => None,
-        });
+        let src = attr(attrs, "src")
+            .or_else(|| attr(attrs, "href"))
+            .and_then(|raw| match resolve_href(self.base_path, raw) {
+                Href::Internal(target) => Some(target.path),
+                Href::External(_) | Href::Empty => None,
+            });
         let alt = attr(attrs, "alt").unwrap_or("").to_owned();
         let image = ImageBlock { src, alt };
 
@@ -1191,6 +1213,54 @@ mod tests {
 <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Hidden Title</title>
 <style>p {{ color: red; }}</style></head><body>{body}</body></html>"#
         ))
+    }
+
+    #[test]
+    fn table_headings_css_svg_wrappers_and_note_links() {
+        let nested = doc(
+            r#"<p><strong>A<span style="FONT-WEIGHT: Normal">B</span>C</strong><i style="font-style:normal">D</i></p>"#,
+        );
+        let runs = &nested.blocks[0].runs;
+        assert!(runs[0].bold && !runs[1].bold && runs[2].bold);
+        assert!(!runs[3].italic && !runs[3].bold);
+        let parsed = doc(
+            r#"<table><tr><th>Name</th><td style="font-style: italic">Öl</td></tr></table><p><a role="doc-noteref" href="notes.xhtml#n">1</a></p><svg><image href="ill.png"/></svg>"#,
+        );
+        assert!(parsed.blocks[0].runs[0].bold);
+        assert!(parsed.blocks[1].runs[0].italic);
+        assert!(!parsed.blocks[2].runs[0].italic);
+        assert!(matches!(
+            parsed.blocks[2].runs[0].link,
+            Some(LinkTarget::Footnote(_))
+        ));
+        assert!(parsed.blocks[3]
+            .image
+            .as_ref()
+            .unwrap()
+            .src
+            .as_ref()
+            .unwrap()
+            .ends_with("ill.png"));
+    }
+
+    #[test]
+    fn footnote_links_need_local_target_and_keep_other_links() {
+        let parsed = doc(
+            r##"<p><a href="#fn1" epub:type="noteref">1</a> <a href="#fn2">2</a> <a href="ch2.xhtml#x" role="doc-noteref">3</a> <a href="https://example.org/x" role="doc-noteref">4</a></p>"##,
+        );
+        let links: Vec<&LinkTarget> = parsed.blocks[0]
+            .runs
+            .iter()
+            .filter_map(|r| r.link.as_ref())
+            .collect();
+        assert!(matches!(
+            links[0],
+            LinkTarget::Footnote(Target { path, fragment: Some(f) })
+                if path == "OEBPS/text/ch.xhtml" && f == "fn1"
+        ));
+        assert!(matches!(links[1], LinkTarget::Internal(_)));
+        assert!(matches!(links[2], LinkTarget::Footnote(_)));
+        assert!(matches!(links[3], LinkTarget::External(_)));
     }
 
     #[test]

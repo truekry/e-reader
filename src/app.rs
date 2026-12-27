@@ -12,8 +12,8 @@ use crate::epub::EpubBook;
 use crate::library::{self, Entry};
 use crate::model::{
     Action, BookIndex, ErrorKind, Notice, NoticeMessage, Preferences, ReaderError, ReadingPosition,
-    Severity, Target, ThemeMode, ThemePref, TocNode, APP_NAME, FONT_SIZE_MAX, FONT_SIZE_MIN,
-    MIN_TEXT_WIDTH_WITH_SIDEBAR, SETTINGS_VERSION,
+    ReadingProfile, Severity, Target, ThemeMode, ThemePref, TocNode, APP_NAME, FONT_SIZE_MAX,
+    FONT_SIZE_MIN, MIN_TEXT_WIDTH_WITH_SIDEBAR, SETTINGS_VERSION,
 };
 use crate::platform::{self, I18n, Palette};
 use crate::reader::{
@@ -26,6 +26,7 @@ use crate::shelf::{Command, Shelf};
 use crate::ui::{Chrome, ChromeState, Phase};
 mod collection;
 mod fullscreen;
+mod navigation;
 mod speech;
 mod titlebar;
 use collection::file_dialog;
@@ -44,6 +45,7 @@ struct LoadedChapter {
 }
 
 struct OpenedBookData {
+    embedded: Option<reader::fonts::SystemFont>,
     book: EpubBook,
     chapter_idx: usize,
     chapter: LoadedChapter,
@@ -77,7 +79,7 @@ enum WorkerResult {
     BookOpened {
         seq: u64,
         path: PathBuf,
-        result: Result<OpenedBookData, ReaderError>,
+        result: Result<Box<OpenedBookData>, ReaderError>,
     },
     ChapterLoaded {
         seq: u64,
@@ -87,6 +89,7 @@ enum WorkerResult {
 }
 
 struct LoadedBook {
+    embedded: Option<reader::fonts::SystemFont>,
     source_path: PathBuf,
     book: EpubBook,
     index: BookIndex,
@@ -124,7 +127,19 @@ fn resolve_theme_mode(pref: ThemePref, system: ThemeMode) -> ThemeMode {
         ThemePref::Light => ThemeMode::Light,
         ThemePref::Dark => ThemeMode::Dark,
         ThemePref::Oled => ThemeMode::Oled,
+        ThemePref::Sepia => ThemeMode::Sepia,
     }
+}
+
+/// Preferences handed to the reader callback: keep the profile values but
+/// pause auto-scroll while an overlay owns the surface, a chapter loads, or
+/// read-aloud is still loading before its first sentence mark.
+fn reader_preferences(display: &Preferences, pause_auto_scroll: bool) -> Preferences {
+    let mut prefs = display.clone();
+    if pause_auto_scroll {
+        prefs.auto_scroll = false;
+    }
+    prefs
 }
 
 fn file_name_of(path: &Path) -> String {
@@ -156,6 +171,9 @@ fn load_chapter_worker(book: &EpubBook, chapter_idx: usize) -> Result<LoadedChap
             continue;
         }
         let payload = match book.resource(src) {
+            Ok(resource) if resource.media_type.eq_ignore_ascii_case("image/svg+xml") => {
+                reader::svg_png(&resource.data)
+            }
             Ok(resource) => Ok(resource.data),
             Err(err) => {
                 if err.kind == ErrorKind::InvalidImage {
@@ -201,6 +219,7 @@ fn open_book_worker(
     };
     let chapter = load_chapter_worker(&book, chapter_idx)?;
     Ok(OpenedBookData {
+        embedded: reader::fonts::book_font(&book),
         book,
         chapter_idx,
         chapter,
@@ -210,6 +229,7 @@ fn open_book_worker(
 }
 
 pub struct ReaderApp {
+    nav: navigation::Navigation,
     title_icon: egui::TextureHandle,
     shelf: Shelf,
     editor: Option<Editor>,
@@ -297,6 +317,7 @@ impl ReaderApp {
 
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
+            nav: navigation::Navigation::default(),
             title_icon: crate::ui::load_app_icon(&ctx),
             shelf: Shelf::default(),
             editor: None,
@@ -506,6 +527,11 @@ impl ReaderApp {
 
     fn current_preferences(&self) -> Preferences {
         let mut prefs = self.data.preferences.clone();
+        if let Some(book_id) = self.view.book.as_ref().map(|book| &book.index.id) {
+            if let Some(profile) = self.data.reading_profiles.get(book_id) {
+                profile.apply_to(&mut prefs);
+            }
+        }
         if let Some(active) = &self.chrome.speech.active_voice_id {
             prefs.voice_id = Some(active.clone());
         }
@@ -527,6 +553,7 @@ impl ReaderApp {
         let old_language = self.data.preferences.language;
         let old_volume = self.data.preferences.volume;
         let old_voice = self.data.preferences.voice_id.clone();
+        let old_font = self.current_preferences().system_font;
         let old_active = self
             .chrome
             .speech
@@ -553,16 +580,28 @@ impl ReaderApp {
         } else {
             self.chrome.speech.active_voice_id = None;
         }
-        let font_changed = clean.system_font != self.data.preferences.system_font;
-        let volume_changed = clean.volume != old_volume;
-        self.data.preferences = clean;
+        // Global preferences stay in `data.preferences`; a reading profile
+        // holds only typography, layout, mode and colours of its book.
+        let mut global = clean.clone();
+        if let Some(book_id) = &book_id {
+            let global_reading = ReadingProfile::from_preferences(&self.data.preferences);
+            global_reading.apply_to(&mut global);
+            let profile = ReadingProfile::from_preferences(&clean);
+            if self.data.reading_profiles.get(book_id) != Some(&profile) {
+                self.data.reading_profiles.insert(book_id.clone(), profile);
+                self.prefs_due = Some(Instant::now() + PREFS_SAVE_DELAY);
+            }
+        }
+        let volume_changed = global.volume != old_volume;
+        self.data.preferences = global;
         if volume_changed {
             if let Some(session) = &self.speech {
                 session.set_volume(self.data.preferences.volume);
                 self.ctx.request_repaint();
             }
         }
-        if font_changed {
+        let new_font = self.current_preferences().system_font;
+        if new_font != old_font {
             self.load_reading_font();
         }
         if self.data.preferences.language != old_language {
@@ -572,9 +611,27 @@ impl ReaderApp {
         self.prefs_due = Some(Instant::now() + PREFS_SAVE_DELAY);
     }
 
+    /// Ensure the book has a reading profile, starting one from the global
+    /// preferences when the book has never been opened before.
+    fn apply_book_profile(&mut self, book_id: &str) {
+        if !self.data.reading_profiles.contains_key(book_id) {
+            let profile = ReadingProfile::from_preferences(&self.data.preferences);
+            self.data
+                .reading_profiles
+                .insert(book_id.to_owned(), profile);
+            self.prefs_due = Some(Instant::now() + PREFS_SAVE_DELAY);
+        }
+        self.reader.invalidate_layout();
+    }
+
     fn load_reading_font(&mut self) {
-        let Some(name) = self.data.preferences.system_font.clone() else {
-            reader::fonts::apply_system_font(&self.ctx, None);
+        let Some(name) = self.current_preferences().system_font else {
+            let embedded = self
+                .view
+                .book
+                .as_ref()
+                .and_then(|book| book.embedded.clone());
+            reader::fonts::apply_system_font(&self.ctx, embedded);
             self.reader.invalidate_layout();
             self.ctx.request_repaint();
             return;
@@ -645,18 +702,40 @@ impl ReaderApp {
             match result {
                 WorkerResult::SystemFonts(fonts) => self.chrome.system_fonts = fonts,
                 WorkerResult::ReadingFont(name, font) => {
-                    if self.data.preferences.system_font.as_ref() != Some(&name) {
+                    if self.current_preferences().system_font.as_ref() != Some(&name) {
                         continue;
                     }
-                    if font.is_none() {
-                        self.data.preferences.system_font = None;
+                    let Some(font) = font else {
+                        let book_id = self.view.book.as_ref().map(|b| b.index.id.clone());
+                        let mut changed = false;
+                        if let Some(profile) = book_id
+                            .as_ref()
+                            .and_then(|id| self.data.reading_profiles.get_mut(id))
+                        {
+                            if profile.system_font.as_deref() == Some(name.as_str()) {
+                                profile.system_font = None;
+                                changed = true;
+                            }
+                        }
+                        if self.data.preferences.system_font.as_deref() == Some(name.as_str()) {
+                            self.data.preferences.system_font = None;
+                            changed = true;
+                        }
+                        if changed {
+                            self.prefs_due = Some(Instant::now() + PREFS_SAVE_DELAY);
+                        }
                         self.show_notice(Notice::key(
                             0,
                             Severity::Warning,
                             "settings.font_missing",
                         ));
-                    }
-                    reader::fonts::apply_system_font(&self.ctx, font);
+                        // Retry with the effective fallback (book embedded font
+                        // or default serif), or another stored manual font.
+                        self.load_reading_font();
+                        self.font_apply_pending = true;
+                        continue;
+                    };
+                    reader::fonts::apply_system_font(&self.ctx, Some(font));
                     self.font_apply_pending = true;
                 }
                 WorkerResult::Speech(seq, event) => self.speech_event(seq, event),
@@ -677,7 +756,7 @@ impl ReaderApp {
                         continue;
                     }
                     match result {
-                        Ok(opened) => self.finish_open(path, opened),
+                        Ok(opened) => self.finish_open(path, *opened),
                         Err(err) => self.fail_open(path, err),
                     }
                 }
@@ -750,7 +829,8 @@ impl ReaderApp {
             } else {
                 library::import(&db, &path).and_then(|id| library::open(&db, &id))
             }
-            .and_then(|book| open_book_worker(book, &positions));
+            .and_then(|book| open_book_worker(book, &positions))
+            .map(Box::new);
             let _ = tx.send(WorkerResult::BookOpened { seq, path, result });
             ctx.request_repaint();
         });
@@ -763,7 +843,14 @@ impl ReaderApp {
         if self.view.book.is_some() {
             self.save_reading_now();
         }
+        let old_font = self.current_preferences().system_font;
+        let old_embedded = self
+            .view
+            .book
+            .as_ref()
+            .is_some_and(|book| book.embedded.is_some());
         let OpenedBookData {
+            embedded,
             book,
             chapter_idx,
             chapter,
@@ -788,9 +875,11 @@ impl ReaderApp {
         self.chrome.bookmarks = Default::default();
         self.chrome.destination = None;
         self.chrome.source = Some(book.clone());
+        self.nav.start(book.clone(), self.ctx.clone());
         self.reader
             .set_chapter(&index.id, &chapter_path, parsed, images, start);
         self.view.book = Some(LoadedBook {
+            embedded,
             source_path: path,
             book,
             index,
@@ -805,8 +894,19 @@ impl ReaderApp {
                 char_offset,
             })
         });
-        if let Some(book_id) = self.view.book.as_ref().map(|b| b.index.id.clone()) {
-            self.apply_book_voice(&book_id, book_language.as_deref());
+        let book_id = self.view.book.as_ref().map(|b| b.index.id.clone());
+        if let Some(book_id) = &book_id {
+            self.apply_book_voice(book_id, book_language.as_deref());
+            self.apply_book_profile(book_id);
+        }
+        let new_font = self.current_preferences().system_font;
+        let new_embedded = self
+            .view
+            .book
+            .as_ref()
+            .is_some_and(|book| book.embedded.is_some());
+        if old_font != new_font || (new_font.is_none() && (old_embedded || new_embedded)) {
+            self.load_reading_font();
         }
         self.view.opening = None;
         self.view.open_error = None;
@@ -833,6 +933,19 @@ impl ReaderApp {
             self.view.open_error = Some(error);
             self.retry_action = Some(RetryAction::Open(path));
         }
+    }
+
+    /// Jump to `fraction` of the chapter text (`0.0..=1.0`).
+    fn request_chapter_fraction(&mut self, chapter_idx: usize, fraction: f32) {
+        let fraction = if fraction.is_finite() {
+            fraction.clamp(0., 1.)
+        } else {
+            0.
+        };
+        self.request_chapter(ChapterRequest {
+            index: chapter_idx,
+            start: StartPosition::Fraction(fraction),
+        });
     }
 
     fn request_chapter(&mut self, req: ChapterRequest) {
@@ -982,6 +1095,10 @@ impl ReaderApp {
     }
 
     fn step_chapter(&mut self, delta: i32) {
+        // A boundary turn from the reading surface loads the previous chapter
+        // at its end; the header button still opens the chapter start.
+        let boundary = self.reader.take_chapter_step();
+        let from_boundary = matches!((delta, boundary), (-1, Some(false)) | (1, Some(true)));
         let Some(book) = self.view.book.as_ref() else {
             return;
         };
@@ -999,9 +1116,14 @@ impl ReaderApp {
         self.pending_toc_pin = None;
         self.toc_pin = None;
         self.toc_pin_position = None;
+        let start = if from_boundary && delta < 0 {
+            StartPosition::Fraction(1.0)
+        } else {
+            StartPosition::ChapterStart
+        };
         self.request_chapter(ChapterRequest {
             index: next as usize,
-            start: StartPosition::ChapterStart,
+            start,
         });
     }
 
@@ -1074,6 +1196,7 @@ impl ReaderApp {
         match action {
             Action::Search => {
                 if self.view.book.is_some() {
+                    self.nav.close_dialog();
                     self.close_sidebar_if_overlay();
                     self.chrome.bookmarks.close();
                     self.chrome.search.open();
@@ -1082,6 +1205,7 @@ impl ReaderApp {
             }
             Action::Bookmark => {
                 if let Some(pos) = self.reader.current_position() {
+                    self.nav.close_dialog();
                     self.close_sidebar_if_overlay();
                     self.chrome.search.close();
                     self.chrome.bookmarks.add(pos, self.reader.parsed());
@@ -1095,6 +1219,7 @@ impl ReaderApp {
                 if self.fullscreen.active() {
                     self.fullscreen.toggle(&self.ctx);
                 }
+                self.nav.reset();
                 self.chrome.close_tools();
                 self.chrome.source = None;
                 self.chrome.search = Default::default();
@@ -1106,17 +1231,27 @@ impl ReaderApp {
                 self.chapter_seq += 1;
                 self.view = ViewState::default();
                 self.reader = ReaderView::new();
+                self.load_reading_font();
                 self.retry_action = None;
                 self.clear_transient_notice();
                 self.refresh_shelf(Vec::new());
             }
             Action::OpenDialog => self.open_dialog(),
             Action::OpenPath(path) => self.request_open(path),
-            Action::Jump(target) => self.jump_to(target),
+            Action::Jump(target) => {
+                self.remember_jump();
+                self.jump_to(target);
+            }
             Action::PrevChapter => self.step_chapter(-1),
             Action::NextChapter => self.step_chapter(1),
             Action::SetPreferences(prefs) => self.apply_ui_preferences(prefs),
-            Action::ResetPreferences => self.apply_preferences(Preferences::default()),
+            Action::ResetPreferences => {
+                if let Some(book) = &self.view.book {
+                    self.data.reading_profiles.remove(&book.index.id);
+                }
+                ReadingProfile::default().apply_to(&mut self.data.preferences);
+                self.apply_preferences(Preferences::default());
+            }
             Action::ToggleSidebar => {
                 if self.view.book.is_some() {
                     let mut prefs = self.current_preferences();
@@ -1188,6 +1323,9 @@ impl ReaderApp {
             || (ctx.text_edit_focused() && !self.chrome.tools_open())
             || self.shelf.editing()
             || self.library_error.is_some()
+            || self.nav.note_open()
+            || self.nav.dialog_open()
+            || self.reader.zoom.is_some()
         {
             return;
         }
@@ -1215,6 +1353,9 @@ impl ReaderApp {
                 NextMatch => self.handle_action(Action::NextMatch),
                 PreviousMatch => self.handle_action(Action::PreviousMatch),
                 ToggleFullscreen => self.handle_action(Action::ToggleFullscreen),
+                GoTo => self.open_navigation(),
+                Back => self.navigate(false),
+                Forward => self.navigate(true),
                 VolumeUp => self.adjust_volume(5),
                 VolumeDown => self.adjust_volume(-5),
                 StartReading if self.speech.is_none() => {
@@ -1248,12 +1389,24 @@ impl eframe::App for ReaderApp {
         self.update_system_theme(&ctx);
         self.sync_bookmarks();
         let search_was_open = self.chrome.search.is_open();
+        let mut restore_focus = false;
         if self.editor.is_none()
             && !self.chrome.settings_open()
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
             if egui::Popup::is_any_open(&ctx) {
                 egui::Popup::close_all(&ctx);
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            } else if self.reader.zoom.is_some() {
+                self.reader.close_image();
+                restore_focus = true;
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            } else if self.nav.close_note() {
+                restore_focus = true;
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            } else if self.nav.close_dialog() {
+                ctx.memory_mut(|m| m.stop_text_input());
+                restore_focus = true;
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             } else if self.chrome.tools_open() {
                 self.chrome.close_tools();
@@ -1265,7 +1418,10 @@ impl eframe::App for ReaderApp {
         }
         self.handle_shortcuts(&ctx);
 
-        let bars_visible = self.fullscreen.bars_visible(&ctx, self.chrome.tools_open());
+        let bars_visible = self.fullscreen.bars_visible(
+            &ctx,
+            self.chrome.tools_open() || self.nav.dialog_open() || self.nav.note_open(),
+        );
         self.chrome.set_bars_visible(bars_visible);
         let bar = bars_visible.then(|| self.titlebar(ui));
         let actions = if self.editor.is_some() {
@@ -1284,6 +1440,19 @@ impl eframe::App for ReaderApp {
             self.show_shelf(ui)
         } else {
             let display_prefs = self.current_preferences();
+            let overlay_open =
+                self.nav.note_open() || self.nav.dialog_open() || self.reader.zoom.is_some();
+            // While read-aloud is starting but has not marked its first
+            // sentence yet, auto-scroll must not request an automatic chapter
+            // change that would abort the loading speech session.
+            let speech_loading = self.pending_speech.is_some()
+                || (self.speech.as_ref().is_some_and(|session| !session.preview)
+                    && self.reader.marked_sentence().is_none());
+            let pause_auto_scroll = overlay_open
+                || speech_loading
+                || self.view.pending_chapter.is_some()
+                || self.view.opening.is_some();
+            let reader_prefs = reader_preferences(&display_prefs, pause_auto_scroll);
             let ReaderApp {
                 chrome,
                 reader,
@@ -1333,6 +1502,10 @@ impl eframe::App for ReaderApp {
             };
             let mut edit = false;
             let mut menu = Vec::new();
+            // Custom book colours only affect the reading surface; the chrome
+            // keeps the theme palette.
+            let reader_palette = (*palette)
+                .with_reader_colors(display_prefs.reader_bg_rgb, display_prefs.reader_text_rgb);
             reader.search_hit = chrome
                 .search
                 .active()
@@ -1348,36 +1521,50 @@ impl eframe::App for ReaderApp {
                                 has_next: bool,
                                 input_enabled: bool|
              -> ReaderOutput {
-                if input_enabled && !busy {
+                let show_input = input_enabled && !overlay_open;
+                if show_input && !busy {
                     edit = chapter::gesture(ui, i18n, reader, &mut menu);
                 }
                 reader.show(
                     ui,
-                    &data.preferences,
-                    palette,
+                    &reader_prefs,
+                    &reader_palette,
                     texts,
                     has_prev,
                     has_next,
-                    input_enabled,
+                    show_input,
                 )
             };
-            let mut actions = chrome.show(ui, state, &mut callback);
+            let mut actions = ui
+                .scope(|ui| {
+                    if overlay_open {
+                        ui.disable();
+                    }
+                    chrome.show(ui, state, &mut callback)
+                })
+                .inner;
             if chrome.search.is_open() && chrome.search.highlight != self.reader.search_rect {
                 chrome.search.highlight = self.reader.search_rect;
                 ctx.request_repaint();
             }
-            if search_was_open && !chrome.tools_open() && !chrome.settings_open() {
+            if search_was_open
+                && !chrome.tools_open()
+                && !self.nav.dialog_open()
+                && !chrome.settings_open()
+            {
                 ctx.memory_mut(|m| m.request_focus(chapter::document_id()));
             }
             actions.extend(menu);
             if chrome.settings_open() {
                 ctx.request_discard("opening settings");
             }
+            self.navigation_ui(ui, bar.unwrap_or(egui::Rect::NOTHING));
             if let Some(bar) = bar {
                 self.reading_status(ui, bar);
             }
             self.sync_bookmarks();
             if let Some(pos) = self.chrome.destination.take() {
+                self.remember_jump();
                 self.go_to_position(pos);
             }
             if edit && actions.is_empty() && !self.dialog_in_flight && !self.chrome.settings_open()
@@ -1386,6 +1573,9 @@ impl eframe::App for ReaderApp {
             }
             actions
         };
+        if restore_focus && self.view.book.is_some() {
+            ctx.memory_mut(|m| m.request_focus(chapter::document_id()));
+        }
 
         if !self.speech_manual
             && self.speech.as_ref().is_some_and(|session| !session.preview)
@@ -1863,6 +2053,845 @@ mod tests {
         assert!(std::fs::read(export).unwrap() == std::fs::read(fixture).unwrap());
         drop(app);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn test_app(name: &str) -> (ReaderApp, std::path::PathBuf, eframe::Frame) {
+        let root = std::env::temp_dir().join(format!(
+            "reader-app-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ctx = egui::Context::default();
+        let storage = Storage::with_paths(&root, Some(&root));
+        let mut app = ReaderApp::with_storage(ctx, storage, None);
+        if app.library_busy {
+            let WorkerResult::Library(result) =
+                app.rx.recv_timeout(Duration::from_secs(10)).unwrap()
+            else {
+                panic!("initial library refresh expected")
+            };
+            app.finish_library(result);
+        }
+        (app, root, eframe::Frame::_new_kittest())
+    }
+
+    fn render_test_output(
+        app: &mut ReaderApp,
+        frame: &mut eframe::Frame,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        use eframe::App;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900., 300.),
+            )),
+            events,
+            ..Default::default()
+        };
+        let ctx = app.ctx.clone();
+        let mut output = ctx.run_ui(input, |ui| app.ui(ui, frame));
+        output.textures_delta.clear();
+        output
+    }
+
+    fn render_test_frame(app: &mut ReaderApp, frame: &mut eframe::Frame, events: Vec<egui::Event>) {
+        let _ = render_test_output(app, frame, events);
+    }
+
+    #[derive(Clone, Debug)]
+    struct TestNode {
+        label: Option<String>,
+        value: Option<String>,
+        names: Vec<String>,
+        role: eframe::egui::accesskit::Role,
+        rect: Option<egui::Rect>,
+    }
+
+    fn test_nodes(output: &egui::FullOutput, ppp: f32) -> Vec<TestNode> {
+        let Some(update) = output.platform_output.accesskit_update.as_ref() else {
+            return Vec::new();
+        };
+        let ppp = ppp as f64;
+        let by_id: std::collections::HashMap<_, _> =
+            update.nodes.iter().map(|(id, node)| (*id, node)).collect();
+        update
+            .nodes
+            .iter()
+            .map(|(_, node)| {
+                let mut names: Vec<String> = node
+                    .label()
+                    .into_iter()
+                    .chain(node.value())
+                    .map(str::to_owned)
+                    .collect();
+                for target in node.labelled_by() {
+                    if let Some(target) = by_id.get(target) {
+                        names.extend(
+                            target
+                                .label()
+                                .into_iter()
+                                .chain(target.value())
+                                .map(str::to_owned),
+                        );
+                    }
+                }
+                TestNode {
+                    label: node.label().map(str::to_owned),
+                    value: node.value().map(str::to_owned),
+                    names,
+                    role: node.role(),
+                    rect: node.bounds().map(|b| {
+                        egui::Rect::from_min_max(
+                            egui::pos2((b.x0 / ppp) as f32, (b.y0 / ppp) as f32),
+                            egui::pos2((b.x1 / ppp) as f32, (b.y1 / ppp) as f32),
+                        )
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    fn click_test_at(
+        app: &mut ReaderApp,
+        frame: &mut eframe::Frame,
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+    ) {
+        let _ = render_test_output(app, frame, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let _ = render_test_output(
+                app,
+                frame,
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+    }
+
+    fn key_test(
+        app: &mut ReaderApp,
+        frame: &mut eframe::Frame,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        for pressed in [true, false] {
+            render_test_frame(
+                app,
+                frame,
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                }],
+            );
+        }
+    }
+
+    fn settle_library(app: &mut ReaderApp) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.library_busy {
+            app.handle_worker_results();
+            assert!(Instant::now() < deadline, "library worker timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn wait_for_chapter(app: &mut ReaderApp, frame: &mut eframe::Frame) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.handle_worker_results();
+            render_test_frame(app, frame, Vec::new());
+            render_test_frame(app, frame, Vec::new());
+            if app.view.pending_chapter.is_none() && app.view.book.is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "chapter load timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn navigation_history_navigates_back_forward_and_resumes_regular() {
+        let (mut app, root, mut frame) = test_app("history");
+        let path = PathBuf::from("tests/fixtures/epub2_nested.epub");
+        let book = EpubBook::open(&path).unwrap();
+        app.finish_open(path, open_book_worker(book, &app.data.positions).unwrap());
+        let id = app.view.book.as_ref().unwrap().index.id.clone();
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        let regular = app.reader.current_position().unwrap();
+        assert_eq!(regular.chapter, "OEBPS/text/ch1.xhtml");
+
+        // TOC / link jump to chapter 3 records the previous reading place.
+        app.handle_action(Action::Jump(Target::new("OEBPS/text/ch3.xhtml", None)));
+        wait_for_chapter(&mut app, &mut frame);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 2);
+        assert_eq!(app.nav.history_state(), (1, 0, true));
+
+        // Search/bookmark destinations go through the same history.
+        app.chrome.destination = Some(ReadingPosition {
+            book_id: id,
+            chapter: "OEBPS/text/ch1.xhtml".into(),
+            block: 2,
+            char_offset: 0,
+        });
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        wait_for_chapter(&mut app, &mut frame);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 0);
+        assert_eq!(app.nav.history_state(), (2, 0, true));
+
+        app.navigate(false);
+        wait_for_chapter(&mut app, &mut frame);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 2);
+        assert_eq!(app.nav.history_state(), (1, 1, true));
+        app.navigate(false);
+        wait_for_chapter(&mut app, &mut frame);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 0);
+        assert_eq!(app.nav.history_state(), (0, 2, true));
+
+        app.navigate(true);
+        wait_for_chapter(&mut app, &mut frame);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 2);
+        assert_eq!(app.nav.history_state(), (1, 1, true));
+
+        // Returning to the last regular place clears both history stacks.
+        app.resume_regular();
+        wait_for_chapter(&mut app, &mut frame);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 0);
+        assert_eq!(app.nav.history_state(), (0, 0, false));
+        assert_eq!(
+            app.reader.current_position().unwrap().chapter,
+            regular.chapter
+        );
+
+        // Fraction jumps use the reader's StartPosition::Fraction and end at
+        // the last chapter.
+        app.remember_jump();
+        app.request_chapter_fraction(2, 1.0);
+        wait_for_chapter(&mut app, &mut frame);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 2);
+        assert_eq!(app.nav.history_state(), (1, 0, true));
+
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reading_profiles_are_isolated_from_global_typography_across_open_shelf_and_reload() {
+        use crate::model::{LanguagePref, ReadingFont, ReadingMode};
+        let (mut app, root, _frame) = test_app("profiles");
+        let storage = app.storage.clone();
+        let path = PathBuf::from("tests/fixtures/epub2_nested.epub");
+        let open_as = |app: &mut ReaderApp, id: &str| {
+            let mut book = EpubBook::open(&path).unwrap();
+            book.set_id(id.to_owned());
+            app.finish_open(
+                path.clone(),
+                open_book_worker(book, &app.data.positions).unwrap(),
+            );
+        };
+
+        // Global typography starts at 20 pt; A gets its own 32 pt profile.
+        open_as(&mut app, "book-a");
+        assert_eq!(app.data.preferences.font_size, 20.0);
+        assert_eq!(
+            app.data.reading_profiles.get("book-a"),
+            Some(&ReadingProfile::default())
+        );
+        app.data
+            .book_voices
+            .insert("book-a".into(), "voice-a".into());
+        app.data
+            .book_voices
+            .insert("book-b".into(), "voice-other".into());
+
+        let mut prefs = app.current_preferences();
+        prefs.language = LanguagePref::En;
+        prefs.reading_font = ReadingFont::Sans;
+        prefs.font_size = 32.0;
+        prefs.line_height = 1.7;
+        prefs.max_column_width = 640.0;
+        prefs.margin = 36.0;
+        prefs.reading_mode = ReadingMode::SinglePage;
+        prefs.justify = true;
+        prefs.hyphenation = true;
+        prefs.paragraph_spacing = 1.6;
+        prefs.letter_spacing = 0.8;
+        prefs.reader_bg_rgb = Some([1, 2, 3]);
+        prefs.reader_text_rgb = Some([4, 5, 6]);
+        prefs.volume = 42;
+        prefs.speech_rate = 1.25;
+        prefs.auto_scroll = true;
+        prefs.auto_scroll_speed = 77.0;
+        app.apply_preferences(prefs);
+
+        let profile_a = app.data.reading_profiles.get("book-a").cloned().unwrap();
+        assert_eq!(profile_a.font_size, 32.0);
+        assert_eq!(profile_a.reading_font, ReadingFont::Sans);
+        assert_eq!(profile_a.reading_mode, ReadingMode::SinglePage);
+        assert_eq!(profile_a.reader_bg_rgb, Some([1, 2, 3]));
+        assert_eq!(profile_a.reader_text_rgb, Some([4, 5, 6]));
+        assert_eq!(app.current_preferences().font_size, 32.0);
+        assert_eq!(
+            app.current_preferences().reading_mode,
+            ReadingMode::SinglePage
+        );
+        // Global typography stays at 20 pt; global-only fields are updated.
+        assert_eq!(app.data.preferences.font_size, 20.0);
+        assert_eq!(app.data.preferences.reading_font, ReadingFont::Serif);
+        assert_eq!(app.data.preferences.reading_mode, ReadingMode::Scroll);
+        assert_eq!(app.data.preferences.reader_bg_rgb, None);
+        assert_eq!(app.data.preferences.language, LanguagePref::En);
+        assert_eq!(app.data.preferences.volume, 42);
+        assert_eq!(app.data.preferences.speech_rate, 1.25);
+        assert!(app.data.preferences.auto_scroll);
+        assert_eq!(app.data.preferences.auto_scroll_speed, 77.0);
+        assert_eq!(
+            app.data.book_voices.get("book-a").map(String::as_str),
+            Some("voice-a")
+        );
+        assert_eq!(
+            app.data.book_voices.get("book-b").map(String::as_str),
+            Some("voice-other")
+        );
+
+        // Back to library: the shelf sees the global 20 pt typography.
+        app.handle_action(Action::Library);
+        settle_library(&mut app);
+        assert!(app.view.book.is_none());
+        let shelf = app.current_preferences();
+        assert_eq!(shelf.font_size, 20.0);
+        assert_eq!(shelf.reading_mode, ReadingMode::Scroll);
+        assert_eq!(shelf.reading_font, ReadingFont::Serif);
+        assert_eq!(shelf.reader_bg_rgb, None);
+        assert_eq!(shelf.language, LanguagePref::En);
+        assert_eq!(shelf.volume, 42);
+        assert!(shelf.auto_scroll);
+
+        // First open of B uses the global 20 pt typography, not A's 32.
+        open_as(&mut app, "book-b");
+        assert_eq!(
+            app.data.reading_profiles.get("book-b"),
+            Some(&ReadingProfile::default())
+        );
+        assert_eq!(app.current_preferences().font_size, 20.0);
+        assert_eq!(app.current_preferences().reading_mode, ReadingMode::Scroll);
+        assert_eq!(app.current_preferences().reader_bg_rgb, None);
+        assert_eq!(app.data.preferences.font_size, 20.0);
+        assert_eq!(app.data.reading_profiles.get("book-a"), Some(&profile_a));
+
+        // Direct switch A -> B also restores each profile independently.
+        open_as(&mut app, "book-a");
+        assert_eq!(app.current_preferences().font_size, 32.0);
+        assert_eq!(
+            app.current_preferences().reading_mode,
+            ReadingMode::SinglePage
+        );
+        assert_eq!(app.current_preferences().reader_bg_rgb, Some([1, 2, 3]));
+        assert_eq!(app.data.preferences.font_size, 20.0);
+        open_as(&mut app, "book-b");
+        assert_eq!(app.current_preferences().font_size, 20.0);
+        assert_eq!(app.data.reading_profiles.get("book-a"), Some(&profile_a));
+        assert_eq!(app.data.preferences.font_size, 20.0);
+
+        // Global typography remains editable in the shelf and seeds new books.
+        app.handle_action(Action::Library);
+        settle_library(&mut app);
+        let mut shelf_prefs = app.current_preferences();
+        shelf_prefs.reading_font = ReadingFont::Sans;
+        shelf_prefs.font_size = 24.0;
+        shelf_prefs.reading_mode = ReadingMode::DoublePage;
+        shelf_prefs.reader_bg_rgb = Some([7, 8, 9]);
+        shelf_prefs.reader_text_rgb = Some([10, 11, 12]);
+        app.apply_preferences(shelf_prefs);
+        assert_eq!(app.data.preferences.font_size, 24.0);
+        assert_eq!(app.data.preferences.reading_mode, ReadingMode::DoublePage);
+        assert_eq!(app.data.preferences.reader_bg_rgb, Some([7, 8, 9]));
+        assert_eq!(app.data.reading_profiles.get("book-a"), Some(&profile_a));
+        assert_eq!(
+            app.data.reading_profiles.get("book-b"),
+            Some(&ReadingProfile::default())
+        );
+        assert_eq!(app.data.preferences.language, LanguagePref::En);
+        assert_eq!(app.data.preferences.volume, 42);
+        assert!(app.data.preferences.auto_scroll);
+
+        open_as(&mut app, "book-c");
+        let profile_c = app.data.reading_profiles.get("book-c").cloned().unwrap();
+        assert_eq!(profile_c.font_size, 24.0);
+        assert_eq!(profile_c.reading_font, ReadingFont::Sans);
+        assert_eq!(profile_c.reading_mode, ReadingMode::DoublePage);
+        assert_eq!(profile_c.reader_bg_rgb, Some([7, 8, 9]));
+        assert_eq!(app.current_preferences().font_size, 24.0);
+        assert_eq!(app.data.preferences.font_size, 24.0);
+        assert_eq!(app.data.reading_profiles.get("book-a"), Some(&profile_a));
+
+        // Save and reload preserves global fields, every profile and voices.
+        app.persist();
+        drop(app);
+        let loaded = storage.load();
+        assert_eq!(loaded.preferences.font_size, 24.0);
+        assert_eq!(loaded.preferences.reading_mode, ReadingMode::DoublePage);
+        assert_eq!(loaded.preferences.reading_font, ReadingFont::Sans);
+        assert_eq!(loaded.preferences.reader_bg_rgb, Some([7, 8, 9]));
+        assert_eq!(loaded.preferences.language, LanguagePref::En);
+        assert_eq!(loaded.preferences.volume, 42);
+        assert_eq!(loaded.preferences.speech_rate, 1.25);
+        assert!(loaded.preferences.auto_scroll);
+        assert_eq!(loaded.preferences.auto_scroll_speed, 77.0);
+        assert_eq!(loaded.reading_profiles.get("book-a"), Some(&profile_a));
+        assert_eq!(
+            loaded.reading_profiles.get("book-b"),
+            Some(&ReadingProfile::default())
+        );
+        assert_eq!(loaded.reading_profiles.get("book-c"), Some(&profile_c));
+        assert_eq!(
+            loaded.book_voices.get("book-a").map(String::as_str),
+            Some("voice-a")
+        );
+        assert_eq!(
+            loaded.book_voices.get("book-b").map(String::as_str),
+            Some("voice-other")
+        );
+
+        // A fresh process opens the shelf with global values and applies each
+        // profile again without touching the global typography.
+        let ctx2 = egui::Context::default();
+        let mut app2 = ReaderApp::with_storage(ctx2, storage, None);
+        settle_library(&mut app2);
+        assert_eq!(app2.current_preferences().font_size, 24.0);
+        assert_eq!(app2.data.preferences.language, LanguagePref::En);
+        open_as(&mut app2, "book-a");
+        assert_eq!(app2.current_preferences().font_size, 32.0);
+        assert_eq!(
+            app2.current_preferences().reading_mode,
+            ReadingMode::SinglePage
+        );
+        assert_eq!(app2.current_preferences().reader_bg_rgb, Some([1, 2, 3]));
+        assert_eq!(app2.data.preferences.font_size, 24.0);
+        open_as(&mut app2, "book-b");
+        assert_eq!(app2.current_preferences().font_size, 20.0);
+        assert_eq!(app2.data.preferences.font_size, 24.0);
+        assert_eq!(app2.data.reading_profiles.get("book-a"), Some(&profile_a));
+        app2.handle_action(Action::ResetPreferences);
+        assert_eq!(
+            app2.current_preferences().font_size,
+            Preferences::default().font_size
+        );
+        assert_eq!(
+            app2.data.reading_profiles.get("book-b"),
+            Some(&ReadingProfile::default())
+        );
+        assert_eq!(app2.data.reading_profiles.get("book-a"), Some(&profile_a));
+        assert_eq!(
+            app2.data.book_voices.get("book-a").map(String::as_str),
+            Some("voice-a")
+        );
+        drop(app2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_a_book_also_removes_its_reading_profile() {
+        let (mut app, root, _frame) = test_app("delete-profile");
+        app.data
+            .reading_profiles
+            .insert("gone".into(), ReadingProfile::default());
+        app.data
+            .reading_profiles
+            .insert("kept".into(), ReadingProfile::default());
+        app.finish_library(Ok(LibraryResult::Deleted("gone".into())));
+        assert!(!app.data.reading_profiles.contains_key("gone"));
+        assert!(app.data.reading_profiles.contains_key("kept"));
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn theme_sepia_resolves_for_any_system_theme() {
+        assert_eq!(
+            resolve_theme_mode(ThemePref::Sepia, ThemeMode::Light),
+            ThemeMode::Sepia
+        );
+        assert_eq!(
+            resolve_theme_mode(ThemePref::Sepia, ThemeMode::Dark),
+            ThemeMode::Sepia
+        );
+    }
+
+    #[test]
+    fn footnote_popup_keeps_text_stable_reports_missing_and_locks_shortcuts() {
+        let (mut app, root, mut frame) = test_app("footnote");
+        let path = PathBuf::from("tests/fixtures/epub2_nested.epub");
+        let book = EpubBook::open(&path).unwrap();
+        app.finish_open(path, open_book_worker(book, &app.data.positions).unwrap());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        app.show_footnote(Target::new(
+            "OEBPS/text/ch1.xhtml",
+            Some("kapitel-1".into()),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let loaded = loop {
+            render_test_frame(&mut app, &mut frame, Vec::new());
+            if let Some(Some(text)) = app.nav.note_state() {
+                assert!(
+                    text.contains("Kapitel 1") && text.contains("Anfang"),
+                    "{text}"
+                );
+                break text;
+            }
+            assert!(Instant::now() < deadline, "footnote did not load");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        // The worker channel disconnects after one value; later frames must
+        // keep the loaded excerpt instead of replacing it with the fallback.
+        for _ in 0..8 {
+            render_test_frame(&mut app, &mut frame, Vec::new());
+            assert_eq!(app.nav.note_state(), Some(Some(loaded.clone())));
+        }
+        // Popup owns shortcuts: library and go-to must stay inactive.
+        key_test(&mut app, &mut frame, egui::Key::L, egui::Modifiers::CTRL);
+        assert!(app.view.book.is_some());
+        assert!(app.nav.note_state().is_some());
+        key_test(&mut app, &mut frame, egui::Key::G, egui::Modifiers::CTRL);
+        assert!(!app.nav.dialog_open());
+        assert!(app.nav.note_state().is_some());
+
+        key_test(
+            &mut app,
+            &mut frame,
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+        );
+        assert!(app.nav.note_state().is_none(), "Escape closes the popup");
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        // Missing targets report the dedicated missing footnote translation.
+        app.show_footnote(Target::new(
+            "OEBPS/text/ch1.xhtml",
+            Some("does-not-exist".into()),
+        ));
+        let missing = loop {
+            render_test_frame(&mut app, &mut frame, Vec::new());
+            if let Some(Some(text)) = app.nav.note_state() {
+                break text;
+            }
+            assert!(Instant::now() < deadline, "missing footnote did not show");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(missing, app.i18n.tr("footnote.missing"));
+        for _ in 0..8 {
+            render_test_frame(&mut app, &mut frame, Vec::new());
+            assert_eq!(app.nav.note_state(), Some(Some(missing.clone())));
+        }
+        key_test(
+            &mut app,
+            &mut frame,
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+        );
+        assert!(app.nav.note_state().is_none());
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn footnote_popup_go_button_jumps_and_back_returns_to_original() {
+        let (mut app, root, mut frame) = test_app("footnote-jump");
+        app.ctx.enable_accesskit();
+        let path = PathBuf::from("tests/fixtures/epub2_nested.epub");
+        let book = EpubBook::open(&path).unwrap();
+        app.finish_open(path, open_book_worker(book, &app.data.positions).unwrap());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        let original = app.reader.current_position().unwrap();
+        assert_eq!(original.chapter, "OEBPS/text/ch1.xhtml");
+        app.show_footnote(Target::new(
+            "OEBPS/text/ch3.xhtml",
+            Some("kapitel-3".into()),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let go_label = app.i18n.tr("nav.go");
+        let pos = loop {
+            let output = render_test_output(&mut app, &mut frame, Vec::new());
+            if let Some(Some(text)) = app.nav.note_state() {
+                assert!(text.contains("Kapitel 3"), "{text}");
+            }
+            let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+            if let Some(rect) = nodes
+                .iter()
+                .find(|node| {
+                    node.role == eframe::egui::accesskit::Role::Button
+                        && node.label.as_deref() == Some(go_label.as_str())
+                })
+                .and_then(|node| node.rect)
+            {
+                break rect.center();
+            }
+            assert!(Instant::now() < deadline, "footnote go button not found");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        click_test_at(&mut app, &mut frame, pos, egui::PointerButton::Primary);
+        wait_for_chapter(&mut app, &mut frame);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 2);
+        assert_eq!(app.nav.history_state(), (1, 0, true));
+        assert!(app.nav.note_state().is_none());
+
+        app.navigate(false);
+        wait_for_chapter(&mut app, &mut frame);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 0);
+        assert_eq!(app.nav.history_state(), (0, 1, true));
+        let back = app.reader.current_position().unwrap();
+        assert_eq!(back.chapter, original.chapter);
+        assert_eq!(
+            (back.block, back.char_offset),
+            (original.block, original.char_offset)
+        );
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn progress_click_shortcuts_dialog_accessibility_and_summary() {
+        let (mut app, root, mut frame) = test_app("progress");
+        app.ctx.enable_accesskit();
+        let path = PathBuf::from("tests/fixtures/epub2_nested.epub");
+        let book = EpubBook::open(&path).unwrap();
+        app.finish_open(path, open_book_worker(book, &app.data.positions).unwrap());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !app.nav.counts_loaded() {
+            render_test_frame(&mut app, &mut frame, Vec::new());
+            assert!(Instant::now() < deadline, "progress counts timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Summary carries chapter and book reading/listening times explicitly.
+        let chapters = app.view.book.as_ref().unwrap().index.chapters.len();
+        let lines = app.progress_summary_for(0, chapters, app.reader.chapter_progress());
+        assert_eq!(lines[0], app.i18n.tr("progress.title"));
+        assert!(lines.len() >= 4, "{lines:?}");
+        let chapter_label = app.i18n.tr("nav.chapter");
+        let book_label = app.i18n.tr("progress.book");
+        assert!(lines
+            .iter()
+            .any(|l| l.starts_with(&format!("{chapter_label}:"))));
+        assert!(lines
+            .iter()
+            .any(|l| l.starts_with(&format!("{book_label}:"))));
+        let read_key = app.i18n.tr("progress.remaining_reading");
+        let listen_key = app.i18n.tr("progress.remaining_listening");
+        for line in lines.iter().skip(2) {
+            assert!(line.contains(read_key.split("{time}").next().unwrap()));
+            assert!(line.contains(read_key.split("{time}").nth(1).unwrap()));
+            assert!(line.contains(listen_key.split("{time}").next().unwrap()));
+            assert!(line.contains(listen_key.split("{time}").nth(1).unwrap()));
+        }
+
+        // A real primary click on the title progress strip jumps by fraction.
+        let expected = app.nav.destination_at(0.95).unwrap();
+        assert!(
+            expected.0 > 0,
+            "fixture target must leave the first chapter"
+        );
+        let pos = egui::pos2(900. * 0.95, 37.);
+        click_test_at(&mut app, &mut frame, pos, egui::PointerButton::Primary);
+        wait_for_chapter(&mut app, &mut frame);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, expected.0);
+        assert_eq!(app.nav.history_state(), (1, 0, true));
+
+        // Ctrl+G opens the dialog, underlying shortcuts and strip are locked.
+        key_test(&mut app, &mut frame, egui::Key::G, egui::Modifiers::CTRL);
+        assert!(app.nav.dialog_open());
+        let chapter_before = app.view.book.as_ref().unwrap().chapter_idx;
+        key_test(&mut app, &mut frame, egui::Key::L, egui::Modifiers::CTRL);
+        assert!(app.view.book.is_some(), "library shortcut is blocked");
+        assert!(app.nav.dialog_open());
+        click_test_at(
+            &mut app,
+            &mut frame,
+            egui::pos2(90., 37.),
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, chapter_before);
+        assert!(app.nav.dialog_open());
+
+        // Chapter and percent fields expose accessible names; the dialog also
+        // shows the full summary with chapter/book remaining times.
+        let output = render_test_output(&mut app, &mut frame, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        let percent_label = app.i18n.tr("nav.percent");
+        assert!(
+            nodes.iter().any(|node| {
+                node.role != eframe::egui::accesskit::Role::Label
+                    && node.names.iter().any(|name| name == chapter_label.as_str())
+            }),
+            "chapter field has an accessible name: {nodes:?}"
+        );
+        assert!(
+            nodes.iter().any(|node| {
+                node.role != eframe::egui::accesskit::Role::Label
+                    && node.names.iter().any(|name| name == percent_label.as_str())
+            }),
+            "percent field has an accessible name: {nodes:?}"
+        );
+        let progress_title = app.i18n.tr("progress.title");
+        let text_of = |node: &TestNode| {
+            node.label
+                .as_deref()
+                .or(node.value.as_deref())
+                .unwrap_or("")
+                .to_owned()
+        };
+        assert!(nodes.iter().any(|node| text_of(node) == progress_title));
+        assert!(nodes
+            .iter()
+            .any(|node| text_of(node).starts_with(&format!("{chapter_label}:"))));
+        assert!(nodes
+            .iter()
+            .any(|node| text_of(node).starts_with(&format!("{book_label}:"))));
+        // Header buttons behind the dialog are disabled as well.
+        let library_label = app.i18n.tr("header.library");
+        let header_rect = nodes
+            .iter()
+            .find(|node| {
+                node.role == eframe::egui::accesskit::Role::Button
+                    && node.label.as_deref() == Some(library_label.as_str())
+            })
+            .and_then(|node| node.rect)
+            .expect("library header button");
+        click_test_at(
+            &mut app,
+            &mut frame,
+            header_rect.center(),
+            egui::PointerButton::Primary,
+        );
+        assert!(app.view.book.is_some(), "header click is blocked");
+        assert!(app.nav.dialog_open());
+
+        key_test(
+            &mut app,
+            &mut frame,
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.nav.dialog_open());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        // Right-click on the strip opens the dialog as well.
+        click_test_at(
+            &mut app,
+            &mut frame,
+            egui::pos2(300., 37.),
+            egui::PointerButton::Secondary,
+        );
+        assert!(app.nav.dialog_open());
+        key_test(
+            &mut app,
+            &mut frame,
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.nav.dialog_open());
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn image_zoom_blocks_underlying_controls_and_escape_closes() {
+        let (mut app, root, mut frame) = test_app("zoom");
+        app.ctx.enable_accesskit();
+        let path = PathBuf::from("tests/fixtures/epub2_nested.epub");
+        let book = EpubBook::open(&path).unwrap();
+        app.finish_open(path, open_book_worker(book, &app.data.positions).unwrap());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        let chapter = app.view.book.as_ref().unwrap().chapter_idx;
+
+        app.reader.zoom = Some((egui::TextureId::Managed(0), egui::vec2(48., 48.)));
+        let output = render_test_output(&mut app, &mut frame, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        let library_label = app.i18n.tr("header.library");
+        let header_rect = nodes
+            .iter()
+            .find(|node| {
+                node.role == eframe::egui::accesskit::Role::Button
+                    && node.label.as_deref() == Some(library_label.as_str())
+            })
+            .and_then(|node| node.rect)
+            .expect("library header button");
+        click_test_at(
+            &mut app,
+            &mut frame,
+            header_rect.center(),
+            egui::PointerButton::Primary,
+        );
+        assert!(app.view.book.is_some(), "header click is blocked");
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, chapter);
+
+        app.reader.zoom = Some((egui::TextureId::Managed(0), egui::vec2(48., 48.)));
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        click_test_at(
+            &mut app,
+            &mut frame,
+            egui::pos2(855., 37.),
+            egui::PointerButton::Primary,
+        );
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, chapter);
+        assert_eq!(app.nav.history_state(), (0, 0, false));
+
+        app.reader.zoom = Some((egui::TextureId::Managed(0), egui::vec2(48., 48.)));
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        click_test_at(
+            &mut app,
+            &mut frame,
+            egui::pos2(450., 200.),
+            egui::PointerButton::Primary,
+        );
+        assert!(app.reader.zoom.is_none(), "click closes the zoom overlay");
+
+        app.reader.zoom = Some((egui::TextureId::Managed(0), egui::vec2(48., 48.)));
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        key_test(
+            &mut app,
+            &mut frame,
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+        );
+        assert!(app.reader.zoom.is_none(), "Escape closes the zoom overlay");
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reader_preferences_pause_auto_scroll_for_overlay_and_loading_speech() {
+        let prefs = Preferences {
+            auto_scroll: true,
+            auto_scroll_speed: 77.0,
+            font_size: 32.0,
+            reader_bg_rgb: Some([1, 2, 3]),
+            ..Preferences::default()
+        };
+        let normal = reader_preferences(&prefs, false);
+        assert!(normal.auto_scroll);
+        assert_eq!(normal.font_size, 32.0);
+        assert_eq!(normal.reader_bg_rgb, Some([1, 2, 3]));
+        let paused = reader_preferences(&prefs, true);
+        assert!(!paused.auto_scroll);
+        assert_eq!(paused.auto_scroll_speed, 77.0);
+        assert_eq!(paused.font_size, 32.0);
     }
 
     #[test]

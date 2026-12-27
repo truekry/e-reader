@@ -402,6 +402,11 @@ mod tests {
             alt: true,
             ..Modifiers::NONE
         };
+        let alt_shift = Modifiers {
+            alt: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
 
         assert_eq!(press(&ctx, Key::O, ctrl), vec![ShortcutCommand::OpenFile]);
         assert_eq!(
@@ -445,6 +450,17 @@ mod tests {
         assert_eq!(
             press(&ctx, Key::ArrowRight, alt),
             vec![ShortcutCommand::NextChapter]
+        );
+        assert_eq!(press(&ctx, Key::G, ctrl), vec![ShortcutCommand::GoTo]);
+        assert_eq!(
+            press(&ctx, Key::ArrowLeft, alt_shift),
+            vec![ShortcutCommand::Back],
+            "explicit Shift binding wins over Alt+Left chapter shortcut"
+        );
+        assert_eq!(
+            press(&ctx, Key::ArrowRight, alt_shift),
+            vec![ShortcutCommand::Forward],
+            "explicit Shift binding wins over Alt+Right chapter shortcut"
         );
         assert_eq!(
             press(&ctx, Key::PageDown, Modifiers::NONE),

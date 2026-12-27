@@ -25,22 +25,48 @@ wird sie ebenfalls importiert und direkt angezeigt.
 - **Navigation:** Strg+F sucht, F3 und Umschalt+F3 wechseln den Treffer.
   Strg+B setzt ein Lesezeichen. Unter Inhalt → Lesezeichen öffnet ein
   Doppelklick die Stelle; das gilt weiterhin unabhängig von der Auswahl im
-  Buch. F11 schaltet Vollbild um, Esc schließt zuerst Dialoge, hebt sonst die
+  Buch. Strg+G oder ein Rechtsklick auf den Lesefortschritt öffnet „Gehe zu“
+  für Kapitelnummer und Prozentposition. Zurück und Vorwärts
+  (Alt+Umschalt+Links/Rechts) folgen Sprüngen über Suche, Inhalt, Lesezeichen,
+  Links, Fußnoten und Fortschritt; Alt+Links/Rechts wechselt weiterhin das
+  Kapitel. „Zur letzten Lesestelle“ kehrt zur regulären Lesestelle zurück.
+  Der klickbare Fortschrittsstreifen am unteren Rand der Fenster-Titelleiste
+  zeigt Kapitel, Prozent und geschätzte Restzeit zum Lesen und Hören; ein Klick
+  springt dorthin. Tooltip und Dialog „Gehe zu“ zeigen die vollständigen
+  Angaben zu Kapitel und Buch samt Restzeiten auch bei schmalem Fenster.
+  F11 schaltet Vollbild um, Esc schließt zuerst Dialoge, hebt sonst die
   Textauswahl auf und verlässt danach das Vollbild.
-- **Lesen:** Die Pfeiltasten hoch/runter scrollen weich und zeilenweise,
-  Bild hoch/runter seitenweise. Alt+Links/Rechts wechselt das Kapitel. Text
-  wählst du per Ziehen mit der Maus, auch über Absätze hinweg; Doppelklick
-  wählt ein Wort, Dreifachklick einen Absatz. Rechtsklick in die Auswahl →
-  „Kopieren“ oder Strg+C kopiert den Klartext; Absatzumbrüche bleiben erhalten, reine
-  Bildschirmumbrüche nicht. Rechtsklick in den Buchtext bietet außerdem „Ab hier
-  vorlesen“ ab der angeklickten Stelle an; mit Auswahl erscheint zusätzlich
-  „Auswahl vorlesen“, das nur die Auswahl wiedergibt und an deren Ende stoppt.
-  Die Leseeinstellungen öffnest du über das
+- **Lesen:** Unter **Einstellungen → Typografie** wählst du den Lesemodus:
+  Scrollen (Standard), Einzelne Seite oder Doppelseite. In der Scrollansicht
+  scrollen die Pfeiltasten hoch/runter weich und zeilenweise, Bild
+  hoch/runter seitenweise; automatisches Scrollen ist dort mit 10–300 px/s
+  einstellbar. In den Seitenmodi blätterst du mit Mausrad, Pfeiltasten, Bild
+  hoch/runter oder Klick auf den linken/rechten Seitenrand; über
+  Kapitelgrenzen wird das nächste bzw. vorherige Kapitel geladen. Text wählst
+  du per Ziehen mit der Maus, auch über Absätze hinweg; Doppelklick wählt ein
+  Wort, Dreifachklick einen Absatz. Rechtsklick in die Auswahl → „Kopieren“
+  oder Strg+C kopiert den Klartext; Absatzumbrüche bleiben erhalten, reine
+  Bildschirmumbrüche nicht. Rechtsklick in den Buchtext bietet außerdem „Ab
+  hier vorlesen“ ab der angeklickten Stelle an; mit Auswahl erscheint
+  zusätzlich „Auswahl vorlesen“, das nur die Auswahl wiedergibt und an deren
+  Ende stoppt. Die Leseeinstellungen öffnest du über das
   Zahnradsymbol, das die früheren Aa-Schaltflächen ersetzt. Dort kannst du
-  Tasten, Schrift, Zeilenabstand, Textbreite, Ränder und Farben ändern.
-  Wähle eine installierte Leseschrift im Dropdown unter **Typografie**. Falls
-  sie fehlt, verwendet der Reader Serif.
+  Tastenkürzel, Schrift, Schriftgröße, Zeilenabstand, Textbreite, Ränder, Blocksatz,
+  Silbentrennung, Absatz- und Zeichenabstand, Buchfarben sowie Sepia als Theme
+  ändern. Eine installierte Leseschrift wählst du im Dropdown unter
+  **Typografie**. Fehlt sie, nutzt der Reader eingebettete TTF-/OTF-Schriften
+  des Buchs, sonst Serif. Eigene Text- und Hintergrundfarben gelten nur für
+  die Lesefläche; der Kontrast wird nötig angepasst. Bilder vergrößerst du per
+  Klick; die Vergrößerung schließt per Klick auf die Lesefläche oder Esc, ohne
+  Klicks an darunterliegende Links, Seitenwechsel oder Bedienelemente
+  durchzureichen. Fußnotenlinks öffnen ein Popup mit dem verlinkten Absatz oder
+  einem eigenen Hinweis, wenn die Fußnote fehlt; „Gehe zu“ springt dorthin.
+  Schrift, Layout, Lesemodus und Buchfarben werden pro Buch
+  gespeichert; globale Einstellungen wie Theme, Covergröße, Vorlesen,
+  Auto-Scroll und Tastenkürzel bleiben im Regal.
 - **Vorlesen:** [Stimmen manuell installieren](tts/languages/README.md).
+  Sprachmodelle und Stimmen sind nicht im ZIP enthalten und werden separat
+  unter `tts\languages` installiert.
   Im Buch startet Strg+R das Vorlesen. Strg+P pausiert oder setzt fort,
   Strg+S stoppt. Unter **Einstellungen → Tastenkürzel** kannst du alle
   drei ändern. Mit Strg+Pfeil hoch/runter änderst du die Lautstärke in
@@ -75,7 +101,11 @@ wird sie ebenfalls importiert und direkt angezeigt.
   Die Textvorschau und das Wörterbuch funktionieren auch ohne Stimmen.
 - **Umziehen:** Schließe das Programm, dann kopiere den ganzen Ordner. In
   `data\library.sqlite3` stecken die Bücher, in `data\state.json` die Einstellungen
-  und Lesepositionen sowie Lesezeichen, Stimme pro Buch und Hörpositionen. Für ein Update kopiere `data` in den neuen Programmordner.
+  und Lesepositionen sowie Lesezeichen, Stimme pro Buch, Hörpositionen und
+  Leseprofile (Schrift, Layout, Lesemodus, Buchfarben). Die Ausspracheregeln
+  liegen separat in `data\pronunciation.json`. Eigene Sprachmodelle und Stimmen
+  unter `tts\languages` sind nicht im ZIP enthalten und werden separat
+  übernommen. Für ein Update kopiere `data` in den neuen Programmordner.
   Behalte `portable.flag` neben der EXE. Ohne diese Datei wird `%APPDATA%\e-reader`
   verwendet. Sichere den Ordner regelmäßig; die Daten liegen unverschlüsselt vor.
 
@@ -133,6 +163,30 @@ the chapter takes precedence for the reading position, the hearing position
 keeps advancing, and stop does not jump the reading position back to the heard
 sentence. After a restart read-aloud resumes there when the reading position
 still points to the same sentence in the same chapter.
+
+Under Settings → Typography choose the reading mode (Scroll, Single page, Two
+pages), justification, hyphenation, paragraph spacing and letter spacing. In
+Scroll mode auto-scroll advances at 10–300 px/s and continues into the next
+chapter. Appearance offers Sepia and custom book text and background colours
+for the reading area only, with automatic contrast correction. Font, layout,
+reading mode and book colours are saved per book; global settings such as
+theme, cover size, read-aloud, auto-scroll and shortcuts remain global. In the
+paged modes turn pages with the mouse wheel, arrow keys, Page Up/Down or a
+click near the left or right edge, including across chapter boundaries. Click
+an image to enlarge it; click the reading area or press Esc to close it,
+without the closing click passing through to links, page turns or controls
+underneath. Footnote links open a popup with the linked paragraph, or its own
+notice if the footnote is missing, and a Go to action. Ctrl+G or
+right-clicking the progress bar opens Go to for chapter number and
+percentage; Back and Forward (Alt+Shift+Left/Right) follow jumps while
+Alt+Left/Right still changes chapters, and Return to reading position goes
+back to the regular place. The clickable progress strip at the bottom of the
+window title bar shows chapter, percentage and estimated remaining reading
+time (220 words/min) and listening time (150 words/min × speech rate); its
+tooltip and Go to show the full chapter and book details also on narrow
+windows. New shortcuts can be changed under Settings →
+Keyboard shortcuts. Speech models and voices are not included in the ZIP;
+`pronunciation.json` stays separate in `data`.
 
 ## Français
 
@@ -195,6 +249,33 @@ d’avancer et l’arrêt ne ramène pas la position de lecture à la phrase
 entendue. Après un redémarrage, la lecture à voix haute reprend là si la
 position de lecture pointe encore vers la même phrase du même chapitre.
 
+Sous Réglages → Typographie, choisissez le mode de lecture (Défilement, Page
+unique, Deux pages), la justification, la césure, l’espacement des paragraphes
+et des lettres. En mode Défilement, le défilement automatique avance à
+10–300 px/s et passe au chapitre suivant. Apparence propose Sépia et des
+couleurs de texte et de fond personnalisées pour la seule zone de lecture,
+avec correction automatique du contraste. Police, mise en page, mode de
+lecture et couleurs du livre sont enregistrés par livre ; les réglages
+globaux (thème, taille de couverture, lecture à voix haute, défilement
+automatique, raccourcis) restent globaux. En mode pages, tournez avec la
+molette, les flèches, les touches Page précédente/Page suivante ou un clic
+près du bord gauche ou droit, y compris entre chapitres. Cliquez sur une image
+pour l’agrandir ; un clic sur la zone de lecture ou Échap la ferme, sans
+transmettre le clic aux liens, au changement de page ni aux commandes situés
+dessous. Les liens de note ouvrent une fenêtre avec le paragraphe lié ou un
+message propre si la note est introuvable, et l’action Aller à. Ctrl+G ou un
+clic droit sur la bande de progression en bas de la barre de titre de la
+fenêtre ouvre Aller à pour le numéro de chapitre et le pourcentage ; Retour et
+Avancer (Alt+Maj+Gauche/Droite) suivent les sauts, Alt+Gauche/Droite change
+toujours de chapitre, et Reprendre la lecture revient au point habituel. La
+bande de progression cliquable, en bas de la barre de titre de la fenêtre,
+affiche le chapitre, le pourcentage et les durées restantes estimées : lecture
+(220 mots/min) et écoute (150 mots/min × vitesse de parole) ; son info-bulle et
+Aller à affichent les détails complets du chapitre et du livre, même sur une
+fenêtre étroite. Les nouveaux raccourcis se modifient sous Réglages → Raccourcis
+clavier. Les modèles vocaux et les voix ne sont pas inclus dans le ZIP ;
+`pronunciation.json` reste séparé dans `data`.
+
 ## Español
 
 Ctrl+F abre la búsqueda, F3 y Mayús+F3 recorren los resultados. Ctrl+B añade
@@ -254,8 +335,38 @@ escucha sigue avanzando y al detener no se vuelve a la frase escuchada. Tras
 reiniciar, la lectura en voz alta continúa ahí si la posición de lectura sigue
 apuntando a la misma frase del mismo capítulo.
 
+En Ajustes → Tipografía eliges el modo de lectura (Desplazamiento, Página
+única, Dos páginas), la justificación, la división de palabras, el espaciado
+de párrafos y el espaciado entre letras. En el modo Desplazamiento, el
+desplazamiento automático avanza a 10–300 px/s y continúa en el capítulo
+siguiente. Apariencia ofrece Sepia y colores personalizados de texto y fondo
+solo para el área de lectura, con corrección automática del contraste. La
+fuente, el diseño, el modo de lectura y los colores del libro se guardan por
+libro; los ajustes globales (tema, tamaño de portada, lectura en voz alta,
+desplazamiento automático, atajos) siguen siendo globales. En los modos de
+página, pasa páginas con la rueda, las flechas, las teclas de página anterior
+y siguiente o un clic cerca del borde izquierdo o derecho, también entre
+capítulos. Haz clic en una imagen para ampliarla; un clic en la zona de lectura
+o Esc la cierra, sin pasar el clic a los enlaces, al cambio de página ni a los
+controles inferiores. Los enlaces de nota abren una ventana con el párrafo
+enlazado o un aviso propio si falta la nota, y la acción Ir a. Ctrl+G o el clic
+derecho en la franja de progreso en el borde inferior de la barra de título de
+la ventana abre Ir a para el número de capítulo y el porcentaje; Atrás y
+Adelante (Alt+Mayús+Izquierda/Derecha) siguen los saltos,
+Alt+Izquierda/Derecha cambia de capítulo como antes, y Volver al punto de
+lectura regresa al punto habitual. La franja de progreso clicable, en el borde
+inferior de la barra de título de la ventana, muestra el capítulo, el
+porcentaje y los tiempos restantes estimados: lectura (220 palabras/min) y
+escucha (150 palabras/min × velocidad de lectura); su información sobre
+herramientas y el diálogo Ir a muestran los datos completos de capítulo y
+libro también en ventanas estrechas. Los nuevos atajos se cambian en Ajustes →
+Atajos de teclado. Los modelos de voz y las voces no se incluyen en el ZIP;
+`pronunciation.json` sigue aparte en `data`.
+
 **Backup / Sauvegarde / Copia de seguridad:** Close the app / Fermez
 l’application / Cierra la aplicación → copy / copiez / copia `data\`
-(`library.sqlite3` + `state.json`). Keep / Gardez / Conserva `portable.flag`.
+(`library.sqlite3`, `state.json` with reading profiles, `pronunciation.json`).
+Keep / Gardez / Conserva `portable.flag`. Speech models and voices under
+`tts\languages` are not in the ZIP.
 
 Windows 10/11 x64 · OpenGL · Offline · `LICENSES.md` · `docs\`

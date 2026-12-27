@@ -111,12 +111,102 @@ impl Palette {
         }
     }
 
+    /// Warm sepia paper with dark brown ink and a muted brown accent.
+    pub fn sepia() -> Self {
+        let accent = Color32::from_rgb(0x8A, 0x5A, 0x2B);
+        let selection = Color32::from_rgb(0xE3, 0xD2, 0xAE);
+        Self {
+            mode: ThemeMode::Sepia,
+            bg: Color32::from_rgb(0xF4, 0xEC, 0xD8),
+            panel: Color32::from_rgb(0xEE, 0xE5, 0xCF),
+            panel_alt: Color32::from_rgb(0xE4, 0xD8, 0xBC),
+            text: Color32::from_rgb(0x3B, 0x30, 0x24),
+            muted: Color32::from_rgb(0x63, 0x55, 0x44),
+            accent,
+            on_accent: Color32::from_rgb(0xFF, 0xF8, 0xEC),
+            link: Color32::from_rgb(0x7A, 0x45, 0x1E),
+            selection,
+            sentence: selection,
+            sentence_outline: accent,
+            border: Color32::from_rgb(0xD0, 0xBF, 0x9C),
+            error: Color32::from_rgb(0xA0, 0x2A, 0x1F),
+            warning: Color32::from_rgb(0x86, 0x54, 0x00),
+        }
+    }
+
     pub fn for_mode(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Light => Self::light(),
             ThemeMode::Dark => Self::dark(),
             ThemeMode::Oled => Self::oled(),
+            ThemeMode::Sepia => Self::sepia(),
         }
+    }
+
+    /// Derive the reading-surface palette from the chrome palette: optional
+    /// custom background and text colours override only the book area. Chrome
+    /// surfaces (`panel`, `panel_alt`, `border`, status colours) stay
+    /// unchanged; ink and marks are adjusted just enough to stay readable.
+    pub fn with_reader_colors(mut self, bg: Option<[u8; 3]>, text: Option<[u8; 3]>) -> Self {
+        if bg.is_none() && text.is_none() {
+            return self;
+        }
+        let from_rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+        let background = bg.map(from_rgb).unwrap_or(self.bg);
+        self.bg = background;
+        // Mix towards whichever extreme reaches more contrast on this paper.
+        let toward_white = contrast_ratio(Color32::WHITE, background)
+            >= contrast_ratio(Color32::BLACK, background);
+        self.text = match text {
+            Some(chosen) => {
+                let chosen = from_rgb(chosen);
+                if contrast_ratio(chosen, background) >= TEXT_MIN_CONTRAST {
+                    chosen
+                } else {
+                    ensure_contrast(chosen, &[background], TEXT_MIN_CONTRAST, toward_white)
+                }
+            }
+            None => {
+                let ink = if contrast_ratio(self.text, background) >= READER_TEXT_CONTRAST {
+                    self.text
+                } else {
+                    ensure_contrast(self.text, &[background], READER_TEXT_CONTRAST, toward_white)
+                };
+                if contrast_ratio(ink, background) >= TEXT_MIN_CONTRAST {
+                    ink
+                } else {
+                    ensure_contrast(ink, &[background], TEXT_MIN_CONTRAST, toward_white)
+                }
+            }
+        };
+        if contrast_ratio(self.muted, background) < READER_TEXT_CONTRAST {
+            self.muted = ensure_contrast(
+                self.muted,
+                &[background],
+                READER_TEXT_CONTRAST,
+                toward_white,
+            );
+        }
+        if contrast_ratio(self.link, background) < READER_TEXT_CONTRAST {
+            self.link =
+                ensure_contrast(self.link, &[background], READER_TEXT_CONTRAST, toward_white);
+        }
+        let mark = ensure_contrast(self.accent, &[background], MARK_MIN_CONTRAST, toward_white);
+        self.selection = reader_surface(
+            background,
+            mark,
+            &[self.panel, self.panel_alt],
+            &[self.text, self.muted, self.link],
+            self.text,
+        );
+        self.sentence = self.selection;
+        self.sentence_outline = ensure_contrast(
+            mark,
+            &[background, self.selection],
+            MARK_MIN_CONTRAST,
+            toward_white,
+        );
+        self
     }
 
     /// Palette for a resolved theme and an optional user-chosen highlight RGB.
@@ -167,12 +257,12 @@ impl Palette {
     /// Apply the palette to the egui context (widgets, windows, focus rings).
     pub fn apply(&self, ctx: &egui::Context) {
         let mut visuals = match self.mode {
-            ThemeMode::Light => egui::Visuals::light(),
+            ThemeMode::Light | ThemeMode::Sepia => egui::Visuals::light(),
             ThemeMode::Dark | ThemeMode::Oled => egui::Visuals::dark(),
         };
         let corner = CornerRadius::same(8);
         let shadow_alpha = match self.mode {
-            ThemeMode::Light => 32,
+            ThemeMode::Light | ThemeMode::Sepia => 32,
             ThemeMode::Dark => 96,
             ThemeMode::Oled => 120,
         };
@@ -246,7 +336,9 @@ impl Palette {
         w.open.expansion = 0.0;
 
         let (theme, pref) = match self.mode {
-            ThemeMode::Light => (egui::Theme::Light, egui::ThemePreference::Light),
+            ThemeMode::Light | ThemeMode::Sepia => {
+                (egui::Theme::Light, egui::ThemePreference::Light)
+            }
             // egui only knows light/dark; OLED builds on the dark visuals.
             ThemeMode::Dark | ThemeMode::Oled => (egui::Theme::Dark, egui::ThemePreference::Dark),
         };
@@ -270,6 +362,9 @@ const ACCENT_ADJUST_TARGET: f32 = 3.2;
 const MARK_MIN_CONTRAST: f32 = 3.0;
 /// Minimum WCAG contrast for text on derived surfaces.
 const TEXT_MIN_CONTRAST: f32 = 4.5;
+/// Target for automatic reading ink on a custom background (falls back to
+/// [`TEXT_MIN_CONTRAST`] when 7.0 is impossible, e.g. on mid-grey paper).
+const READER_TEXT_CONTRAST: f32 = 7.0;
 /// Largest share of the accent mixed into `bg` for the selection/sentence
 /// surface, in steps of [`TINT_STEP`].
 const TINT_STEPS: u32 = 180;
@@ -358,6 +453,48 @@ fn tinted_surface(
     mix(surface, accent, TINT_STEP)
 }
 
+/// Tinted selection surface for custom reading colours. Falls back to
+/// darkening or lightening the paper away from the ink when no accent tint
+/// keeps every foreground readable.
+fn reader_surface(
+    background: Color32,
+    accent: Color32,
+    other_surfaces: &[Color32],
+    foregrounds: &[Color32],
+    ink: Color32,
+) -> Color32 {
+    let feasible = |candidate: Color32| {
+        candidate != background
+            && other_surfaces.iter().all(|&other| candidate != other)
+            && foregrounds
+                .iter()
+                .all(|&fg| contrast_ratio(fg, candidate) >= TEXT_MIN_CONTRAST)
+            && contrast_ratio(accent, candidate) >= MARK_MIN_CONTRAST
+    };
+    let tinted = tinted_surface(background, accent, other_surfaces, foregrounds);
+    if feasible(tinted) {
+        return tinted;
+    }
+    let targets = if relative_luminance(ink) > relative_luminance(background) {
+        [Color32::BLACK, Color32::WHITE]
+    } else {
+        [Color32::WHITE, Color32::BLACK]
+    };
+    for target in targets {
+        for step in (1..=20).rev() {
+            let candidate = mix(background, target, step as f32 * 0.01);
+            if feasible(candidate) {
+                return candidate;
+            }
+        }
+    }
+    if background != Color32::BLACK {
+        mix(background, Color32::BLACK, 0.02)
+    } else {
+        mix(background, Color32::WHITE, 0.02)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,7 +509,12 @@ mod tests {
 
     #[test]
     fn light_and_dark_palettes_are_readable() {
-        for palette in [Palette::light(), Palette::dark(), Palette::oled()] {
+        for palette in [
+            Palette::light(),
+            Palette::dark(),
+            Palette::oled(),
+            Palette::sepia(),
+        ] {
             let name = format!("{:?}", palette.mode);
             // Body text.
             assert_contrast(&format!("{name} text/bg"), palette.text, palette.bg, 7.0);
@@ -517,9 +659,14 @@ mod tests {
         assert_eq!(Palette::for_mode(ThemeMode::Light), Palette::light());
         assert_eq!(Palette::for_mode(ThemeMode::Dark), Palette::dark());
         assert_eq!(Palette::for_mode(ThemeMode::Oled), Palette::oled());
+        assert_eq!(Palette::for_mode(ThemeMode::Sepia), Palette::sepia());
         assert_eq!(Palette::light().mode, ThemeMode::Light);
         assert_eq!(Palette::dark().mode, ThemeMode::Dark);
         assert_eq!(Palette::oled().mode, ThemeMode::Oled);
+        assert_eq!(Palette::sepia().mode, ThemeMode::Sepia);
+        // Sepia is warm paper: red >= green > blue in the background.
+        let sepia = Palette::sepia();
+        assert!(sepia.bg.r() >= sepia.bg.g() && sepia.bg.g() > sepia.bg.b());
         assert_ne!(Palette::light().bg, Palette::dark().bg);
         // OLED uses a true-black reading surface and dimmer panels than dark.
         assert_eq!(Palette::oled().bg, Color32::BLACK);
@@ -529,7 +676,12 @@ mod tests {
 
     #[test]
     fn for_preferences_without_rgb_keeps_theme_defaults() {
-        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Oled] {
+        for mode in [
+            ThemeMode::Light,
+            ThemeMode::Dark,
+            ThemeMode::Oled,
+            ThemeMode::Sepia,
+        ] {
             assert_eq!(
                 Palette::for_preferences(mode, None),
                 Palette::for_mode(mode)
@@ -546,6 +698,10 @@ mod tests {
         assert_eq!(
             Palette::for_preferences(ThemeMode::Oled, None),
             Palette::oled()
+        );
+        assert_eq!(
+            Palette::for_preferences(ThemeMode::Sepia, None),
+            Palette::sepia()
         );
     }
 
@@ -568,7 +724,12 @@ mod tests {
             [0x4F, 0xD1, 0xC5],
             [0x5C, 0xC8, 0xC0],
         ];
-        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Oled] {
+        for mode in [
+            ThemeMode::Light,
+            ThemeMode::Dark,
+            ThemeMode::Oled,
+            ThemeMode::Sepia,
+        ] {
             let base = Palette::for_mode(mode);
             for surface in [base.bg, base.panel, base.panel_alt] {
                 cases.push(rgb(surface));
@@ -591,7 +752,12 @@ mod tests {
 
     #[test]
     fn custom_highlight_derives_readable_ui_and_sentence_colours() {
-        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Oled] {
+        for mode in [
+            ThemeMode::Light,
+            ThemeMode::Dark,
+            ThemeMode::Oled,
+            ThemeMode::Sepia,
+        ] {
             let base = Palette::for_mode(mode);
             for rgb in custom_cases() {
                 let p = Palette::for_preferences(mode, Some(rgb));
@@ -667,7 +833,12 @@ mod tests {
     #[test]
     fn custom_extremes_are_adjusted_for_the_active_theme() {
         // A colour equal to a surface gets adjusted to a visible contrast.
-        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::Oled] {
+        for mode in [
+            ThemeMode::Light,
+            ThemeMode::Dark,
+            ThemeMode::Oled,
+            ThemeMode::Sepia,
+        ] {
             let base = Palette::for_mode(mode);
             for surface in [base.bg, base.panel, base.panel_alt] {
                 let p = Palette::for_preferences(mode, Some(rgb(surface)));
@@ -681,15 +852,18 @@ mod tests {
             }
         }
 
-        // Pure white on light and pure black on dark/OLED are adjusted.
-        let light_white = Palette::for_preferences(ThemeMode::Light, Some([255, 255, 255]));
-        assert_ne!(light_white.accent, Color32::WHITE);
-        assert_contrast(
-            "light white accent/bg",
-            light_white.accent,
-            light_white.bg,
-            MARK_MIN_CONTRAST,
-        );
+        // Pure white on light/sepia and pure black on dark/OLED are adjusted.
+        for mode in [ThemeMode::Light, ThemeMode::Sepia] {
+            let base = Palette::for_mode(mode);
+            let light_white = Palette::for_preferences(mode, Some([255, 255, 255]));
+            assert_ne!(light_white.accent, Color32::WHITE);
+            assert_contrast(
+                &format!("{mode:?} white accent/bg"),
+                light_white.accent,
+                base.bg,
+                MARK_MIN_CONTRAST,
+            );
+        }
         for mode in [ThemeMode::Dark, ThemeMode::Oled] {
             let base = Palette::for_mode(mode);
             let dark_black = Palette::for_preferences(mode, Some([0, 0, 0]));
@@ -715,6 +889,7 @@ mod tests {
             (Palette::dark(), egui::Theme::Dark),
             (Palette::oled(), egui::Theme::Dark),
             (Palette::light(), egui::Theme::Light),
+            (Palette::sepia(), egui::Theme::Light),
         ] {
             palette.apply(&ctx);
             assert_eq!(ctx.theme(), theme);
@@ -763,5 +938,123 @@ mod tests {
             .map(|font_id| font_id.size)
             .collect();
         assert_eq!(sizes, reference_sizes);
+    }
+
+    #[test]
+    fn reader_colors_only_change_the_book_surface_and_keep_contrast() {
+        for mode in [
+            ThemeMode::Light,
+            ThemeMode::Dark,
+            ThemeMode::Oled,
+            ThemeMode::Sepia,
+        ] {
+            let base = Palette::for_mode(mode);
+            assert_eq!(base.with_reader_colors(None, None), base);
+
+            for bg in [
+                [0x10, 0x14, 0x18],
+                [0xF4, 0xEC, 0xD8],
+                [0x80, 0x80, 0x80],
+                [0x00, 0x00, 0x00],
+                [0xFF, 0xFF, 0xFF],
+                [0x1E, 0x3E, 0x44],
+            ] {
+                let p = base.with_reader_colors(Some(bg), None);
+                let label = format!("{mode:?} bg {bg:?}");
+                // Chrome stays on the theme palette.
+                assert_eq!(p.mode, base.mode, "{label}");
+                assert_eq!(p.panel, base.panel, "{label}");
+                assert_eq!(p.panel_alt, base.panel_alt, "{label}");
+                assert_eq!(p.accent, base.accent, "{label}");
+                assert_eq!(p.on_accent, base.on_accent, "{label}");
+                assert_eq!(p.border, base.border, "{label}");
+                assert_eq!(p.error, base.error, "{label}");
+                assert_eq!(p.warning, base.warning, "{label}");
+                // Book surface uses the chosen background and readable ink.
+                assert_eq!(rgb(p.bg), bg, "{label}");
+                assert_contrast(&format!("{label} text/bg"), p.text, p.bg, TEXT_MIN_CONTRAST);
+                assert_contrast(
+                    &format!("{label} muted/bg"),
+                    p.muted,
+                    p.bg,
+                    TEXT_MIN_CONTRAST,
+                );
+                assert_contrast(&format!("{label} link/bg"), p.link, p.bg, TEXT_MIN_CONTRAST);
+                for (name, fg) in [("text", p.text), ("muted", p.muted), ("link", p.link)] {
+                    assert_contrast(
+                        &format!("{label} {name}/selection"),
+                        fg,
+                        p.selection,
+                        TEXT_MIN_CONTRAST,
+                    );
+                }
+                assert_eq!(p.sentence, p.selection, "{label}");
+                assert_ne!(p.selection, p.bg, "{label}");
+                assert_ne!(p.selection, p.panel, "{label}");
+                assert_ne!(p.selection, p.panel_alt, "{label}");
+                assert_contrast(
+                    &format!("{label} outline/bg"),
+                    p.sentence_outline,
+                    p.bg,
+                    MARK_MIN_CONTRAST,
+                );
+                assert_contrast(
+                    &format!("{label} outline/sentence"),
+                    p.sentence_outline,
+                    p.sentence,
+                    MARK_MIN_CONTRAST,
+                );
+            }
+
+            // Explicit colours are kept when readable, and repaired when not.
+            let custom =
+                base.with_reader_colors(Some([0x1B, 0x1B, 0x1B]), Some([0xE0, 0xC0, 0x80]));
+            assert_eq!(rgb(custom.bg), [0x1B, 0x1B, 0x1B]);
+            assert_eq!(rgb(custom.text), [0xE0, 0xC0, 0x80]);
+            assert_contrast(
+                "chosen text on chosen bg",
+                custom.text,
+                custom.bg,
+                TEXT_MIN_CONTRAST,
+            );
+
+            let unreadable =
+                base.with_reader_colors(Some([0x20, 0x20, 0x20]), Some([0x24, 0x24, 0x24]));
+            assert_eq!(rgb(unreadable.bg), [0x20, 0x20, 0x20]);
+            assert_ne!(unreadable.text, Color32::from_rgb(0x24, 0x24, 0x24));
+            assert_contrast(
+                "repaired text on chosen bg",
+                unreadable.text,
+                unreadable.bg,
+                TEXT_MIN_CONTRAST,
+            );
+
+            // Text-only override keeps the theme background and stays readable.
+            let text_only = base.with_reader_colors(None, Some(rgb(base.bg)));
+            assert_eq!(text_only.bg, base.bg);
+            assert_ne!(text_only.text, base.bg);
+            assert_contrast(
+                "repaired text on theme bg",
+                text_only.text,
+                base.bg,
+                TEXT_MIN_CONTRAST,
+            );
+        }
+
+        // Auto ink reaches 7.0 on clearly dark or light paper.
+        let dark_paper = Palette::light().with_reader_colors(Some([0x10, 0x14, 0x18]), None);
+        assert_contrast(
+            "auto text on dark paper",
+            dark_paper.text,
+            dark_paper.bg,
+            7.0,
+        );
+        let light_paper = Palette::dark().with_reader_colors(Some([0xF4, 0xEC, 0xD8]), None);
+        assert_contrast(
+            "auto text on light paper",
+            light_paper.text,
+            light_paper.bg,
+            7.0,
+        );
     }
 }

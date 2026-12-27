@@ -94,11 +94,14 @@ Prüfprotokoll: [Prüfprotokoll 0.8.0](docs/TESTPROTOKOLL-0.8.0.md) · [Release 
 
 ## 0.9.0 – Lesekomfort (7–9, 13–19, 23)
 
-- [ ] **Lesemodi:** Scrollansicht beibehalten, Einzel- und Doppelseiten ergänzen. Per Mausrad, Pfeiltasten oder Klick auf den Seitenrand blättern. Kapitelübergreifendes und automatisches Scrollen mit einstellbarem Tempo anbieten.
-- [ ] **Navigation:** Nach Sprüngen über Suche, Inhaltsverzeichnis, Fußnoten und Lesezeichen zurück und vorwärts navigieren. Rückkehr zur letzten regulären Lesestelle ermöglichen. `Strg + G` öffnet „Gehe zu“ für Kapitel und Prozentposition.
-- [ ] **Fortschritt:** Kapitel nach Textmenge gewichten. Kapitelnummer, Prozentwert sowie verbleibende Lese- und Hörzeit für Kapitel und Buch anzeigen. Sprünge über den Fortschrittsbalken ermöglichen.
-- [ ] **Typografie und Profile:** Blocksatz, Silbentrennung, Absatz- und Zeichenabstände, Sepia sowie eigene Text- und Hintergrundfarben ergänzen. Leseprofile pro Buch speichern.
-- [ ] **Buchdarstellung:** Bilder vergrößern, Fußnoten im Popup öffnen und die Darstellung von Tabellen, CSS, eingebetteten Schriften und SVG verbessern.
+Stand: **0.9.0** (Zwischenversion). Häkchen kennzeichnen die Umsetzung. Volle Abnahme erst bei 1.0 RC; offene Prüfungen stehen im Prüfprotokoll.
+Prüfprotokoll: [Prüfprotokoll 0.9.0](docs/TESTPROTOKOLL-0.9.0.md) · [Release 0.9.0](docs/RELEASE-0.9.0.md)
+
+- [x] **Lesemodi:** Scrollansicht beibehalten, Einzel- und Doppelseiten ergänzen. Per Mausrad, Pfeiltasten oder Klick auf den Seitenrand blättern. Kapitelübergreifendes und automatisches Scrollen mit einstellbarem Tempo anbieten.
+- [x] **Navigation:** Nach Sprüngen über Suche, Inhaltsverzeichnis, Fußnoten und Lesezeichen zurück und vorwärts navigieren. Rückkehr zur letzten regulären Lesestelle ermöglichen. `Strg + G` öffnet „Gehe zu“ für Kapitel und Prozentposition.
+- [x] **Fortschritt:** Kapitel nach Textmenge gewichten. Kapitelnummer, Prozentwert sowie verbleibende Lese- und Hörzeit für Kapitel und Buch anzeigen. Sprünge über den Fortschrittsbalken ermöglichen.
+- [x] **Typografie und Profile:** Blocksatz, Silbentrennung, Absatz- und Zeichenabstände, Sepia sowie eigene Text- und Hintergrundfarben ergänzen. Leseprofile pro Buch speichern.
+- [x] **Buchdarstellung:** Bilder vergrößern, Fußnoten im Popup öffnen und die Darstellung von Tabellen, CSS, eingebetteten Schriften und SVG verbessern.
 
 **Abnahme:** Lesemodus, Schrift und Fensterbreite wechseln, ohne die Textstelle zu verlieren. Nach mehreren Sprüngen zur Ausgangsstelle zurückkehren. Fortschritt an einem Buch mit stark unterschiedlich langen Kapiteln prüfen.
 
@@ -127,5 +130,7 @@ Die folgenden Vorschläge aus dem Vergleich sind keine Freigabebedingungen. Ob s
 - [ ] **Kompatibilität:** Updates ab 0.5.0, portable Installation, verschiedene Bildschirmgrößen, Windows-Skalierungen und alle vier Oberflächensprachen testen.
 - [ ] **Offene Abnahme aus 0.6.0:** Vollständige Maus- und Tastaturabnahme von Suche, Lesezeichen und Vollbild in DE, EN, FR und ES bei echter hoher DPI, auch bei schmalem Fenster und im Vollbild (0.6.0 nur gezielt per UIA, F11 und in egui simulierten 100–200 % geprüft).
 - [ ] **Performance:** Startzeit, Speicherbedarf, Volltextsuche, Seitenwechsel und Vorlesen mit großen Büchern prüfen. Engpässe und reproduzierbare Fehler beheben.
+- [ ] **Vorlesen – gelegentlich vorgelesenes Anführungszeichen:** Besonders die wörtliche Zeichenfolge `" ...` (gerades doppeltes Anführungszeichen, Leerzeichen, drei Punkte) untersuchen und beheben. Mit echter Sprachausgabe bei direkter Rede, Ellipsen und Auswahl testen; Buchtext, Markierung, Abstände und normale Satzzeichen müssen erhalten bleiben.
+- [ ] **Einschlaftimer – Am Kapitelende stoppen:** Option „Am Kapitelende stoppen“ ergänzen: vor dem automatischen Kapitelwechsel pausieren, bewusstes Fortsetzen am nächsten Kapitel, Abbrechen, korrektes Verhalten am Buchende und bei reiner Auswahl sowie Timeranzeige in DE, EN, FR und ES.
 - [ ] **Freigabekandidat:** Abnahmeszenarien von 0.6.0 bis 0.10.0 mit frischem und bestehendem Profil wiederholen. Lesefunktionen auch ohne installierte Sprachmodelle prüfen.
 - [ ] **Release:** Nach erfolgreicher Abnahme Windows-Paket, Versionshinweise, Update- und Sicherungsanleitung sowie bekannte Einschränkungen veröffentlichen.

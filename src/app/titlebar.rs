@@ -13,6 +13,8 @@ impl ReaderApp {
         let ctx = ui.ctx().clone();
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let interactive =
+            self.reader.zoom.is_none() && !self.nav.note_open() && !self.nav.dialog_open();
         let palette = self.palette;
         let labels = match self.i18n.language() {
             Language::De => ["Minimieren", "Maximieren", "Schließen", "Wiederherstellen"],
@@ -33,20 +35,26 @@ impl ReaderApp {
                     bar.bottom() - 0.5,
                     Stroke::new(1., palette.border),
                 );
-                let active = if maximized {
+                let mut active = if maximized {
                     bar
                 } else {
                     bar.intersect(ctx.content_rect().shrink(5.))
                 };
+                if self.view.book.is_some() && self.editor.is_none() && !self.chrome.settings_open()
+                {
+                    active.max.y -= 6.;
+                }
                 let mut drag = active;
                 drag.max.x = bar.right() - BUTTON * 3.;
-                let response =
-                    ui.interact(drag, ui.scope_id().with("drag"), Sense::click_and_drag());
-                // Dragging and maximizing would leave the fullscreen view.
-                if !fullscreen && response.double_clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                } else if !fullscreen && response.drag_started_by(PointerButton::Primary) {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                if interactive {
+                    let response =
+                        ui.interact(drag, ui.scope_id().with("drag"), Sense::click_and_drag());
+                    // Dragging and maximizing would leave the fullscreen view.
+                    if !fullscreen && response.double_clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                    } else if !fullscreen && response.drag_started_by(PointerButton::Primary) {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
                 }
                 let origin = bar.left_center();
                 egui::Image::new(&self.title_icon).paint_at(
@@ -77,15 +85,17 @@ impl ReaderApp {
                     } else {
                         i
                     }];
-                    let r = ui
-                        .interact(
-                            rect.intersect(active),
-                            ui.scope_id().with(i),
-                            Sense::click(),
-                        )
-                        .on_hover_text(label);
-                    r.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-                    let t = ctx.animate_bool_with_time(r.id, r.hovered() || r.has_focus(), 0.11);
+                    let id = ui.scope_id().with(i);
+                    let (hovered, clicked) = if interactive {
+                        let r = ui
+                            .interact(rect.intersect(active), id, Sense::click())
+                            .on_hover_text(label);
+                        r.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+                        (r.hovered() || r.has_focus(), r.clicked())
+                    } else {
+                        (false, false)
+                    };
+                    let t = ctx.animate_bool_with_time(id, hovered, 0.11);
                     let close = i == 2;
                     let fill = if close {
                         Color32::from_rgb(202, 48, 66)
@@ -123,7 +133,7 @@ impl ReaderApp {
                             painter.line_segment([glyph.left_bottom(), glyph.right_top()], stroke);
                         }
                     }
-                    if r.clicked() {
+                    if clicked {
                         if fullscreen && i == 1 {
                             self.fullscreen.toggle(&ctx);
                         } else {
@@ -142,28 +152,78 @@ impl ReaderApp {
         let Some(chapter) = chapters.get(book.chapter_idx) else {
             return;
         };
-        let fraction =
-            (book.chapter_idx as f32 + self.reader.chapter_progress()) / chapters.len() as f32;
+        if !bar.is_positive() {
+            return;
+        }
+        let local = self.reader.chapter_progress();
+        let progress = self.nav.progress(book.chapter_idx, local);
+        let fraction = progress.map_or_else(
+            || (book.chapter_idx as f32 + local) / chapters.len() as f32,
+            |p| p.0,
+        );
         let painter = ui.painter();
         painter.hline(
             bar.left()..=bar.left() + bar.width() * fraction,
             bar.bottom() - 1.,
             Stroke::new(2., self.palette.accent),
         );
-        if let Some(title) = chapter
+        let status = format!(
+            "{}/{} · {:.0} %",
+            book.chapter_idx + 1,
+            chapters.len(),
+            fraction * 100.
+        );
+        let title = chapter
             .title
             .as_deref()
-            .filter(|t| bar.width() > 560. && t.len() < 512)
-        {
-            let text = painter.layout_no_wrap(
-                title.to_owned(),
-                FontId::proportional(12.),
-                self.palette.muted,
-            );
+            .filter(|s| s.len() < 512)
+            .unwrap_or_default();
+        let detail = progress
+            .map(|(_, left, total)| {
+                let rate = self.data.preferences.speech_rate;
+                format!(
+                    "{} · {} {}/{} min · {} {}/{} min",
+                    status,
+                    self.i18n.tr("nav.read"),
+                    reading_minutes(left),
+                    reading_minutes(total),
+                    self.i18n.tr("nav.listen"),
+                    listening_minutes(left, rate),
+                    listening_minutes(total, rate)
+                )
+            })
+            .unwrap_or_else(|| status.clone());
+        for caption in [format!("{title}   {detail}"), detail, status] {
+            let text =
+                painter.layout_no_wrap(caption, FontId::proportional(12.), self.palette.muted);
             if text.size().x < bar.width() - 310. {
                 painter.galley(bar.center() - text.size() * 0.5, text, self.palette.muted);
+                break;
             }
         }
+    }
+}
+
+/// Estimated reading minutes for `words` at 220 words per minute.
+fn reading_minutes(words: usize) -> usize {
+    minutes_at(words, 220.)
+}
+
+/// Estimated listening minutes at 150 wpm scaled by the speech tempo.
+fn listening_minutes(words: usize, speech_rate: f32) -> usize {
+    let rate = if speech_rate.is_finite() {
+        speech_rate.clamp(0.5, 2.0)
+    } else {
+        1.
+    };
+    minutes_at(words, 150. * rate)
+}
+
+fn minutes_at(words: usize, wpm: f32) -> usize {
+    if words == 0 {
+        0
+    } else {
+        (words as f32 / wpm.max(1.)).ceil() as usize
     }
 }
 
@@ -212,6 +272,21 @@ fn edge(rect: Rect, pos: Pos2) -> Option<(ResizeDirection, CursorIcon)> {
     } else {
         (South, CursorIcon::ResizeVertical)
     })
+}
+
+#[test]
+fn remaining_time_uses_speech_rate_and_keeps_zero_at_the_end() {
+    assert_eq!(reading_minutes(0), 0);
+    assert_eq!(listening_minutes(0, 1.0), 0);
+    assert_eq!(reading_minutes(3001), 14);
+    assert_eq!(listening_minutes(3001, 1.0), 21);
+    assert_eq!(listening_minutes(3001, 2.0), 11);
+    assert_eq!(listening_minutes(3001, 0.5), 41);
+    assert_eq!(listening_minutes(100, 0.0), listening_minutes(100, 0.5));
+    assert_eq!(
+        listening_minutes(100, f32::NAN),
+        listening_minutes(100, 1.0)
+    );
 }
 
 #[test]

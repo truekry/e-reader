@@ -153,6 +153,8 @@ pub enum ThemePref {
     Dark,
     /// True-black palette for OLED panels.
     Oled,
+    /// Warm paper palette.
+    Sepia,
 }
 
 /// Concrete appearance after resolving the system preference.
@@ -161,6 +163,19 @@ pub enum ThemeMode {
     Light,
     Dark,
     Oled,
+    Sepia,
+}
+
+/// How the reading surface presents a chapter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
+pub enum ReadingMode {
+    /// Continuous vertical scrolling (the original behaviour).
+    #[default]
+    Scroll,
+    /// One page per screen, turned as a whole.
+    SinglePage,
+    /// Two pages side by side, turned as a spread.
+    DoublePage,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
@@ -190,6 +205,15 @@ pub const SIDEBAR_WIDTH_DEFAULT: f32 = 260.0;
 /// Below this many logical points left for the text column the sidebar
 /// overlays the reader instead of docking beside it.
 pub const MIN_TEXT_WIDTH_WITH_SIDEBAR: f32 = 420.0;
+/// Paragraph spacing multiplier around blocks (0.5..=2.5, 0.05 steps).
+pub const PARAGRAPH_SPACING_MIN: f32 = 0.5;
+pub const PARAGRAPH_SPACING_MAX: f32 = 2.5;
+/// Extra letter spacing in logical points (0.0..=4.0, 0.1 steps).
+pub const LETTER_SPACING_MIN: f32 = 0.0;
+pub const LETTER_SPACING_MAX: f32 = 4.0;
+/// Automatic scrolling speed in logical points per second (10..=300).
+pub const AUTO_SCROLL_SPEED_MIN: f32 = 10.0;
+pub const AUTO_SCROLL_SPEED_MAX: f32 = 300.0;
 
 // ---------------------------------------------------------------------------
 // Keyboard shortcuts
@@ -222,6 +246,9 @@ pub enum ShortcutCommand {
     NextMatch,
     PreviousMatch,
     ToggleFullscreen,
+    GoTo,
+    Back,
+    Forward,
 }
 
 /// Keys that can be part of a binding. Kept independent of egui so the
@@ -377,6 +404,15 @@ impl KeyBinding {
         }
     }
 
+    pub const fn alt_shift(key: BindingKey) -> Self {
+        Self {
+            key,
+            ctrl: false,
+            alt: true,
+            shift: true,
+        }
+    }
+
     /// Caption such as `Ctrl+O`, `Alt+Left` or `Page Down`.
     pub fn label(&self) -> String {
         let mut out = String::new();
@@ -404,7 +440,7 @@ impl KeyBinding {
 
 impl ShortcutCommand {
     /// Canonical order: settings list, sanitize priority and matching order.
-    pub const ALL: [ShortcutCommand; 21] = [
+    pub const ALL: [ShortcutCommand; 24] = [
         Self::Library,
         Self::OpenFile,
         Self::ToggleContents,
@@ -426,6 +462,9 @@ impl ShortcutCommand {
         Self::NextMatch,
         Self::PreviousMatch,
         Self::ToggleFullscreen,
+        Self::GoTo,
+        Self::Back,
+        Self::Forward,
     ];
 
     /// Translation key of the command name.
@@ -452,6 +491,9 @@ impl ShortcutCommand {
             Self::NextMatch => "shortcut.next_match",
             Self::PreviousMatch => "shortcut.previous_match",
             Self::ToggleFullscreen => "shortcut.toggle_fullscreen",
+            Self::GoTo => "nav.go",
+            Self::Back => "nav.back",
+            Self::Forward => "nav.forward",
         }
     }
 
@@ -482,6 +524,10 @@ impl ShortcutCommand {
             Self::NextMatch => vec![KeyBinding::new(BindingKey::F3)],
             Self::PreviousMatch => vec![KeyBinding::shift(BindingKey::F3)],
             Self::ToggleFullscreen => vec![KeyBinding::new(BindingKey::F11)],
+            Self::GoTo => vec![KeyBinding::ctrl(BindingKey::G)],
+            // Alt+Left/Right stay the chapter shortcuts, so history uses Shift.
+            Self::Back => vec![KeyBinding::alt_shift(BindingKey::ArrowLeft)],
+            Self::Forward => vec![KeyBinding::alt_shift(BindingKey::ArrowRight)],
         }
     }
 }
@@ -662,10 +708,45 @@ pub struct Preferences {
     /// Read-aloud tempo multiplier (0.5..=2.0, 0.05 steps) without pitch change.
     #[serde(default = "default_speech_rate")]
     pub speech_rate: f32,
+    /// Scroll view, single page or double page.
+    #[serde(default)]
+    pub reading_mode: ReadingMode,
+    /// Even line edges (full justification).
+    #[serde(default)]
+    pub justify: bool,
+    /// Break long words at syllable boundaries with a hyphen.
+    #[serde(default)]
+    pub hyphenation: bool,
+    /// Multiplier for paragraph spacing around blocks (0.5..=2.5).
+    #[serde(default = "default_paragraph_spacing")]
+    pub paragraph_spacing: f32,
+    /// Extra spacing between characters in points (0.0..=4.0).
+    #[serde(default)]
+    pub letter_spacing: f32,
+    /// Continuously advance the scroll view while reading.
+    #[serde(default)]
+    pub auto_scroll: bool,
+    /// Auto-scroll speed in logical points per second (10..=300).
+    #[serde(default = "default_auto_scroll_speed")]
+    pub auto_scroll_speed: f32,
+    /// Custom reading surface background; `None` keeps the theme colour.
+    #[serde(default)]
+    pub reader_bg_rgb: Option<[u8; 3]>,
+    /// Custom reading text colour; `None` keeps the theme colour.
+    #[serde(default)]
+    pub reader_text_rgb: Option<[u8; 3]>,
 }
 
 fn default_speech_rate() -> f32 {
     1.0
+}
+
+fn default_paragraph_spacing() -> f32 {
+    1.0
+}
+
+fn default_auto_scroll_speed() -> f32 {
+    40.0
 }
 
 impl Default for Preferences {
@@ -690,7 +771,86 @@ impl Default for Preferences {
             paragraph_pause_ms: 600,
             volume: 100,
             speech_rate: 1.0,
+            reading_mode: ReadingMode::Scroll,
+            justify: false,
+            hyphenation: false,
+            paragraph_spacing: 1.0,
+            letter_spacing: 0.0,
+            auto_scroll: false,
+            auto_scroll_speed: 40.0,
+            reader_bg_rgb: None,
+            reader_text_rgb: None,
         }
+    }
+}
+
+/// Typography, layout, reading-mode and colour preferences stored per book.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadingProfile {
+    pub reading_mode: ReadingMode,
+    pub reading_font: ReadingFont,
+    pub system_font: Option<String>,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub max_column_width: f32,
+    pub margin: f32,
+    pub justify: bool,
+    pub hyphenation: bool,
+    pub paragraph_spacing: f32,
+    pub letter_spacing: f32,
+    pub reader_bg_rgb: Option<[u8; 3]>,
+    pub reader_text_rgb: Option<[u8; 3]>,
+}
+
+impl Default for ReadingProfile {
+    fn default() -> Self {
+        Self::from_preferences(&Preferences::default())
+    }
+}
+
+impl ReadingProfile {
+    pub fn from_preferences(prefs: &Preferences) -> Self {
+        Self {
+            reading_mode: prefs.reading_mode,
+            reading_font: prefs.reading_font,
+            system_font: prefs.system_font.clone(),
+            font_size: prefs.font_size,
+            line_height: prefs.line_height,
+            max_column_width: prefs.max_column_width,
+            margin: prefs.margin,
+            justify: prefs.justify,
+            hyphenation: prefs.hyphenation,
+            paragraph_spacing: prefs.paragraph_spacing,
+            letter_spacing: prefs.letter_spacing,
+            reader_bg_rgb: prefs.reader_bg_rgb,
+            reader_text_rgb: prefs.reader_text_rgb,
+        }
+    }
+
+    /// Copy the profile values into `prefs`; global settings stay untouched.
+    pub fn apply_to(&self, prefs: &mut Preferences) {
+        prefs.reading_mode = self.reading_mode;
+        prefs.reading_font = self.reading_font;
+        prefs.system_font = self.system_font.clone();
+        prefs.font_size = self.font_size;
+        prefs.line_height = self.line_height;
+        prefs.max_column_width = self.max_column_width;
+        prefs.margin = self.margin;
+        prefs.justify = self.justify;
+        prefs.hyphenation = self.hyphenation;
+        prefs.paragraph_spacing = self.paragraph_spacing;
+        prefs.letter_spacing = self.letter_spacing;
+        prefs.reader_bg_rgb = self.reader_bg_rgb;
+        prefs.reader_text_rgb = self.reader_text_rgb;
+    }
+
+    /// Clamp every value into its documented range. Idempotent.
+    pub fn sanitize(&mut self) {
+        let mut prefs = Preferences::default();
+        self.apply_to(&mut prefs);
+        prefs.sanitize();
+        *self = Self::from_preferences(&prefs);
     }
 }
 
@@ -753,6 +913,29 @@ impl Preferences {
         ) * 20.0)
             .round()
             / 20.0;
+        self.paragraph_spacing = (clamp_number(
+            self.paragraph_spacing,
+            d.paragraph_spacing,
+            PARAGRAPH_SPACING_MIN,
+            PARAGRAPH_SPACING_MAX,
+        ) * 20.0)
+            .round()
+            / 20.0;
+        self.letter_spacing = (clamp_number(
+            self.letter_spacing,
+            d.letter_spacing,
+            LETTER_SPACING_MIN,
+            LETTER_SPACING_MAX,
+        ) * 10.0)
+            .round()
+            / 10.0;
+        self.auto_scroll_speed = clamp_number(
+            self.auto_scroll_speed,
+            d.auto_scroll_speed,
+            AUTO_SCROLL_SPEED_MIN,
+            AUTO_SCROLL_SPEED_MAX,
+        )
+        .round();
         self.system_font = self.system_font.take().filter(|name| {
             !name.trim().is_empty() && name.len() <= 256 && !name.contains(['\0', '/', '\\'])
         });
@@ -1444,6 +1627,19 @@ mod tests {
             kb.keys_for(ShortcutCommand::ToggleFullscreen),
             &[KeyBinding::new(BindingKey::F11)]
         );
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::GoTo),
+            &[KeyBinding::ctrl(BindingKey::G)]
+        );
+        // Alt+Left/Right stay chapter shortcuts, so history uses Alt+Shift.
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::Back),
+            &[KeyBinding::alt_shift(BindingKey::ArrowLeft)]
+        );
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::Forward),
+            &[KeyBinding::alt_shift(BindingKey::ArrowRight)]
+        );
 
         // No default binding claims the same key presses twice.
         let mut all = Vec::new();
@@ -1698,5 +1894,183 @@ mod tests {
         assert_eq!(loaded.theme, ThemePref::Oled);
         let legacy: Preferences = serde_json::from_str(r#"{"theme": "Dark"}"#).unwrap();
         assert_eq!(legacy.theme, ThemePref::Dark);
+    }
+
+    #[test]
+    fn typography_reading_mode_and_color_preferences_default_and_clamp() {
+        let defaults = Preferences::default();
+        assert_eq!(defaults.reading_mode, ReadingMode::Scroll);
+        assert!(!defaults.justify);
+        assert!(!defaults.hyphenation);
+        assert_eq!(defaults.paragraph_spacing, 1.0);
+        assert_eq!(defaults.letter_spacing, 0.0);
+        assert!(!defaults.auto_scroll);
+        assert_eq!(defaults.auto_scroll_speed, 40.0);
+        assert_eq!(defaults.reader_bg_rgb, None);
+        assert_eq!(defaults.reader_text_rgb, None);
+
+        // Older files without the new fields load with these defaults.
+        let legacy: Preferences = serde_json::from_str(r#"{"font_size": 24}"#).unwrap();
+        assert_eq!(legacy.reading_mode, ReadingMode::Scroll);
+        assert_eq!(legacy.paragraph_spacing, 1.0);
+        assert_eq!(legacy.auto_scroll_speed, 40.0);
+        assert_eq!(legacy.reader_bg_rgb, None);
+
+        let mut prefs = Preferences {
+            reading_mode: ReadingMode::DoublePage,
+            justify: true,
+            hyphenation: true,
+            paragraph_spacing: 99.0,
+            letter_spacing: -2.0,
+            auto_scroll: true,
+            auto_scroll_speed: 9999.0,
+            reader_bg_rgb: Some([0xF4, 0xEC, 0xD8]),
+            reader_text_rgb: Some([0x3B, 0x30, 0x24]),
+            ..Preferences::default()
+        };
+        prefs.sanitize();
+        assert_eq!(prefs.reading_mode, ReadingMode::DoublePage);
+        assert_eq!(prefs.paragraph_spacing, PARAGRAPH_SPACING_MAX);
+        assert_eq!(prefs.letter_spacing, LETTER_SPACING_MIN);
+        assert_eq!(prefs.auto_scroll_speed, AUTO_SCROLL_SPEED_MAX);
+        assert_eq!(prefs.reader_bg_rgb, Some([0xF4, 0xEC, 0xD8]));
+        let before = prefs.clone();
+        prefs.sanitize();
+        assert_eq!(prefs, before, "sanitize must be idempotent");
+
+        let low = Preferences {
+            paragraph_spacing: 0.0,
+            letter_spacing: 0.14,
+            auto_scroll_speed: -5.0,
+            ..Preferences::default()
+        }
+        .sanitized();
+        assert_eq!(low.paragraph_spacing, PARAGRAPH_SPACING_MIN);
+        assert_eq!(low.letter_spacing, 0.1);
+        assert_eq!(low.auto_scroll_speed, AUTO_SCROLL_SPEED_MIN);
+
+        // Sepia and reading mode round-trip through JSON.
+        let json = serde_json::to_string(&Preferences {
+            theme: ThemePref::Sepia,
+            reading_mode: ReadingMode::SinglePage,
+            ..Preferences::default()
+        })
+        .unwrap();
+        let loaded: Preferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.theme, ThemePref::Sepia);
+        assert_eq!(loaded.reading_mode, ReadingMode::SinglePage);
+    }
+
+    #[test]
+    fn reading_profile_copies_and_applies_only_reading_preferences() {
+        let mut prefs = Preferences::default();
+        let profile = ReadingProfile {
+            reading_mode: ReadingMode::SinglePage,
+            font_size: 28.0,
+            justify: true,
+            hyphenation: true,
+            paragraph_spacing: 1.6,
+            letter_spacing: 0.8,
+            reader_bg_rgb: Some([0x10, 0x14, 0x18]),
+            reader_text_rgb: Some([0xE0, 0xC0, 0x80]),
+            ..ReadingProfile::default()
+        };
+        let mut sanitized = profile.clone();
+        sanitized.sanitize();
+        assert_eq!(sanitized, profile);
+        profile.apply_to(&mut prefs);
+        assert_eq!(prefs.reading_mode, ReadingMode::SinglePage);
+        assert_eq!(prefs.font_size, 28.0);
+        assert!(prefs.justify && prefs.hyphenation);
+        assert_eq!(prefs.paragraph_spacing, 1.6);
+        assert_eq!(prefs.letter_spacing, 0.8);
+        assert_eq!(prefs.reader_bg_rgb, Some([0x10, 0x14, 0x18]));
+        assert_eq!(prefs.reader_text_rgb, Some([0xE0, 0xC0, 0x80]));
+        // Global preferences stay untouched.
+        assert_eq!(prefs.language, LanguagePref::System);
+        assert_eq!(prefs.theme, ThemePref::System);
+        assert_eq!(prefs.volume, 100);
+        assert!(!prefs.auto_scroll);
+
+        let mut bad = ReadingProfile {
+            font_size: 999.0,
+            paragraph_spacing: f32::NAN,
+            letter_spacing: 99.0,
+            system_font: Some("  ".into()),
+            ..ReadingProfile::default()
+        };
+        bad.sanitize();
+        assert_eq!(bad.font_size, FONT_SIZE_MAX);
+        assert_eq!(bad.paragraph_spacing, 1.0);
+        assert_eq!(bad.letter_spacing, LETTER_SPACING_MAX);
+        assert_eq!(bad.system_font, None);
+
+        let back = ReadingProfile::from_preferences(&Preferences::default());
+        assert_eq!(back, ReadingProfile::default());
+        let before = prefs.clone();
+        let again = ReadingProfile::from_preferences(&prefs);
+        again.apply_to(&mut prefs);
+        assert_eq!(prefs, before);
+    }
+
+    #[test]
+    fn update_from_0_8_keeps_keyboard_and_adds_navigation_defaults() {
+        // A 0.8 state: all old commands present with one custom binding and
+        // one command deliberately unbound, no GoTo/Back/Forward entries.
+        let mut kb = KeyboardShortcuts::with_defaults();
+        kb.entries.retain(|entry| {
+            !matches!(
+                entry.command,
+                ShortcutCommand::GoTo | ShortcutCommand::Back | ShortcutCommand::Forward
+            )
+        });
+        kb.assign(
+            ShortcutCommand::OpenFile,
+            0,
+            KeyBinding::ctrl(BindingKey::K),
+        )
+        .unwrap();
+        kb.remove(ShortcutCommand::PageDown, 0);
+        kb.sanitize();
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::OpenFile),
+            &[KeyBinding::ctrl(BindingKey::K)]
+        );
+        assert!(kb.keys_for(ShortcutCommand::PageDown).is_empty());
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::PrevChapter),
+            &[KeyBinding::alt(BindingKey::ArrowLeft)]
+        );
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::NextChapter),
+            &[KeyBinding::alt(BindingKey::ArrowRight)]
+        );
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::GoTo),
+            &[KeyBinding::ctrl(BindingKey::G)]
+        );
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::Back),
+            &[KeyBinding::alt_shift(BindingKey::ArrowLeft)]
+        );
+        assert_eq!(
+            kb.keys_for(ShortcutCommand::Forward),
+            &[KeyBinding::alt_shift(BindingKey::ArrowRight)]
+        );
+        assert_eq!(kb.entries.len(), ShortcutCommand::ALL.len());
+
+        // A user who already occupied Ctrl+G keeps it; GoTo stays unbound.
+        let mut occupied = KeyboardShortcuts::with_defaults();
+        occupied.remove(ShortcutCommand::GoTo, 0);
+        assert_eq!(
+            occupied.assign(ShortcutCommand::Search, 0, KeyBinding::ctrl(BindingKey::G)),
+            Ok(())
+        );
+        occupied.sanitize();
+        assert_eq!(
+            occupied.keys_for(ShortcutCommand::Search),
+            &[KeyBinding::ctrl(BindingKey::G)]
+        );
+        assert!(occupied.keys_for(ShortcutCommand::GoTo).is_empty());
     }
 }

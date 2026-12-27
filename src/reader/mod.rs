@@ -7,6 +7,7 @@ use crate::model::Target;
 
 mod fontfile;
 mod image;
+pub(crate) use image::svg_png;
 mod parse;
 mod view;
 
@@ -23,6 +24,7 @@ pub use view::{ImagePayload, ReaderOutput, ReaderTexts, ReaderView, StartPositio
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkTarget {
     Internal(Target),
+    Footnote(Target),
     /// External URI; shown as text, never fetched or opened automatically.
     External(String),
 }

@@ -169,7 +169,13 @@ impl ReaderApp {
                 let removed_position = self.data.positions.remove(&id).is_some();
                 let removed_voice = self.data.book_voices.remove(&id).is_some();
                 let removed_speech = self.data.speech_positions.remove(&id).is_some();
-                if removed_position || removed_bookmarks || removed_voice || removed_speech {
+                let removed_profile = self.data.reading_profiles.remove(&id).is_some();
+                if removed_position
+                    || removed_bookmarks
+                    || removed_voice
+                    || removed_speech
+                    || removed_profile
+                {
                     self.persist();
                 }
             }
@@ -267,6 +273,7 @@ impl ReaderApp {
                         .map_or(0, |b| char_offset.min(b.plain_text.chars().count()));
                     library::commit_chapter(db, &old, &book, delta)?;
                     Ok(LibraryResult::ChapterSaved(Box::new(OpenedBookData {
+                        embedded: reader::fonts::book_font(&book),
                         book,
                         chapter_idx: index,
                         chapter,
