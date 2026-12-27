@@ -97,7 +97,7 @@ pub struct Chrome {
     dictionary_synced: Vec<crate::tts::dictionary::Rule>,
     /// Test sentence for the dictionary preview.
     dictionary_test: String,
-    /// Whether the chapter volume slider is being dragged (keeps it visible).
+    /// Keep the chapter slider visible during a drag.
     volume_overlay_drag: bool,
 }
 
@@ -200,6 +200,7 @@ impl Chrome {
         let ctx = ui.ctx().clone();
         if self.settings_open
             && ((!self.speech_info_open
+                && !egui::Popup::is_any_open(&ctx)
                 && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
                 || settings::show_settings_page(ui, state, self, actions))
         {
@@ -251,6 +252,7 @@ impl Chrome {
         // the whole view; nothing below is drawn and the reader is not called.
         if self.settings_open
             && !self.speech_info_open
+            && !egui::Popup::is_any_open(&ctx)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.settings_open = false;
@@ -344,6 +346,11 @@ impl Chrome {
                     let has_prev = *chapter > 0;
                     let has_next = *chapter + 1 < index.chapters.len();
                     let output = reader(ui, &texts, has_prev, has_next, input_enabled);
+                    if output.auto_scroll_finished {
+                        let mut prefs = state.prefs.clone();
+                        prefs.auto_scroll = false;
+                        actions.push(Action::SetPreferences(prefs));
+                    }
                     reader_output_to_actions(output, &mut actions);
                 }
             });
@@ -360,12 +367,11 @@ impl Chrome {
         }
 
         if matches!(state.phase, Phase::Reading { .. }) && !overlay_visible {
-            speech::chapter_volume(
+            speech::chapter_slider(
                 &ctx,
                 central.response.rect,
-                state.prefs,
-                i18n,
-                palette,
+                &state,
+                self.speech.playback == crate::tts::Playback::Idle,
                 &mut self.volume_overlay_drag,
                 &mut actions,
             );
@@ -460,6 +466,7 @@ mod unit_tests {
                 link_clicked: Some(crate::model::Target::new("a.xhtml", Some("x".into()))),
                 prev_clicked: true,
                 next_clicked: true,
+                auto_scroll_finished: false,
                 anchor_missing: true,
                 position_reset: true,
             },

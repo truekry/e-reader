@@ -19,6 +19,28 @@ pub(crate) fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     a.lerp_to_gamma(b, t.clamp(0.0, 1.0))
 }
 
+/// Return keyboard focus to the widget that opened a popup when focus had moved
+/// into the popup and it closes without a pointer click.
+pub(crate) fn restore_popup_focus(ctx: &egui::Context, trigger: egui::Id, open: bool) {
+    let key = trigger.with("ui-popup-focus-return");
+    if open {
+        let focused_inside = ctx
+            .memory(|memory| memory.focused())
+            .is_some_and(|focused| focused != trigger);
+        let had_focus = ctx
+            .data(|data| data.get_temp::<(egui::Id, bool)>(key))
+            .is_some_and(|(_, had_focus)| had_focus);
+        ctx.data_mut(|data| data.insert_temp(key, (trigger, had_focus || focused_inside)));
+    } else if let Some((target, had_focus)) =
+        ctx.data(|data| data.get_temp::<(egui::Id, bool)>(key))
+    {
+        ctx.data_mut(|data| data.remove::<(egui::Id, bool)>(key));
+        if had_focus && !ctx.input(|input| input.pointer.any_click()) {
+            ctx.memory_mut(|memory| memory.request_focus(target));
+        }
+    }
+}
+
 /// Translucent veil painted behind the contents overlay and drop target.
 pub(crate) fn scrim_color(palette: &Palette) -> Color32 {
     with_alpha(palette.bg, 200)
@@ -111,16 +133,51 @@ pub(crate) enum Icon {
     ChevronRight,
     Close,
     Speak,
+    AutoScroll,
+    Statistics,
+    Backup,
+    Restore,
     Pause,
     Play,
     Stop,
     Gear,
     Timer,
+    Rename,
+    Delete,
 }
 
 pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
     let c = rect.center();
     match icon {
+        Icon::Statistics => {
+            for (dx, height) in [(-5., 8.), (0., 14.), (5., 11.)] {
+                painter.line_segment(
+                    [c + vec2(dx, 7.), c + vec2(dx, 7. - height)],
+                    Stroke::new(3., color),
+                );
+            }
+        }
+        Icon::Backup | Icon::Restore => {
+            let stroke = Stroke::new(1.7, color);
+            let y = if matches!(icon, Icon::Backup) {
+                -6.
+            } else {
+                4.
+            };
+            let tip = c + vec2(0., y);
+            painter.line_segment([c + vec2(0., -6.), c + vec2(0., 4.)], stroke);
+            for dx in [-4., 4.] {
+                painter.line_segment([tip, tip + vec2(dx, -y.signum() * 4.)], stroke);
+            }
+            painter.line_segment([c + vec2(-7., 7.), c + vec2(7., 7.)], stroke);
+        }
+        Icon::AutoScroll => {
+            let stroke = Stroke::new(1.7, color);
+            for y in [-4., 1.] {
+                painter.line_segment([c + vec2(-5., y), c + vec2(0., y + 4.)], stroke);
+                painter.line_segment([c + vec2(0., y + 4.), c + vec2(5., y)], stroke);
+            }
+        }
         Icon::Library => {
             // Three book spines on a shelf.
             for (dx, top, bottom) in [(-5.2, -4.4, 4.6), (-1.3, -5.6, 4.6), (2.6, -3.0, 4.6)] {
@@ -274,13 +331,58 @@ pub(crate) fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color:
             painter.line_segment([c, pos2(c.x, c.y - 3.4)], stroke);
             painter.line_segment([c, pos2(c.x + 2.8, c.y + 1.2)], stroke);
         }
+        Icon::Rename => {
+            // Pencil with an underline.
+            let stroke = Stroke::new(1.5, color);
+            painter.line(
+                vec![
+                    pos2(c.x - 4.8, c.y + 1.8),
+                    pos2(c.x + 2.8, c.y - 5.8),
+                    pos2(c.x + 5.2, c.y - 3.4),
+                    pos2(c.x - 2.4, c.y + 4.2),
+                    pos2(c.x - 5.8, c.y + 4.8),
+                    pos2(c.x - 4.8, c.y + 1.8),
+                ],
+                stroke,
+            );
+            painter.line_segment([pos2(c.x - 2.4, c.y + 4.2), pos2(c.x, c.y + 1.8)], stroke);
+        }
+        Icon::Delete => {
+            // Trash can.
+            let stroke = Stroke::new(1.5, color);
+            let top = c.y - 4.4;
+            painter.line_segment([pos2(c.x - 6.0, top), pos2(c.x + 6.0, top)], stroke);
+            painter.line(
+                vec![
+                    pos2(c.x - 2.2, top),
+                    pos2(c.x - 1.4, top - 2.4),
+                    pos2(c.x + 1.4, top - 2.4),
+                    pos2(c.x + 2.2, top),
+                ],
+                stroke,
+            );
+            let body = Rect::from_min_max(pos2(c.x - 4.4, top + 1.6), pos2(c.x + 4.4, c.y + 6.4));
+            painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            for dx in [-1.5, 1.5] {
+                painter.line_segment(
+                    [pos2(c.x + dx, top + 3.4), pos2(c.x + dx, c.y + 4.2)],
+                    Stroke::new(1.2, color),
+                );
+            }
+        }
     }
 }
 
 /// Shared rounded surface for header and sidebar icon buttons. Hover fades in
 /// quickly and settles; selection, press and keyboard focus are immediate.
 /// Returns the hover animation value (0..=1).
-fn button_surface(ui: &Ui, palette: &Palette, rect: Rect, resp: &Response, selected: bool) -> f32 {
+pub(super) fn button_surface(
+    ui: &Ui,
+    palette: &Palette,
+    rect: Rect,
+    resp: &Response,
+    selected: bool,
+) -> f32 {
     let on = ui.is_enabled();
     let radius = CornerRadius::same(8);
     let hot = on && (resp.hovered() || resp.has_focus());
@@ -337,7 +439,12 @@ pub(crate) fn nav_button(
     selected: Option<bool>,
     tip: &str,
 ) -> Response {
-    let galley = (ui.ctx().content_rect().width() >= 640.).then(|| {
+    let min_width = if matches!(icon, Icon::AutoScroll) {
+        950.
+    } else {
+        760.
+    };
+    let galley = (ui.ctx().content_rect().width() >= min_width).then(|| {
         ui.painter()
             .layout_no_wrap(text.to_owned(), button_font(ui), palette.text)
     });

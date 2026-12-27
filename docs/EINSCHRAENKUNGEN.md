@@ -1,5 +1,8 @@
 # Grenzen des Readers
 
+Diese Grenzen gelten für die Vorabversion 1.0.0-rc.1 (keine stabile
+1.0-Freigabe).
+
 - Die Suche findet Text innerhalb eines Absatzes und zeigt bis zu 10.000
   Treffer. Nicht lesbare Kapitel liefern keine Treffer. Bei manuellen
   Kapitelwechseln endet die laufende Sprachausgabe.
@@ -7,11 +10,22 @@
 - Vorlesen unterstützt die lokalen Varianten `english` und `german`. Die
   Satzgrenzen werden geschätzt. Abkürzungen und sehr lange Sätze können
   unpassende Pausen verursachen. Die tatsächliche Aussprache hängt von der
-  Stimme ab. Am Kapitelende wird automatisch vorwärts im nächsten lesbaren
-  Kapitel fortgesetzt; am Buchende, bei manuellem Kapitelwechsel, beim Stoppen
-  und bei einer Auswahlwiedergabe am Auswahlende endet die Sprachausgabe.
-  Kapitel ohne lesbaren Text werden übersprungen. Audioexport, Stimmklonen und
-  Windows-Systemstimmen sind nicht integriert.
+  Stimme ab. Standardmäßig wird am Kapitelende im nächsten lesbaren
+  Kapitel fortgesetzt; ist im Zeitmenü **Am Kapitelende stoppen** gewählt,
+  pausiert das Vorlesen dagegen nur vor dem automatischen Kapitelwechsel, ohne
+  das nächste Kapitel zu laden, und **Fortsetzen** beginnt einmalig im nächsten
+  lesbaren Kapitel (danach gilt wieder die normale Fortsetzung); die Wahl ist
+  einmalig und wird nicht gespeichert. Bei Auswahlwiedergabe endet die
+  Sprachausgabe am Auswahlende, am Buchende stoppt sie normal; ein manueller
+  Kapitelwechsel beendet die Wiedergabe wie bisher. Stopp, Sprung und Fehler
+  heben die Kapitelende-Pause auf. Die normalen Zeiten (5–60 Minuten) bleiben
+  erhalten und ersetzen die Kapitelende-Wahl wechselseitig. Kapitel ohne
+  lesbaren Text werden übersprungen.
+  Reine Satzzeichenfolgen wie isolierte Anführungszeichen in `" ...`, `„...“`
+  oder Ellipsen werden nicht gesprochen; benachbarte Sätze behalten Positionen
+  und Pausen. Eine auf reine Satzzeichen angeschnittene Auswahl wird nicht
+  gesprochen; normale Auswahl behält Text und Pausen. Audioexport,
+  Stimmklonen und Windows-Systemstimmen sind nicht integriert.
   Das Sprechtempo (0,5× bis 2,0×) wird beim Start der Wiedergabe angewendet und
   über eine Zeitdehnung (WSOLA) umgesetzt, die die Tonhöhe möglichst
   unverändert lässt; je nach Stimme können Artefakte auftreten. Eine falsch
@@ -28,7 +42,8 @@
   springt die Leseposition nicht zum gehörten Satz zurück. Ohne manuelles
   Scrollen oder Sprung bleibt der zuletzt gehörte Satz auch über mehrfaches
   Speichern erhalten. Der Einschlaftimer zählt die Laufzeit ab Start herunter
-  (kein fester Uhrzeitpunkt) und wird nicht über einen Neustart gespeichert.
+  (kein fester Uhrzeitpunkt); die Kapitelende-Wahl speichert keinen Zeitpunkt.
+  Beide Wahlen werden nicht über einen Neustart gespeichert.
 
 - EPUB 2/3 ohne Kopierschutz. Der Reader setzt Text neu. Er übernimmt kein
   festes Layout und kein vollständiges CSS; Stylesheets werden ignoriert.
@@ -55,10 +70,14 @@
   Doppelseiten zeigen zwei Spalten nebeneinander, die letzte Seite gegebenenfalls
   einzeln. Änderungen an Schrift, Breite, Fenster oder Modus berechnen neu und
   halten die sichtbare Textstelle; die Seitenzahl kann sich dadurch ändern.
-  Automatisches Scrollen gibt es nur in der Scrollansicht (10–300 px/s,
-  Standard 40); es pausiert bei geöffnetem Bildzoom oder Fußnotenpopup, bei
-  Maus-/Auswahlvorgängen und während des Vorlesens und läuft danach weiter.
-  Am Kapitelende wird das nächste Kapitel geladen, am Buchende endet es.
+  **Automatisch scrollen** steht oben im Kapitel in der Scrollansicht bereit
+  (10–300 px/s, Standard 40). Bei Bildzoom, Fußnoten und Mausklicks pausiert
+  es vorübergehend. Der Vorlesestart beendet es. Bei aktivem Auto-Scroll
+  regeln der Schieber unten rechts und die Lautstärketasten das Scrolltempo.
+  **Typografie → Automatischer Kapitelwechsel** ist standardmäßig aktiv.
+  Ist er aus, bleiben Scrollen und Blättern am Kapitelrand, Auto-Scroll und
+  Vorlesen enden dort. Die Kapitelknöpfe und das bewusste Fortsetzen nach
+  einer Kapitelende-Pause bleiben verfügbar.
 - Silbentrennung ist eine konservative Heuristik für lateinische Wörter ohne
   sprachspezifische Trennwörterbücher: nur Wörter ab fünf Buchstaben, keine
   Akronyme oder Zahlen; bei Überbreite kann notfallmäßig an beliebiger Stelle
@@ -78,6 +97,33 @@
   nutzen die im Hintergrund geladenen Wortzahlen; bis dahin ist der
   Prozentregler im Dialog „Gehe zu“ nicht bedienbar. Kapitelsprünge öffnen den
   Kapitelanfang.
+- Tastatur und Windows-Bedienhilfen: Der Lesetext ist über Tab erreichbar;
+  Links, Fußnoten und Bilder sind per Tab fokussierbar und mit Enter auslösbar,
+  der Bildzoom schließt per Esc. Umschalt+F10 oder die Menütaste öffnet bei
+  fokussierter Lesefläche dasselbe Kontextmenü wie ein Rechtsklick; im Regal
+  gilt das für die fokussierte Buchkarte (Enter/Leertaste öffnet das Buch).
+  Pfeile, Enter, Esc und sichtbarer Fokus führen durch Regal, Menüs und Dialoge;
+  Sortierung und Filter sind auch per Tastatur bedienbar. In der Suche führt Tab
+  zur Ergebnisliste (Öffnen mit Enter); Treffer sind per Tab fokussierbar und
+  werden mit Enter geöffnet. Unter Inhalt → Lesezeichen sind Umbenennen und
+  Löschen pro Zeile als fokussierbare Symbole erreichbar: Tab bzw. Umschalt+Tab
+  zum Symbol, Enter, Name bestätigen bzw. Löschung bestätigen, Esc bricht ab;
+  der Rechtsklick bleibt. Esc schließt erst das oberste Menü (z. B. eine Auswahl
+  in den Einstellungen), dann die Einstellungen und kehrt danach zum Dokument
+  zurück. Im Dokument wählt Strg+A den Lesetext des aktuellen Kapitels, Strg+C
+  kopiert die Auswahl; Umschalt+Links/Rechts wählt einzelne Zeichen (auch
+  kombinierte), Strg+Umschalt+Links/Rechts Wörter, Umschalt+Auf/Ab zeilenweise,
+  Umschalt+Pos1/Ende absatzweise und Strg+Umschalt+Pos1/Ende bis
+  Kapitelanfang bzw. -ende; „Auswahl vorlesen“ steht im Kontextmenü. Der Verlauf
+  folgt weiter Alt+Umschalt+Pfeilen. Die Tastaturauswahl gilt nur innerhalb des
+  geladenen Kapitels und für sichtbaren Text. Im 360×420-Fenster erscheint der
+  aktive Kapiteltimer bei aktiver Wiedergabe als kompaktes Symbol mit
+  lokalisiertem Tooltip und AccessKit-Namen statt des Kurzlabels; Kapitelwechsel
+  gehen dort während der Wiedergabe per Alt+Links/Rechts oder Inhalt, ab
+  ausreichender Breite erscheinen die Pfeile wieder. Reale Screenreader,
+  Windows-Hoch-DPI und menschliches Hören sind nicht abgenommen und bleiben
+  offen zu prüfen; die Windows-Bedienhilfen werden über die AccessKit-Anbindung
+  von egui bereitgestellt.
 - Fußnoten: Als Fußnote werden lokale Links erkannt, die mit `noteref` bzw.
   `doc-noteref` ausgezeichnet sind. Das Popup zeigt den Text des verlinkten
   Absatzes, nicht die vollständige Fußnotenformatierung. Ein bereits geladener
@@ -128,11 +174,11 @@
   setzbar: **Ungelesen** ohne erstes Öffnen und ohne Fortschritt, **In
   Bearbeitung** nach dem ersten Öffnen oder bei Fortschritt über 0, **Gelesen**
   ab 99,5 % Fortschritt oder nach einem einmaligen Abschluss; „Gelesen“ bleibt
-  auch bei späterem erneutem Öffnen erhalten. Filter (Autor, Sprache, Status,
+  auch bei späterem erneutem Öffnen erhalten. Filter (Sprache, Status,
   Sammlung, Favoriten), Suche und Sortierung gelten nur für die laufende
   Sitzung und werden nicht gespeichert. Die Suche findet Titel, Autor,
   Buchreihe, Genre, Schlagwörter und Sammlungen, nicht Beschreibung oder
-  Sprache. Autor- und Sprachfilter vergleichen ohne Rücksicht auf
+  Sprache. Der Sprachfilter vergleicht ohne Rücksicht auf
   Groß-/Kleinschreibung exakt; alle aktiven Filter wirken zusammen.
 - Sprache und Stand älterer Bücher: Beim ersten Regal-Abgleich nach dem Update
   wird die Tabelle `book_language` in `library.sqlite3` angelegt und für jedes

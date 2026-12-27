@@ -1049,8 +1049,7 @@ fn settings_page_edits_reset_and_closes() {
         "Scroll",
         "Single page",
         "Two pages",
-        "Auto-scroll",
-        "Speed",
+        "Switch chapters automatically",
         "Back",
         "Reset",
     ] {
@@ -1068,10 +1067,10 @@ fn settings_page_edits_reset_and_closes() {
     h.prefs.system_font = prefs.system_font.clone();
 
     // Sliders in order: font size, line height, column width, margin, cover
-    // size, paragraph spacing, letter spacing and auto-scroll speed.
+    // size, paragraph spacing and letter spacing.
     let r = h.frame(Vec::new(), &scene);
     let sliders = sorted_sliders(&nodes(&r.ak, r.ppp));
-    assert_eq!(sliders.len(), 8, "expected eight sliders");
+    assert_eq!(sliders.len(), 7);
     assert_eq!(Preferences::default().cover_width, 160.0);
     let font_rect = sliders[0].rect.unwrap();
     let r = h.click(&scene, pos2(font_rect.right() - 1.0, font_rect.center().y));
@@ -1521,6 +1520,7 @@ fn reader_callback_arguments_and_output_mapping() {
         link_clicked: Some(target.clone()),
         prev_clicked: true,
         next_clicked: true,
+        auto_scroll_finished: false,
         anchor_missing: true,
         position_reset: true,
     };
@@ -1902,13 +1902,12 @@ fn settings_page_is_responsive_on_narrow_windows() {
         "Scroll",
         "Single page",
         "Two pages",
-        "Auto-scroll",
-        "Speed",
+        "Switch chapters automatically",
     ] {
         assert!(has_text(&list, label), "missing narrow label {label:?}");
     }
     let sliders = sorted_sliders(&list);
-    assert_eq!(sliders.len(), 8);
+    assert_eq!(sliders.len(), 7);
     for slider in &sliders {
         let rect = slider.rect.unwrap();
         assert!(
@@ -1986,7 +1985,7 @@ fn click_settings_tab(h: &mut Harness, scene: &Scene<'_>, label: &str) -> FrameR
 
 #[test]
 fn settings_bar_is_single_horizontal_navigation_on_all_widths() {
-    for (width, height) in [(1100.0, 760.0), (400.0, 760.0)] {
+    for (width, height) in [(1600., 900.), (1100.0, 760.0), (400.0, 760.0)] {
         let book = sample_book();
         let index = &book.index;
         let mut h = Harness::new(width, height);
@@ -2014,6 +2013,10 @@ fn settings_bar_is_single_horizontal_navigation_on_all_widths() {
         let reset_rect = reset.rect.unwrap();
         assert!((back_rect.center().y - reset_rect.center().y).abs() < 2.0);
         assert!(back_rect.right() < reset_rect.left());
+        assert!(
+            (reset_rect.center().x - width * 0.5).abs() < 2.0,
+            "{width}: {reset_rect:?}"
+        );
         let mut last_x = -1.0;
         let mut tab_tops = Vec::new();
         for tab in [
@@ -2028,7 +2031,7 @@ fn settings_bar_is_single_horizontal_navigation_on_all_widths() {
                 rect.left() >= -0.5 && rect.right() <= width + 0.5,
                 "{width}: tab {tab:?} exceeds window: {rect:?}"
             );
-            if width > 900.0 {
+            if width >= 1600.0 {
                 assert!((rect.center().y - back_rect.center().y).abs() < 2.0);
                 assert!(rect.left() > back_rect.right() && rect.right() < reset_rect.left());
             } else {
@@ -2684,7 +2687,9 @@ fn header_sentence_controls_fit_all_languages_at_narrow_and_wide_widths() {
     let book = sample_book();
     let scene = Scene::reading(&book.index, 0);
     for language in [Language::En, Language::De, Language::Fr, Language::Es] {
-        for width in [360.0, 420.0, 640.0, 720.0, 840.0, 1000.0] {
+        for width in [
+            360.0, 420.0, 640.0, 720.0, 760.0, 840.0, 950.0, 1000.0, 1600.0,
+        ] {
             let mut h = Harness::new(width, 720.0);
             h.prefs.sidebar_open = false;
             h.i18n = I18n::load(LanguagePref::System, language);
@@ -2695,6 +2700,7 @@ fn header_sentence_controls_fit_all_languages_at_narrow_and_wide_widths() {
                 root: PathBuf::from("C:/app/tts"),
             };
             for playback in [
+                Playback::Idle,
                 Playback::Playing,
                 Playback::Paused,
                 Playback::Loading,
@@ -2703,6 +2709,19 @@ fn header_sentence_controls_fit_all_languages_at_narrow_and_wide_widths() {
                 h.chrome.speech.playback = playback;
                 let r = h.warm(&scene, 2);
                 let list = nodes(&r.ak, r.ppp);
+                let mut buttons: Vec<_> = list
+                    .iter()
+                    .filter(|n| n.role == accesskit::Role::Button)
+                    .filter_map(|n| n.rect)
+                    .filter(|r| r.top() < 45.)
+                    .collect();
+                buttons.sort_by(|a, b| a.left().total_cmp(&b.left()));
+                assert!(
+                    buttons
+                        .windows(2)
+                        .all(|pair| pair[0].right() <= pair[1].left() + 0.5),
+                    "{language:?} {width} {playback:?}: overlapping buttons: {buttons:?}"
+                );
                 if matches!(playback, Playback::Playing | Playback::Paused) {
                     assert!(only_button(&list, &h.i18n.tr("header.prev_sentence"))
                         .rect
@@ -2856,6 +2875,157 @@ fn header_sleep_timer_is_keyboard_reachable_and_enter_opens_menu() {
         only_button(&list, "5 min").rect.is_some(),
         "Enter opens the sleep timer menu"
     );
+    assert!(
+        only_button(&list, "Stop at chapter end").rect.is_some(),
+        "sleep timer menu offers stopping at chapter end"
+    );
+}
+
+#[test]
+fn narrow_header_sleep_chapter_starts_shows_active_and_replaces_time_timer_in_every_language() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    for language in [Language::En, Language::De, Language::Fr, Language::Es] {
+        let mut h = Harness::new(420.0, 700.0);
+        h.prefs.sidebar_open = false;
+        h.prefs.voice_id = Some("english/alba".into());
+        h.i18n = I18n::load(LanguagePref::System, language);
+        h.chrome.speech.catalog = Catalog {
+            voices: vec![voice("english/alba", "english", "alba")],
+            problems: Vec::new(),
+            unavailable: None,
+            root: PathBuf::from("C:/app/tts"),
+        };
+        h.chrome.speech.playback = Playback::Playing;
+        let r = h.warm(&scene, 3);
+        let list = nodes(&r.ak, r.ppp);
+        for node in &list {
+            if let Some(rect) = node.rect {
+                assert!(
+                    rect.left() >= -0.5 && rect.right() <= 420.5,
+                    "{language:?}: {:?} exceeds narrow header: {rect:?}",
+                    node.label
+                );
+            }
+        }
+        let timer_label = h.i18n.tr("header.sleep_timer");
+        let timer = only_button(&list, &timer_label).clone();
+        let _ = h.click(&scene, node_center(&timer));
+        let mut r = h.frame(Vec::new(), &scene);
+        for _ in 0..3 {
+            r = h.frame(Vec::new(), &scene);
+        }
+        let list = nodes(&r.ak, r.ppp);
+        let chapter_label = h.i18n.tr("header.sleep_chapter");
+        let chapter = only_button(&list, &chapter_label).clone();
+        let chapter_rect = chapter.rect.expect("chapter popup item bounds");
+        assert!(
+            chapter_rect.left() >= -0.5 && chapter_rect.right() <= 420.5,
+            "{language:?}: chapter popup item exceeds narrow window: {chapter_rect:?}"
+        );
+        let _ = h.click(&scene, node_center(&chapter));
+        assert!(
+            h.chrome.speech.sleep_at_chapter_end,
+            "{language:?}: chapter sleep selected"
+        );
+        assert!(h.chrome.speech.sleep_deadline.is_none());
+
+        let mut r = h.frame(Vec::new(), &scene);
+        for _ in 0..2 {
+            r = h.frame(Vec::new(), &scene);
+        }
+        let list = nodes(&r.ak, r.ppp);
+        let active_label = h.i18n.tr("header.sleep_chapter_active");
+        let active = only_button(&list, &active_label).clone();
+        let active_rect = active.rect.unwrap();
+        assert!(
+            active_rect.left() >= -0.5 && active_rect.right() <= 420.5,
+            "{language:?}: active chapter sleep exceeds narrow header: {active_rect:?}"
+        );
+        let short = h.i18n.tr("header.sleep_chapter_short");
+        assert!(
+            text_shapes(&r.shapes)
+                .iter()
+                .any(|t| t.text.contains(&short)),
+            "{language:?}: chapter sleep label visible"
+        );
+
+        // A minute timer replaces chapter mode.
+        let _ = h.click(&scene, node_center(&active));
+        let mut r = h.frame(Vec::new(), &scene);
+        for _ in 0..3 {
+            r = h.frame(Vec::new(), &scene);
+        }
+        let list = nodes(&r.ak, r.ppp);
+        let five_label = h.i18n.tr_args("header.sleep_minutes", &[("minutes", "5")]);
+        let five = only_button(&list, &five_label).clone();
+        let _ = h.click(&scene, node_center(&five));
+        assert!(
+            h.chrome.speech.sleep_deadline.is_some(),
+            "{language:?}: time timer started"
+        );
+        assert!(
+            !h.chrome.speech.sleep_at_chapter_end,
+            "{language:?}: time timer replaces chapter mode"
+        );
+
+        // Choosing chapter mode again replaces the time timer.
+        let mut r = h.frame(Vec::new(), &scene);
+        for _ in 0..2 {
+            r = h.frame(Vec::new(), &scene);
+        }
+        let list = nodes(&r.ak, r.ppp);
+        let active_time = list
+            .iter()
+            .find(|n| {
+                n.role == accesskit::Role::Button
+                    && n.label
+                        .as_deref()
+                        .is_some_and(|label| label.contains(':') && label != timer_label)
+            })
+            .cloned()
+            .expect("active sleep timer shows remaining time");
+        let _ = h.click(&scene, node_center(&active_time));
+        let mut r = h.frame(Vec::new(), &scene);
+        for _ in 0..3 {
+            r = h.frame(Vec::new(), &scene);
+        }
+        let list = nodes(&r.ak, r.ppp);
+        let chapter = only_button(&list, &chapter_label).clone();
+        let _ = h.click(&scene, node_center(&chapter));
+        assert!(
+            h.chrome.speech.sleep_at_chapter_end,
+            "{language:?}: chapter mode replaces time timer"
+        );
+        assert!(
+            h.chrome.speech.sleep_deadline.is_none(),
+            "{language:?}: time timer cleared"
+        );
+
+        // The existing cancel command clears chapter mode.
+        let mut r = h.frame(Vec::new(), &scene);
+        for _ in 0..2 {
+            r = h.frame(Vec::new(), &scene);
+        }
+        let list = nodes(&r.ak, r.ppp);
+        let active = only_button(&list, &active_label).clone();
+        let _ = h.click(&scene, node_center(&active));
+        let mut r = h.frame(Vec::new(), &scene);
+        for _ in 0..3 {
+            r = h.frame(Vec::new(), &scene);
+        }
+        let list = nodes(&r.ak, r.ppp);
+        let cancel = only_button(&list, &h.i18n.tr("header.sleep_cancel")).clone();
+        let _ = h.click(&scene, node_center(&cancel));
+        assert!(
+            !h.chrome.speech.sleep_at_chapter_end,
+            "{language:?}: cancel clears chapter mode"
+        );
+        assert!(h.chrome.speech.sleep_deadline.is_none());
+        let r = h.frame(Vec::new(), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        assert!(only_button(&list, &timer_label).rect.is_some());
+    }
 }
 
 #[test]
@@ -3050,10 +3220,57 @@ fn sidebar_tabs_share_the_close_row_and_search_preserves_both_panels() {
 }
 
 #[test]
+fn settings_at_1600_by_900_use_two_columns_in_each_language() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    for language in [Language::En, Language::De, Language::Fr, Language::Es] {
+        let mut h = Harness::new(1600., 900.);
+        let i18n = I18n::load(LanguagePref::System, language);
+        h.i18n = i18n.clone();
+        h.chrome.open_settings();
+        h.chrome.speech.rules = ["First", "Second"]
+            .map(|phrase| Rule {
+                phrase: phrase.into(),
+                spoken: "example".into(),
+                ..Default::default()
+            })
+            .to_vec();
+        let r = h.warm(&scene, 4);
+        let list = nodes(&r.ak, r.ppp);
+        let reset = node_center(only_button(&list, &i18n.tr("settings.reset")));
+        assert!((reset.x - 800.).abs() < 2.);
+        assert!(node_center(only_button(&list, &i18n.tr("settings.theme.sepia"))).x < 800.);
+        assert!(node_center(only_button(&list, &i18n.tr("settings.reader_bg_default"))).x > 800.);
+        click_settings_tab(&mut h, &scene, &i18n.tr("settings.typography"));
+        let r = h.warm(&scene, 3);
+        let list = nodes(&r.ak, r.ppp);
+        assert!(node_center(only_combo(&list)).x < 800.);
+        assert!(node_center(only_checkbox(&list, &i18n.tr("settings.auto_chapter"))).x > 800.);
+        click_settings_tab(&mut h, &scene, &i18n.tr("settings.read_aloud"));
+        let r = h.warm(&scene, 4);
+        let list = nodes(&r.ak, r.ppp);
+        let deletes = by_label(&list, &i18n.tr("settings.dictionary_delete"));
+        assert_eq!(deletes.len(), 2);
+        let (a, b) = (node_center(deletes[0]), node_center(deletes[1]));
+        assert!(
+            (a.y - b.y).abs() < 2. && (a.x - b.x).abs() > 700.,
+            "{language:?}: {a:?}, {b:?}"
+        );
+        for node in deletes {
+            let rect = node.rect.unwrap();
+            assert!(
+                rect.right() < 1600. && rect.bottom() < 900.,
+                "{language:?}: {rect:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn wide_settings_pair_shortcuts_and_dictionary_entries_and_align_voice_cards() {
     let book = sample_book();
     let scene = Scene::reading(&book.index, 0);
-    let mut h = Harness::new(1650., 1100.);
+    let mut h = Harness::new(1600., 900.);
     h.chrome.speech.rules = ["First", "Second", "Third"]
         .map(|phrase| Rule {
             phrase: phrase.into(),
@@ -3479,7 +3696,7 @@ fn reading_comfort_controls_edit_and_render_in_every_language_when_narrow() {
         assert_eq!(prefs.reader_bg_rgb, None);
         h.prefs = (*prefs).clone();
 
-        // Typography tab: text layout, reading mode and auto-scroll.
+        // Typography tab: text layout, reading mode and chapter boundaries.
         let r = h.frame(Vec::new(), &scene);
         let typography = only_button(&nodes(&r.ak, r.ppp), &tr("settings.typography")).clone();
         let r = h.click(&scene, node_center(&typography));
@@ -3499,8 +3716,7 @@ fn reading_comfort_controls_edit_and_render_in_every_language_when_narrow() {
             "settings.mode.scroll",
             "settings.mode.single",
             "settings.mode.double",
-            "settings.auto_scroll",
-            "settings.auto_scroll_speed",
+            "settings.auto_chapter",
             "settings.profile_hint",
         ] {
             let text = tr(key);
@@ -3534,7 +3750,7 @@ fn reading_comfort_controls_edit_and_render_in_every_language_when_narrow() {
         let r = h.frame(Vec::new(), &scene);
         let sliders = sorted_sliders(&nodes(&r.ak, r.ppp));
         assert!(
-            sliders.len() >= 8,
+            sliders.len() == 7,
             "{code}: expected typography sliders, got {}",
             sliders.len()
         );
@@ -3589,10 +3805,7 @@ fn reading_comfort_controls_edit_and_render_in_every_language_when_narrow() {
         h.prefs.reading_mode = ReadingMode::SinglePage;
         let r = h.frame(Vec::new(), &scene);
         let list = nodes(&r.ak, r.ppp);
-        assert!(
-            only_checkbox(&list, &tr("settings.auto_scroll")).disabled,
-            "{code}: auto-scroll disabled outside scroll mode"
-        );
+        assert!(!has_text(&list, &tr("settings.auto_scroll")));
         let double = only_button(&list, &tr("settings.mode.double")).clone();
         let r = h.click(&scene, node_center(&double));
         let prefs = set_pref_action(&r.actions).expect("SetPreferences from double page");
@@ -3605,10 +3818,18 @@ fn reading_comfort_controls_edit_and_render_in_every_language_when_narrow() {
         assert_eq!(prefs.reading_mode, ReadingMode::Scroll, "{code}");
         h.prefs.reading_mode = ReadingMode::Scroll;
 
-        // Auto-scroll toggle enables the speed slider (index 7), 10..=300.
         let r = h.frame(Vec::new(), &scene);
         let list = nodes(&r.ak, r.ppp);
-        let auto = only_checkbox(&list, &tr("settings.auto_scroll")).clone();
+        let switch = only_checkbox(&list, &tr("settings.auto_chapter"));
+        let r = h.click(&scene, node_center(switch));
+        let prefs = set_pref_action(&r.actions).expect("disable chapter changes");
+        assert!(!prefs.auto_chapter);
+        h.prefs = prefs.clone();
+        let back = only_button(&list, &tr("settings.back"));
+        h.click(&scene, node_center(back));
+        let r = h.warm(&scene, 3);
+        let list = nodes(&r.ak, r.ppp);
+        let auto = only_button(&list, &tr("settings.auto_scroll")).clone();
         assert!(
             !auto.disabled,
             "{code}: auto-scroll available in scroll mode"
@@ -3617,15 +3838,20 @@ fn reading_comfort_controls_edit_and_render_in_every_language_when_narrow() {
         let prefs = set_pref_action(&r.actions).expect("SetPreferences from auto-scroll");
         assert!(prefs.auto_scroll, "{code}: auto-scroll enabled");
         h.prefs.auto_scroll = true;
-        let r = h.frame(Vec::new(), &scene);
-        let sliders = sorted_sliders(&nodes(&r.ak, r.ppp));
-        let speed = sliders[7].clone();
+        let _ = h.frame(vec![Event::PointerMoved(pos2(350., 1560.))], &scene);
+        let r = h.warm(&scene, 16);
+        let list = nodes(&r.ak, r.ppp);
+        assert!(has_text(&list, &tr("settings.auto_scroll_speed")));
+        assert!(!has_text(&list, &tr("settings.volume")));
+        let sliders = sorted_sliders(&list);
+        assert_eq!(sliders.len(), 1);
+        let speed = sliders[0].clone();
         assert!(
             !speed.disabled,
             "{code}: speed slider enabled with auto-scroll"
         );
         let rect = speed.rect.unwrap();
-        let r = h.click(&scene, pos2(rect.right() - 1.0, rect.center().y));
+        let r = h.click(&scene, pos2(rect.center().x, rect.top() + 1.0));
         let prefs = set_pref_action(&r.actions).expect("SetPreferences from auto-scroll speed");
         assert!(
             prefs.auto_scroll_speed >= 290.0 && prefs.auto_scroll_speed <= 300.0,
@@ -3634,8 +3860,8 @@ fn reading_comfort_controls_edit_and_render_in_every_language_when_narrow() {
         );
         h.prefs = (*prefs).clone();
         let r = h.frame(Vec::new(), &scene);
-        let rect = sorted_sliders(&nodes(&r.ak, r.ppp))[7].rect.unwrap();
-        let r = h.click(&scene, pos2(rect.left() + 1.0, rect.center().y));
+        let rect = sorted_sliders(&nodes(&r.ak, r.ppp))[0].rect.unwrap();
+        let r = h.click(&scene, pos2(rect.center().x, rect.bottom() - 1.0));
         let prefs = set_pref_action(&r.actions).expect("SetPreferences from auto-scroll min");
         assert!(
             prefs.auto_scroll_speed >= 10.0 && prefs.auto_scroll_speed <= 15.0,
@@ -3643,6 +3869,11 @@ fn reading_comfort_controls_edit_and_render_in_every_language_when_narrow() {
             prefs.auto_scroll_speed
         );
         h.prefs = (*prefs).clone();
+        h.chrome.speech.playback = crate::tts::Playback::Playing;
+        let r = h.warm(&scene, 3);
+        let list = nodes(&r.ak, r.ppp);
+        assert!(has_text(&list, &tr("settings.volume")));
+        assert!(!has_text(&list, &tr("settings.auto_scroll")));
     }
 }
 
@@ -3684,4 +3915,594 @@ fn speech_preview_test_sentence_limits_input_to_120_chars() {
     h.frame(vec![Event::Paste("ü".repeat(130))], &scene);
     assert_eq!(h.chrome.dictionary_test, "ü".repeat(120));
     assert_eq!(h.chrome.dictionary_test.chars().count(), 120);
+}
+
+#[test]
+fn minimum_header_chapter_sleep_is_keyboard_usable_without_overlap_all_languages() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    for language in [Language::En, Language::De, Language::Fr, Language::Es] {
+        let mut h = Harness::new(360.0, 420.0);
+        h.prefs.sidebar_open = false;
+        h.prefs.voice_id = Some("english/alba".into());
+        h.i18n = I18n::load(LanguagePref::System, language);
+        h.chrome.speech.catalog = Catalog {
+            voices: vec![voice("english/alba", "english", "alba")],
+            problems: Vec::new(),
+            unavailable: None,
+            root: PathBuf::from("C:/app/tts"),
+        };
+        h.chrome.speech.playback = Playback::Playing;
+        let _ = h.warm(&scene, 4);
+
+        let timer_label = h.i18n.tr("header.sleep_timer");
+        let mut focused_timer = false;
+        for _ in 0..40 {
+            let r = h.frame(key_events(Key::Tab), &scene);
+            let list = nodes(&r.ak, r.ppp);
+            if list
+                .iter()
+                .any(|n| n.focused && n.label.as_deref() == Some(timer_label.as_str()))
+            {
+                focused_timer = true;
+                break;
+            }
+        }
+        assert!(
+            focused_timer,
+            "{language:?}: Tab must reach the sleep timer in 360x420"
+        );
+        let _ = h.frame(key_events(Key::Enter), &scene);
+        let r = h.warm(&scene, 3);
+        let list = nodes(&r.ak, r.ppp);
+        let chapter_label = h.i18n.tr("header.sleep_chapter");
+        let chapter = only_button(&list, &chapter_label).clone();
+        let chapter_rect = chapter.rect.expect("chapter menu item bounds");
+        assert!(
+            chapter_rect.left() >= -0.5
+                && chapter_rect.right() <= 360.5
+                && chapter_rect.bottom() <= 420.5,
+            "{language:?}: chapter menu item exceeds 360x420: {chapter_rect:?}"
+        );
+        let mut reached_chapter = false;
+        for _ in 0..10 {
+            let r = h.frame(key_events(Key::Tab), &scene);
+            let list = nodes(&r.ak, r.ppp);
+            if list
+                .iter()
+                .any(|n| n.focused && n.label.as_deref() == Some(chapter_label.as_str()))
+            {
+                reached_chapter = true;
+                break;
+            }
+        }
+        assert!(
+            reached_chapter,
+            "{language:?}: Tab must reach Stop at chapter end"
+        );
+        let _ = h.frame(key_events(Key::Enter), &scene);
+        assert!(
+            h.chrome.speech.sleep_at_chapter_end,
+            "{language:?}: keyboard selects chapter-end mode"
+        );
+        assert!(h.chrome.speech.sleep_deadline.is_none());
+
+        let r = h.warm(&scene, 3);
+        let list = nodes(&r.ak, r.ppp);
+        for node in &list {
+            if let Some(rect) = node.rect {
+                assert!(
+                    rect.left() >= -0.5
+                        && rect.right() <= 360.5
+                        && rect.top() >= -0.5
+                        && rect.bottom() <= 420.5,
+                    "{language:?}: {:?} exceeds 360x420: {rect:?}",
+                    node.label
+                );
+            }
+        }
+        let active_label = h.i18n.tr("header.sleep_chapter_active");
+        assert!(
+            only_button(&list, &active_label).rect.is_some(),
+            "{language:?}: active chapter timer exposes its state"
+        );
+        let buttons: Vec<&AkNode> = list
+            .iter()
+            .filter(|n| n.role == accesskit::Role::Button && n.rect.is_some())
+            .collect();
+        for (i, a) in buttons.iter().enumerate() {
+            for b in buttons.iter().skip(i + 1) {
+                let ra = a.rect.unwrap();
+                let rb = b.rect.unwrap();
+                assert!(
+                    !ra.intersects(rb),
+                    "{language:?}: {:?} overlaps {:?}: {ra:?} {rb:?}",
+                    a.label,
+                    b.label
+                );
+            }
+        }
+
+        // Escape closes the timer popup and returns focus to its button.
+        let mut focused_active = false;
+        for _ in 0..40 {
+            let r = h.frame(key_events(Key::Tab), &scene);
+            let list = nodes(&r.ak, r.ppp);
+            if list
+                .iter()
+                .any(|n| n.focused && n.label.as_deref() == Some(active_label.as_str()))
+            {
+                focused_active = true;
+                break;
+            }
+        }
+        assert!(
+            focused_active,
+            "{language:?}: Tab reaches the active chapter timer"
+        );
+        let _ = h.frame(key_events(Key::Enter), &scene);
+        let r = h.warm(&scene, 2);
+        assert!(
+            by_label(&nodes(&r.ak, r.ppp), &chapter_label)
+                .iter()
+                .any(|n| n.rect.is_some()),
+            "{language:?}: Enter reopens the timer menu"
+        );
+        let _ = h.frame(key_events(Key::Tab), &scene);
+        let _ = h.frame(key_events(Key::Escape), &scene);
+        let r = h.warm(&scene, 2);
+        let list = nodes(&r.ak, r.ppp);
+        assert!(
+            h.chrome.speech.sleep_at_chapter_end,
+            "{language:?}: Escape in the menu keeps chapter mode"
+        );
+        assert!(
+            by_label(&list, &chapter_label).is_empty(),
+            "{language:?}: Escape closes the timer menu"
+        );
+        assert!(
+            list.iter()
+                .any(|n| { n.focused && n.label.as_deref() == Some(active_label.as_str()) }),
+            "{language:?}: Escape returns focus to the timer"
+        );
+    }
+}
+
+#[test]
+fn bookmark_rename_and_delete_work_with_keyboard_only_and_return_focus() {
+    use crate::model::ReadingPosition;
+    use crate::reader::parse_chapter;
+    let book = sample_book();
+    let parsed = parse_chapter(book.chapter(sample::SAMPLE_CHAPTER_1).unwrap());
+    let scene = Scene::reading(&book.index, 0);
+    let mut h = Harness::new(640.0, 700.0);
+    h.prefs.sidebar_open = true;
+    h.prefs.sidebar_width = 260.0;
+    h.chrome.source =
+        Some(crate::epub::EpubBook::open(Path::new("tests/fixtures/epub2_nested.epub")).unwrap());
+    for block in [0usize, 2usize] {
+        let pos = ReadingPosition {
+            book_id: book.index.id.clone(),
+            chapter: sample::SAMPLE_CHAPTER_1.into(),
+            block,
+            char_offset: 0,
+        };
+        h.chrome.bookmarks.add(pos, &parsed);
+    }
+    h.chrome.bookmarks.close();
+    let _ = h.warm(&scene, 5);
+    let bookmarks_tab = h.i18n.tr("bookmark.tab_bookmarks");
+
+    let mut reached_tab = false;
+    for _ in 0..15 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        if list
+            .iter()
+            .any(|n| n.focused && n.label.as_deref() == Some(bookmarks_tab.as_str()))
+        {
+            reached_tab = true;
+            break;
+        }
+    }
+    assert!(reached_tab, "Tab reaches the bookmarks tab");
+    let _ = h.frame(key_events(Key::Enter), &scene);
+    let r = h.warm(&scene, 3);
+    let list = nodes(&r.ak, r.ppp);
+    let row_label = list
+        .iter()
+        .find(|n| {
+            n.role == accesskit::Role::Button
+                && n.label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with("Chapter 1: The Beginning"))
+        })
+        .and_then(|n| n.label.clone())
+        .expect("first bookmark row");
+    let remaining_label = list
+        .iter()
+        .find(|n| {
+            n.role == accesskit::Role::Button
+                && n.label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with("Some paragraphs"))
+        })
+        .and_then(|n| n.label.clone())
+        .expect("second bookmark row");
+
+    let mut reached_row = false;
+    for _ in 0..12 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        if list
+            .iter()
+            .any(|n| n.focused && n.label.as_deref() == Some(row_label.as_str()))
+        {
+            reached_row = true;
+            break;
+        }
+    }
+    assert!(reached_row, "Tab reaches the first bookmark row");
+
+    // Tab order: row -> Rename -> Delete; Enter on Rename opens the modal.
+    let rename_label = h.i18n.tr("bookmark.rename");
+    let mut focused_rename = false;
+    for _ in 0..3 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        if list
+            .iter()
+            .any(|n| n.focused && n.label.as_deref() == Some(rename_label.as_str()))
+        {
+            focused_rename = true;
+            break;
+        }
+    }
+    assert!(focused_rename, "Tab reaches the Rename action on the row");
+    let _ = h.frame(key_events(Key::Enter), &scene);
+    let r = h.warm(&scene, 3);
+    let list = nodes(&r.ak, r.ppp);
+    assert!(
+        h.chrome.bookmarks.is_open(),
+        "Rename opens its dialog from the keyboard"
+    );
+    assert!(
+        has_text(&list, &h.i18n.tr("bookmark.rename_title")),
+        "rename dialog heading visible"
+    );
+    let _ = h.frame(vec![Event::Text("Spot".into())], &scene);
+    let _ = h.frame(key_events(Key::Enter), &scene);
+    let r = h.warm(&scene, 3);
+    let list = nodes(&r.ak, r.ppp);
+    assert!(
+        !h.chrome.bookmarks.is_open(),
+        "Enter in the name field saves and closes the dialog"
+    );
+    assert!(
+        list.iter().any(|n| {
+            n.focused
+                && n.role == accesskit::Role::Button
+                && n.label
+                    .as_deref()
+                    .is_some_and(|label| label.starts_with("Spot"))
+        }),
+        "focus returns to the renamed bookmark row"
+    );
+
+    // Focus is on the row; Tab to Rename, then Delete, Enter opens confirmation.
+    let delete_label = h.i18n.tr("bookmark.delete");
+    let mut focused_delete = false;
+    for _ in 0..3 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        if list
+            .iter()
+            .any(|n| n.focused && n.label.as_deref() == Some(delete_label.as_str()))
+        {
+            focused_delete = true;
+            break;
+        }
+    }
+    assert!(focused_delete, "Tab reaches the Delete action on the row");
+    let _ = h.frame(key_events(Key::Enter), &scene);
+    let _ = h.warm(&scene, 3);
+    assert!(h.chrome.bookmarks.is_open(), "Delete opens confirmation");
+    let mut focused_confirm = None;
+    for _ in 0..10 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        let focused = list.iter().find(|n| n.focused && n.rect.is_some());
+        if let Some(node) = focused {
+            let label = node.label.clone().unwrap_or_default();
+            if label == delete_label || label == h.i18n.tr("bookmark.cancel") {
+                focused_confirm = Some(label);
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        focused_confirm.as_deref(),
+        Some(delete_label.as_str()),
+        "Tab reaches the confirm Delete button"
+    );
+    let _ = h.frame(key_events(Key::Enter), &scene);
+    let r = h.warm(&scene, 3);
+    let list = nodes(&r.ak, r.ppp);
+    assert!(
+        !h.chrome.bookmarks.is_open(),
+        "confirming Delete closes the dialog"
+    );
+    assert!(
+        !list.iter().any(|n| {
+            n.label
+                .as_deref()
+                .is_some_and(|label| label.starts_with("Spot"))
+                && n.rect.is_some()
+        }),
+        "confirmed bookmark is removed"
+    );
+    assert!(
+        list.iter().any(|n| {
+            n.focused
+                && n.role == accesskit::Role::Button
+                && n.label.as_deref() == Some(remaining_label.as_str())
+        }),
+        "focus moves to the remaining bookmark"
+    );
+
+    // Escape cancels Rename, keeps the bookmark and returns focus to its row.
+    let mut focused_rename = false;
+    for _ in 0..3 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        if list
+            .iter()
+            .any(|n| n.focused && n.label.as_deref() == Some(rename_label.as_str()))
+        {
+            focused_rename = true;
+            break;
+        }
+    }
+    assert!(focused_rename, "Tab reaches Rename on the remaining row");
+    let _ = h.frame(key_events(Key::Enter), &scene);
+    let _ = h.warm(&scene, 2);
+    assert!(h.chrome.bookmarks.is_open(), "Rename dialog opens");
+    // The application handles Escape through close_tools() before drawing.
+    h.chrome.close_tools();
+    let r = h.warm(&scene, 4);
+    let list = nodes(&r.ak, r.ppp);
+    assert!(!h.chrome.bookmarks.is_open(), "Escape cancels Rename");
+    assert!(
+        list.iter().any(|n| {
+            n.focused
+                && n.role == accesskit::Role::Button
+                && n.label.as_deref() == Some(remaining_label.as_str())
+        }),
+        "Escape returns focus to the bookmark row"
+    );
+}
+
+#[test]
+fn settings_voice_picker_and_info_popup_are_keyboard_usable_with_and_without_voices() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+
+    // Installed voices: keyboard opens the picker and selects an option.
+    let mut h = Harness::new(1100.0, 760.0);
+    h.prefs.sidebar_open = false;
+    let _ = h.warm(&scene, 3);
+    h.chrome.speech.catalog = Catalog {
+        voices: vec![
+            voice("english/alba", "english", "alba"),
+            voice("german/juergen", "german", "juergen"),
+        ],
+        problems: Vec::new(),
+        unavailable: None,
+        root: PathBuf::from("C:/app/tts"),
+    };
+    h.chrome.open_settings();
+    let _ = h.warm(&scene, 2);
+    let _ = click_settings_tab(&mut h, &scene, "Read aloud");
+    let r = h.frame(Vec::new(), &scene);
+    let list = nodes(&r.ak, r.ppp);
+    assert!(!only_combo(&list).disabled);
+    let mut focused_combo = false;
+    for _ in 0..25 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        if list
+            .iter()
+            .any(|n| n.focused && n.role == accesskit::Role::ComboBox)
+        {
+            focused_combo = true;
+            break;
+        }
+    }
+    assert!(focused_combo, "Tab reaches the voice picker");
+    let _ = h.frame(key_events(Key::Enter), &scene);
+    let _ = h.warm(&scene, 3);
+    let mut reached_option = false;
+    for _ in 0..8 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        if list.iter().any(|n| {
+            n.focused
+                && n.role == accesskit::Role::Button
+                && n.label.as_deref() == Some("German · juergen")
+        }) {
+            reached_option = true;
+            break;
+        }
+    }
+    assert!(reached_option, "Tab reaches a voice option");
+    let r = h.frame(key_events(Key::Enter), &scene);
+    let prefs = set_pref_action(&r.actions).expect("Enter selects the focused voice");
+    assert_eq!(prefs.voice_id.as_deref(), Some("german/juergen"));
+
+    // No installed voices: empty picker is disabled, info popup is keyboard
+    // accessible and closing it returns focus to its button.
+    let mut h = Harness::new(1100.0, 760.0);
+    h.prefs.sidebar_open = false;
+    let _ = h.warm(&scene, 3);
+    h.chrome.speech.catalog = Catalog {
+        voices: Vec::new(),
+        problems: Vec::new(),
+        unavailable: Some("voices.error.no_engine"),
+        root: PathBuf::from("C:/app/tts"),
+    };
+    h.chrome.open_settings();
+    let _ = h.warm(&scene, 2);
+    let _ = click_settings_tab(&mut h, &scene, "Read aloud");
+    let r = h.frame(Vec::new(), &scene);
+    let list = nodes(&r.ak, r.ppp);
+    let combo = only_combo(&list).clone();
+    assert!(combo.disabled, "empty voice picker is disabled");
+    let info_label = h.i18n.tr("settings.voice_info");
+    let mut focused_info = false;
+    for _ in 0..25 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        assert!(
+            !list
+                .iter()
+                .any(|n| n.focused && n.role == accesskit::Role::ComboBox),
+            "disabled empty picker is skipped by Tab"
+        );
+        if list
+            .iter()
+            .any(|n| n.focused && n.label.as_deref() == Some(info_label.as_str()))
+        {
+            focused_info = true;
+            break;
+        }
+    }
+    assert!(focused_info, "Tab reaches the info button without voices");
+    let _ = h.frame(key_events(Key::Enter), &scene);
+    let r = h.warm(&scene, 3);
+    let list = nodes(&r.ak, r.ppp);
+    assert!(h.chrome.speech_info_open, "Enter opens the info popup");
+    assert!(
+        has_text(&list, &h.i18n.tr("settings.read_aloud_status_title")),
+        "status popup heading visible"
+    );
+    let _ = h.frame(key_events(Key::Escape), &scene);
+    let r = h.warm(&scene, 3);
+    assert!(!h.chrome.speech_info_open, "Escape closes the status popup");
+    assert!(
+        h.chrome.settings_open(),
+        "Escape in the status popup keeps settings open"
+    );
+    assert!(
+        nodes(&r.ak, r.ppp)
+            .iter()
+            .any(|n| n.focused && n.label.as_deref() == Some(info_label.as_str())),
+        "focus returns to the info button after Escape"
+    );
+    let _ = h.frame(key_events(Key::Enter), &scene);
+    let _ = h.warm(&scene, 3);
+    assert!(h.chrome.speech_info_open);
+    let close_label = h.i18n.tr("notice.dismiss");
+    let mut focused_close = false;
+    for _ in 0..8 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        if list
+            .iter()
+            .any(|n| n.focused && n.label.as_deref() == Some(close_label.as_str()))
+        {
+            focused_close = true;
+            break;
+        }
+    }
+    assert!(focused_close, "Tab reaches the popup close button");
+    let _ = h.frame(key_events(Key::Enter), &scene);
+    let r = h.warm(&scene, 3);
+    assert!(!h.chrome.speech_info_open, "Enter closes the status popup");
+    assert!(
+        nodes(&r.ak, r.ppp)
+            .iter()
+            .any(|n| n.focused && n.label.as_deref() == Some(info_label.as_str())),
+        "focus returns to the info button after closing"
+    );
+}
+
+#[test]
+fn escape_closes_open_popup_before_settings_and_returns_focus() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    let mut h = Harness::new(1100.0, 760.0);
+    h.prefs.sidebar_open = false;
+    let _ = h.warm(&scene, 3);
+    h.chrome.speech.catalog = Catalog {
+        voices: vec![
+            voice("english/alba", "english", "alba"),
+            voice("german/juergen", "german", "juergen"),
+        ],
+        problems: Vec::new(),
+        unavailable: None,
+        root: PathBuf::from("C:/app/tts"),
+    };
+    h.chrome.open_settings();
+    let _ = h.warm(&scene, 2);
+    let _ = click_settings_tab(&mut h, &scene, "Read aloud");
+    let _ = h.warm(&scene, 2);
+    let mut focused_combo = false;
+    for _ in 0..25 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        if list
+            .iter()
+            .any(|n| n.focused && n.role == accesskit::Role::ComboBox)
+        {
+            focused_combo = true;
+            break;
+        }
+    }
+    assert!(focused_combo, "Tab reaches the voice picker");
+    let _ = h.frame(key_events(Key::Enter), &scene);
+    let r = h.warm(&scene, 3);
+    assert!(
+        has_text(&nodes(&r.ak, r.ppp), "German · juergen"),
+        "combo popup is open"
+    );
+    // Move focus into an option, then Escape must close only the popup.
+    let mut focused_option = false;
+    for _ in 0..8 {
+        let r = h.frame(key_events(Key::Tab), &scene);
+        let list = nodes(&r.ak, r.ppp);
+        if list.iter().any(|n| {
+            n.focused
+                && n.role == accesskit::Role::Button
+                && n.label.as_deref() == Some("German · juergen")
+        }) {
+            focused_option = true;
+            break;
+        }
+    }
+    assert!(focused_option, "Tab reaches a voice option");
+    let r = h.frame(key_events(Key::Escape), &scene);
+    assert!(
+        h.chrome.settings_open(),
+        "Escape closes the popup first, not settings"
+    );
+    assert!(r.actions.is_empty(), "settings stays open: {:?}", r.actions);
+    let r = h.warm(&scene, 3);
+    let list = nodes(&r.ak, r.ppp);
+    assert!(
+        !has_text(&list, "German · juergen"),
+        "Escape closes the combo popup"
+    );
+    assert!(
+        list.iter()
+            .any(|n| n.focused && n.role == accesskit::Role::ComboBox),
+        "focus returns to the voice picker: {:?}",
+        list.iter()
+            .filter(|n| n.focused)
+            .map(|n| (n.role, n.label.clone()))
+            .collect::<Vec<_>>()
+    );
+    // A second Escape closes the settings page.
+    let r = h.frame(key_events(Key::Escape), &scene);
+    assert!(!h.chrome.settings_open());
+    assert!(r.actions.contains(&Action::CloseSettings));
 }

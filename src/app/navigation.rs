@@ -362,6 +362,8 @@ impl ReaderApp {
             self.nav.note = None;
             self.remember_jump();
             self.jump_to(target);
+            ui.ctx()
+                .memory_mut(|m| m.request_focus(chapter::document_id()));
             self.ctx.request_repaint();
             return;
         }
@@ -573,7 +575,15 @@ impl ReaderApp {
                         if focus_pending {
                             response.request_focus();
                         }
-                        if ui.button(&t_go).clicked() {
+                        let go = ui.button(&t_go);
+                        go.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Button,
+                                true,
+                                format!("{t_go} {t_chapter}"),
+                            )
+                        });
+                        if go.clicked() {
                             let chapter = nav.chapter.clamp(1, chapters);
                             target = Some((chapter - 1, 0.));
                         }
@@ -587,7 +597,15 @@ impl ReaderApp {
                             if response.changed() {
                                 nav.percent_touched = true;
                             }
-                            if ui.button(&t_go).clicked() {
+                            let go = ui.button(&t_go);
+                            go.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    true,
+                                    format!("{t_go} {t_percent}"),
+                                )
+                            });
+                            if go.clicked() {
                                 target = nav.destination(nav.percent / 100.);
                             }
                         });

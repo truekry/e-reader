@@ -156,7 +156,12 @@ impl ReaderApp {
                 }
             }
             Command::Toggle if !self.chrome.settings_open() && self.editor.is_none() => {
-                if let Some(session) = &self.speech {
+                if self.paused_at_chapter_end {
+                    // Resume after the chapter-end pause starts the next readable chapter.
+                    if !self.continue_with_next_chapter(false) {
+                        self.stop_speech();
+                    }
+                } else if let Some(session) = &self.speech {
                     let was_paused = session.control.paused.fetch_xor(true, Ordering::AcqRel);
                     self.chrome.speech.playback = if was_paused {
                         Playback::Playing
@@ -255,7 +260,12 @@ impl ReaderApp {
         let Some(voice) = self.chrome.speech.selected(&self.data.preferences).cloned() else {
             return false;
         };
+        if self.data.preferences.auto_scroll {
+            self.data.preferences.auto_scroll = false;
+            self.prefs_due = Some(Instant::now() + super::PREFS_SAVE_DELAY);
+        }
         self.pending_speech = None;
+        self.paused_at_chapter_end = false;
         self.position_override = None;
         self.speech_manual = false;
         if !preview {
@@ -308,6 +318,7 @@ impl ReaderApp {
     /// Stop the worker and clear the highlight; keeps the sleep timer and
     /// remembers the last heard sentence as reading position.
     fn halt_speech(&mut self) {
+        self.paused_at_chapter_end = false;
         if let Some(session) = self.speech.take() {
             session.control.stopped.store(true, Ordering::Release);
             if !session.preview {
@@ -333,9 +344,22 @@ impl ReaderApp {
 
     pub(super) fn stop_speech(&mut self) {
         self.halt_speech();
+        self.paused_at_chapter_end = false;
         self.speech_manual = false;
         self.chrome.speech.cancel_sleep_timer();
         self.pending_speech = None;
+    }
+
+    /// Pause at the last sentence of the chapter without loading or advancing.
+    fn pause_at_chapter_end(&mut self) {
+        let Some(session) = self.speech.as_ref() else {
+            return;
+        };
+        session.control.paused.store(true, Ordering::Release);
+        self.paused_at_chapter_end = true;
+        self.chrome.speech.playback = Playback::Paused;
+        self.show_notice(Notice::key(0, Severity::Info, "header.sleep_chapter_done"));
+        self.ctx.request_repaint();
     }
 
     /// Finish the current chapter and continue in the next one.
@@ -492,6 +516,14 @@ impl ReaderApp {
         if self.speech_seq != seq || self.speech.is_none() {
             return;
         }
+        if self.paused_at_chapter_end {
+            // Late worker events after the chapter-end pause must not advance or resume.
+            if let Event::Failed(key) = event {
+                self.stop_speech();
+                self.show_notice(Notice::key(0, Severity::Error, key));
+            }
+            return;
+        }
         match event {
             Event::SegmentStarted(index) => {
                 let (preview, sentence) = match self.speech.as_mut() {
@@ -546,13 +578,22 @@ impl ReaderApp {
                     ),
                     None => return,
                 };
-                if !preview
-                    && continues
-                    && !self.chrome.settings_open()
-                    && self.editor.is_none()
-                    && self.continue_with_next_chapter(paused)
-                {
-                    return;
+                if !preview && continues && !self.chrome.settings_open() && self.editor.is_none() {
+                    if self.chrome.speech.sleep_at_chapter_end {
+                        let has_next =
+                            self.view.book.as_ref().is_some_and(|book| {
+                                book.chapter_idx + 1 < book.index.chapters.len()
+                            });
+                        if has_next {
+                            self.chrome.speech.cancel_sleep_timer();
+                            self.pause_at_chapter_end();
+                            return;
+                        }
+                    } else if self.data.preferences.auto_chapter
+                        && self.continue_with_next_chapter(paused)
+                    {
+                        return;
+                    }
                 }
                 self.stop_speech();
             }
@@ -1241,6 +1282,311 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    fn finish_with_chapter_sleep(app: &mut ReaderApp, seq: u64) -> (Arc<Control>, Sentence) {
+        app.chrome.speech.start_sleep_chapter();
+        let sentences: Arc<[Sentence]> = app.reader.chapter_sentences().into();
+        assert!(!sentences.is_empty());
+        let last_index = sentences.len() - 1;
+        let last = sentences[last_index].clone();
+        let control = Arc::new(Control::default());
+        app.speech = Some(Session {
+            preview: false,
+            control: control.clone(),
+            sentences,
+            base: 0,
+            current: last_index,
+            continues: true,
+        });
+        app.speech_seq = seq;
+        app.chrome.speech.playback = Playback::Playing;
+        app.speech_event(seq, Event::SegmentStarted(last_index));
+        app.speech_event(seq, Event::Finished);
+        (control, last)
+    }
+
+    #[test]
+    fn chapter_sleep_pauses_at_end_and_resume_opens_next_readable_chapter_once() {
+        let (mut app, dir, book_id) = open_fixture("sleep-chapter");
+        let now = Instant::now();
+        app.chrome.speech.start_sleep_timer(now, 10);
+        app.chrome.speech.start_sleep_chapter();
+        assert!(
+            app.chrome.speech.sleep_deadline.is_none(),
+            "chapter mode replaces the time timer"
+        );
+        assert!(app.chrome.speech.sleep_at_chapter_end);
+
+        let sentences: Arc<[Sentence]> = app.reader.chapter_sentences().into();
+        assert!(sentences.len() >= 2);
+        let last_index = sentences.len() - 1;
+        let last = sentences[last_index].clone();
+        let control = Arc::new(Control::default());
+        app.speech = Some(Session {
+            preview: false,
+            control: control.clone(),
+            sentences,
+            base: 0,
+            current: 0,
+            continues: true,
+        });
+        app.speech_seq = 41;
+        app.chrome.speech.playback = Playback::Playing;
+        app.speech_event(41, Event::SegmentStarted(last_index));
+        app.capture_reader_position();
+        let chapter = app.view.book.as_ref().unwrap().chapter_path.clone();
+        let heard = ReadingPosition {
+            book_id: book_id.clone(),
+            chapter,
+            block: last.block,
+            char_offset: last.start,
+        };
+        assert_eq!(app.data.speech_positions.get(&book_id), Some(&heard));
+        assert_eq!(app.data.positions.get(&book_id), Some(&heard));
+
+        app.speech_event(41, Event::Finished);
+        assert!(control.paused.load(Ordering::Acquire));
+        assert_eq!(app.chrome.speech.playback, Playback::Paused);
+        assert!(app.paused_at_chapter_end);
+        assert!(
+            !app.chrome.speech.sleep_at_chapter_end,
+            "chapter mode is consumed once"
+        );
+        assert!(app.chrome.speech.sleep_deadline.is_none());
+        assert!(
+            app.speech.is_some(),
+            "paused session stays without reloading"
+        );
+        assert!(
+            app.view.pending_chapter.is_none(),
+            "no automatic chapter switch"
+        );
+        assert!(app.pending_speech.is_none());
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 0);
+        assert!(app.notice.is_some());
+        assert_eq!(app.reader.marked_sentence(), Some(&last));
+        assert_eq!(app.data.speech_positions.get(&book_id), Some(&heard));
+        assert_eq!(app.data.positions.get(&book_id), Some(&heard));
+
+        // Late worker events must neither advance nor undo the chapter-end pause.
+        app.speech_event(41, Event::SegmentStarted(0));
+        app.speech_event(41, Event::Playing);
+        app.speech_event(41, Event::Finished);
+        assert!(control.paused.load(Ordering::Acquire));
+        assert_eq!(app.chrome.speech.playback, Playback::Paused);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 0);
+        assert!(app.view.pending_chapter.is_none());
+        assert_eq!(app.speech.as_ref().map(|s| s.current), Some(last_index));
+        assert_eq!(app.reader.marked_sentence(), Some(&last));
+        assert_eq!(app.data.speech_positions.get(&book_id), Some(&heard));
+
+        // Deliberate resume opens the next chapter and continues playing there.
+        app.chrome.speech.command = Some(Command::Toggle);
+        app.handle_speech();
+        assert!(!app.paused_at_chapter_end);
+        assert!(app.speech.is_none());
+        assert_eq!(app.pending_speech.as_ref().map(|p| p.paused), Some(false));
+        assert_eq!(app.view.pending_chapter.as_ref().map(|r| r.index), Some(1));
+        wait_chapter(&mut app);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 1);
+        assert!(app.pending_speech.is_none());
+
+        // The resumed pending speech starts the loaded chapter unpaused.
+        app.chrome.speech.catalog = english_catalog(&dir);
+        app.data.preferences.voice_id = Some("english/alba".into());
+        app.apply_book_voice(&book_id, Some("de"));
+        app.pending_speech = Some(PendingSpeech { paused: false });
+        app.finish_pending_speech();
+        let resumed = app.speech.as_ref().expect("next chapter starts speaking");
+        assert_eq!(resumed.current, 0);
+        assert!(resumed.continues);
+        assert!(!resumed.control.paused.load(Ordering::Acquire));
+        assert_ne!(app.chrome.speech.playback, Playback::Paused);
+        assert!(!app.chrome.speech.sleep_at_chapter_end);
+        app.stop_speech();
+
+        // With the mode consumed, the next chapter continues automatically.
+        let next_sentences: Arc<[Sentence]> = app.reader.chapter_sentences().into();
+        let control2 = Arc::new(Control::default());
+        app.speech = Some(Session {
+            preview: false,
+            control: control2.clone(),
+            sentences: next_sentences,
+            base: 0,
+            current: 0,
+            continues: true,
+        });
+        app.speech_seq = 142;
+        app.chrome.speech.playback = Playback::Playing;
+        app.speech_event(142, Event::Finished);
+        assert_eq!(app.view.pending_chapter.as_ref().map(|r| r.index), Some(2));
+        assert!(!app.paused_at_chapter_end);
+        wait_chapter(&mut app);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 2);
+        assert!(app.pending_speech.is_none());
+        app.stop_speech();
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn chapter_sleep_cancels_before_end_and_time_timer_replaces_it() {
+        let (mut app, dir, _) = open_fixture("sleep-cancel");
+        let now = Instant::now();
+        app.chrome.speech.start_sleep_chapter();
+        app.chrome.speech.cancel_sleep_timer();
+        let sentences: Arc<[Sentence]> = app.reader.chapter_sentences().into();
+        let control = Arc::new(Control::default());
+        app.speech = Some(Session {
+            preview: false,
+            control: control.clone(),
+            sentences: sentences.clone(),
+            base: 0,
+            current: sentences.len() - 1,
+            continues: true,
+        });
+        app.speech_seq = 43;
+        app.chrome.speech.playback = Playback::Playing;
+        app.speech_event(43, Event::Finished);
+        assert!(!app.paused_at_chapter_end, "cancelled timer does not pause");
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 0);
+        assert_eq!(app.view.pending_chapter.as_ref().map(|r| r.index), Some(1));
+        assert_eq!(app.pending_speech.as_ref().map(|p| p.paused), Some(false));
+        app.stop_speech();
+
+        // A time timer replaces chapter mode and keeps its deadline across the switch.
+        app.chrome.speech.start_sleep_chapter();
+        app.chrome.speech.start_sleep_timer(now, 5);
+        assert!(!app.chrome.speech.sleep_at_chapter_end);
+        let deadline = app.chrome.speech.sleep_deadline;
+        assert!(deadline.is_some());
+        let control = Arc::new(Control::default());
+        app.speech = Some(Session {
+            preview: false,
+            control: control.clone(),
+            sentences,
+            base: 0,
+            current: 0,
+            continues: true,
+        });
+        app.speech_seq = 44;
+        app.chrome.speech.playback = Playback::Playing;
+        app.speech_event(44, Event::Finished);
+        assert_eq!(app.view.pending_chapter.as_ref().map(|r| r.index), Some(1));
+        assert!(!app.paused_at_chapter_end);
+        assert_eq!(app.chrome.speech.sleep_deadline, deadline);
+        app.stop_speech();
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn chapter_sleep_never_pauses_selection_preview_or_book_end() {
+        let (mut app, dir, _) = open_fixture("sleep-end");
+        let sentences: Arc<[Sentence]> = app.reader.chapter_sentences().into();
+        for (seq, preview, continues) in [(45, false, false), (46, true, true)] {
+            app.chrome.speech.start_sleep_chapter();
+            let control = Arc::new(Control::default());
+            app.speech = Some(Session {
+                preview,
+                control: control.clone(),
+                sentences: sentences.clone(),
+                base: 0,
+                current: 0,
+                continues,
+            });
+            app.speech_seq = seq;
+            app.chrome.speech.playback = Playback::Playing;
+            app.speech_event(seq, Event::Finished);
+            assert!(app.speech.is_none(), "selection/preview stops normally");
+            assert_eq!(app.chrome.speech.playback, Playback::Idle);
+            assert!(!control.paused.load(Ordering::Acquire));
+            assert!(!app.paused_at_chapter_end);
+            assert!(app.view.pending_chapter.is_none());
+            assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 0);
+            assert!(app.chrome.speech.sleep_deadline.is_none());
+            assert!(!app.chrome.speech.sleep_at_chapter_end);
+        }
+
+        app.request_chapter(ChapterRequest {
+            index: 2,
+            start: StartPosition::ChapterStart,
+        });
+        wait_chapter(&mut app);
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 2);
+        app.notice = None;
+        let last_sentences: Arc<[Sentence]> = app.reader.chapter_sentences().into();
+        app.chrome.speech.start_sleep_chapter();
+        let control = Arc::new(Control::default());
+        app.speech = Some(Session {
+            preview: false,
+            control: control.clone(),
+            sentences: last_sentences.clone(),
+            base: 0,
+            current: last_sentences.len() - 1,
+            continues: true,
+        });
+        app.speech_seq = 47;
+        app.chrome.speech.playback = Playback::Playing;
+        app.speech_event(47, Event::Finished);
+        assert!(app.speech.is_none());
+        assert_eq!(app.chrome.speech.playback, Playback::Idle);
+        assert!(!control.paused.load(Ordering::Acquire));
+        assert!(!app.paused_at_chapter_end, "no phantom pause at book end");
+        assert!(app.view.pending_chapter.is_none());
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 2);
+        assert!(app.notice.is_none());
+        assert!(app.chrome.speech.sleep_deadline.is_none());
+        assert!(!app.chrome.speech.sleep_at_chapter_end);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn chapter_sleep_pause_is_cleared_by_stop_jump_and_error() {
+        let (mut app, dir, book_id) = open_fixture("sleep-clear");
+        let first_sentences: Arc<[Sentence]> = app.reader.chapter_sentences().into();
+
+        let (control, _) = finish_with_chapter_sleep(&mut app, 48);
+        assert!(app.paused_at_chapter_end);
+        app.chrome.speech.command = Some(Command::Stop);
+        app.handle_speech();
+        assert!(control.stopped.load(Ordering::Acquire));
+        assert!(app.speech.is_none());
+        assert_eq!(app.chrome.speech.playback, Playback::Idle);
+        assert!(!app.paused_at_chapter_end);
+        assert!(app.view.pending_chapter.is_none());
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 0);
+
+        let _ = finish_with_chapter_sleep(&mut app, 49);
+        assert!(app.paused_at_chapter_end);
+        let first = first_sentences[0].clone();
+        let jump = ReadingPosition {
+            book_id: book_id.clone(),
+            chapter: app.view.book.as_ref().unwrap().chapter_path.clone(),
+            block: first.block,
+            char_offset: first.start,
+        };
+        app.go_to_position(jump);
+        assert!(app.speech.is_none(), "manual jump drops the pending pause");
+        assert_eq!(app.chrome.speech.playback, Playback::Idle);
+        assert!(!app.paused_at_chapter_end);
+        assert!(app.view.pending_chapter.is_none());
+        assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, 0);
+
+        let _ = finish_with_chapter_sleep(&mut app, 50);
+        assert!(app.paused_at_chapter_end);
+        app.speech_event(50, Event::Failed("tts.error_engine"));
+        assert!(app.speech.is_none());
+        assert_eq!(app.chrome.speech.playback, Playback::Idle);
+        assert!(!app.paused_at_chapter_end);
+        assert!(app.notice.is_some());
+        assert!(app.view.pending_chapter.is_none());
+        assert!(app.chrome.speech.sleep_deadline.is_none());
+        assert!(!app.chrome.speech.sleep_at_chapter_end);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn book_voice_wins_over_suggestion_and_late_scan_uses_book_language() {
         let (mut app, dir, book_id) = open_fixture("speech-voices");
@@ -1759,12 +2105,25 @@ mod tests {
         let target = sentences[target_index].clone();
         let offset = target.start + 2;
         assert!(offset < target.end);
+        app.data.preferences.auto_scroll = true;
+        app.data.preferences.auto_chapter = false;
+        let volume = app.data.preferences.volume;
+        app.adjust_volume(5);
+        assert_eq!(app.data.preferences.volume, volume);
+        assert_eq!(app.data.preferences.auto_scroll_speed, 45.);
         app.speak_from(target.block, offset);
+        assert!(!app.data.preferences.auto_scroll);
+        let mut prefs = app.current_preferences();
+        prefs.auto_scroll = true;
+        app.apply_ui_preferences(prefs);
+        assert!(!app.data.preferences.auto_scroll);
         let session = app.speech.as_ref().expect("speak_from starts a session");
         assert_eq!(session.base, target_index);
         assert_eq!(session.current, target_index);
         assert!(session.continues);
-        app.stop_speech();
+        app.speech_event(app.speech_seq, Event::Finished);
+        assert!(app.speech.is_none());
+        assert!(app.pending_speech.is_none() && app.view.pending_chapter.is_none());
 
         app.reader.selection = Some((
             (sentences[1].block, sentences[1].start + 2),
@@ -1774,7 +2133,9 @@ mod tests {
         assert_eq!(expected.len(), 2);
         assert_eq!(expected[0].start, sentences[1].start + 2);
         assert_eq!(expected[1].end, sentences[2].start + 3);
+        app.data.preferences.auto_scroll = true;
         app.speak_selection();
+        assert!(!app.data.preferences.auto_scroll);
         let session = app.speech.as_ref().expect("selection starts a session");
         assert_eq!(&session.sentences[..], &expected[..]);
         assert_eq!(session.base, 0);

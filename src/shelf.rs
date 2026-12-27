@@ -120,22 +120,12 @@ struct OrderCache {
 /// Sorted, deduplicated filter choices computed once per data change.
 #[derive(Default)]
 struct FilterOptions {
-    authors: Vec<String>,
     languages: Vec<String>,
     collections: Vec<String>,
 }
 
 impl FilterOptions {
     fn build(entries: &[Entry], library: &AppData) -> Self {
-        let mut authors: Vec<String> = entries
-            .iter()
-            .map(|entry| entry.author.trim())
-            .filter(|author| !author.is_empty())
-            .map(str::to_owned)
-            .collect();
-        authors.sort_by_key(|author| author.to_lowercase());
-        authors.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-
         let mut languages: Vec<String> = entries
             .iter()
             .filter_map(|entry| record_of(library, &entry.id))
@@ -162,7 +152,6 @@ impl FilterOptions {
         collections.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
 
         Self {
-            authors,
             languages,
             collections,
         }
@@ -172,7 +161,6 @@ impl FilterOptions {
 /// Library filters chosen in the toolbar (transient UI state).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Filters {
-    author: Option<String>,
     language: Option<String>,
     status: Option<ReadingStatus>,
     collection: Option<String>,
@@ -181,8 +169,7 @@ struct Filters {
 
 impl Filters {
     fn active(&self) -> bool {
-        self.author.is_some()
-            || self.language.is_some()
+        self.language.is_some()
             || self.status.is_some()
             || self.collection.is_some()
             || self.favorites_only
@@ -402,11 +389,7 @@ impl Shelf {
                                     let entry = &entries[index];
                                     let (_, cell) = ui.allocate_space(vec2(card_w, cell_h));
                                     let resp = ui
-                                        .interact(
-                                            cell,
-                                            Id::unique(("shelf-card", entry.id.as_str())),
-                                            Sense::click(),
-                                        )
+                                        .interact(cell, card_widget_id(&entry.id), Sense::click())
                                         .on_hover_cursor(CursorIcon::PointingHand)
                                         .on_hover_text(t.card_hint);
                                     let record = record_of(library, &entry.id);
@@ -441,10 +424,46 @@ impl Shelf {
                                         if resp.clicked() {
                                             cmd = Some(Command::Open(entry.id.clone()));
                                         }
+                                        let menu_key = resp.id.with("card-menu");
+                                        let was_keyboard = ui
+                                            .data(|data| data.get_temp::<bool>(menu_key))
+                                            .unwrap_or(false);
+                                        let keyboard_now = !resp.clicked()
+                                            && resp.has_focus()
+                                            && ui.input_mut(|input| {
+                                                input.consume_key(
+                                                    egui::Modifiers::SHIFT,
+                                                    egui::Key::F10,
+                                                ) || input.consume_key(
+                                                    egui::Modifiers::NONE,
+                                                    egui::Key::Menu,
+                                                )
+                                            });
+                                        if keyboard_now {
+                                            ui.data_mut(|data| {
+                                                data.insert_temp(menu_key, true);
+                                            });
+                                        }
+                                        let keyboard_menu = was_keyboard || keyboard_now;
+                                        let focus_first = keyboard_menu && resp.has_focus();
+                                        let popup_id = resp.id.with("popup");
                                         let mut action = None;
-                                        resp.context_menu(|ui| {
-                                            action = context_menu_ui(ui, entry, t);
-                                        });
+                                        if keyboard_menu {
+                                            egui::Popup::menu(&resp)
+                                                .open_memory(if keyboard_now {
+                                                    Some(egui::SetOpenCommand::Bool(true))
+                                                } else {
+                                                    None
+                                                })
+                                                .show(|ui| {
+                                                    action =
+                                                        context_menu_ui(ui, entry, t, focus_first);
+                                                });
+                                        } else {
+                                            resp.context_menu(|ui| {
+                                                action = context_menu_ui(ui, entry, t, false);
+                                            });
+                                        }
                                         if let Some(action) = action {
                                             apply_menu_action(
                                                 action,
@@ -453,6 +472,24 @@ impl Shelf {
                                                 details,
                                                 confirm_delete,
                                             );
+                                            ui.data_mut(|data| {
+                                                data.remove::<bool>(menu_key);
+                                            });
+                                            clear_popup_focus(ui.ctx(), resp.id);
+                                        } else if keyboard_menu {
+                                            if egui::Popup::is_id_open(ui.ctx(), popup_id) {
+                                                sync_popup_focus(
+                                                    ui.ctx(),
+                                                    resp.id,
+                                                    popup_id,
+                                                    false,
+                                                );
+                                            } else {
+                                                ui.data_mut(|data| {
+                                                    data.remove::<bool>(menu_key);
+                                                });
+                                                sync_popup_focus(ui.ctx(), resp.id, popup_id, true);
+                                            }
                                         }
                                     }
                                 }
@@ -496,13 +533,21 @@ impl Shelf {
                     close = c;
                     dcmd = cc;
                 });
+                let had_command = dcmd.is_some();
                 if let Some(c) = dcmd {
                     cmd = Some(c);
                 }
                 if close || modal.should_close() {
-                    self.details = None;
+                    let closed_id = self.details.take();
                     self.org = None;
                     self.confirm_delete = false;
+                    if !had_command {
+                        if let Some(id) = closed_id {
+                            if entries.iter().any(|entry| entry.id == id) {
+                                defer_focus(&ctx, card_widget_id(&id));
+                            }
+                        }
+                    }
                 }
             } else {
                 self.details = None;
@@ -520,6 +565,11 @@ impl Shelf {
             });
             if close || modal.should_close() {
                 self.stats_open = false;
+                let return_key = Id::unique("shelf-stats-return");
+                if let Some(trigger) = ctx.data(|data| data.get_temp::<egui::Id>(return_key)) {
+                    ctx.data_mut(|data| data.remove::<egui::Id>(return_key));
+                    defer_focus(&ctx, trigger);
+                }
             }
         }
 
@@ -531,6 +581,7 @@ impl Shelf {
             let width = (ctx.content_rect().width() - 56.0).clamp(300.0, 700.0);
             let saving = self.saving;
             let working = &mut self.working;
+            let editing_id = working.as_ref().map(|w| w.id.clone());
             let mut out = EditorOut::default();
             let modal = Modal::new(Id::unique("shelf-editor")).show(&ctx, |ui| {
                 ui.set_width(width);
@@ -555,6 +606,11 @@ impl Shelf {
                     self.close_after_discard = false;
                 } else {
                     self.close_editor();
+                    if let Some(id) = editing_id.as_deref() {
+                        if entries.iter().any(|entry| entry.id == id) {
+                            defer_focus(&ctx, card_widget_id(id));
+                        }
+                    }
                 }
             }
 
@@ -589,6 +645,11 @@ impl Shelf {
                 if discard {
                     let close_app = self.close_after_discard;
                     self.close_editor();
+                    if let Some(id) = editing_id.as_deref() {
+                        if entries.iter().any(|entry| entry.id == id) {
+                            defer_focus(&ctx, card_widget_id(id));
+                        }
+                    }
                     if close_app {
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
@@ -599,6 +660,7 @@ impl Shelf {
             }
         }
 
+        apply_deferred_focus(&ctx);
         cmd
     }
 
@@ -628,6 +690,32 @@ impl Shelf {
         self.confirm_discard = false;
         self.close_after_discard = false;
         self.saving = false;
+    }
+}
+
+fn card_widget_id(id: &str) -> Id {
+    Id::unique(("shelf-card", id))
+}
+
+/// Focus a widget after a modal closes: egui keeps the modal layer for one
+/// extra frame, where background widgets are not allowed to keep focus.
+fn defer_focus(ctx: &egui::Context, target: Id) {
+    ctx.data_mut(|data| {
+        data.insert_temp(Id::unique("shelf-deferred-focus"), target);
+    });
+    ctx.request_repaint();
+}
+
+fn apply_deferred_focus(ctx: &egui::Context) {
+    let key = Id::unique("shelf-deferred-focus");
+    if ctx.memory(|memory| memory.top_modal_layer()).is_some() {
+        ctx.request_repaint();
+        return;
+    }
+    if let Some(target) = ctx.data(|data| data.get_temp::<Id>(key)) {
+        ctx.data_mut(|data| data.remove::<Id>(key));
+        ctx.memory_mut(|memory| memory.request_focus(target));
+        ctx.request_repaint();
     }
 }
 
@@ -680,7 +768,6 @@ fn scrollbar_gutter(ui: &Ui) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SortKey {
     Title,
-    Author,
     Series,
     Words,
     Newest,
@@ -689,9 +776,8 @@ enum SortKey {
 }
 
 impl SortKey {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 6] = [
         Self::Title,
-        Self::Author,
         Self::Series,
         Self::Words,
         Self::Newest,
@@ -774,11 +860,6 @@ fn sorted_indices_filtered(
             let language = record
                 .map(|r| r.language.trim().to_lowercase())
                 .unwrap_or_default();
-            if let Some(author) = &filters.author {
-                if !e.author.trim().eq_ignore_ascii_case(author.trim()) {
-                    return false;
-                }
-            }
             if let Some(lang) = &filters.language {
                 if language != lang.trim().to_lowercase() {
                     return false;
@@ -826,7 +907,6 @@ fn sorted_indices_filtered(
         };
         match sort {
             SortKey::Title => tie(),
-            SortKey::Author => author_key(a).cmp(&author_key(b)).then_with(tie),
             SortKey::Series => series_sort_key(a, library)
                 .cmp(&series_sort_key(b, library))
                 .then_with(tie),
@@ -1404,10 +1484,11 @@ fn header(
     let t = strings(lang);
     let v = ui.visuals().clone();
     let accent = v.widgets.active.bg_stroke.color;
-    let narrow = ui.available_width() < 560.;
+    let narrow = ui.available_width() < 640.;
+    let icons = ui.available_width() < 1040.;
     ui.add_space(2.0);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.spacing_mut().item_spacing.x = if narrow { 4.0 } else { 10.0 };
         let mark_h = if narrow { 22.0 } else { 28.0 };
         let (mark, _) = ui.allocate_exact_size(vec2(4.0, mark_h), Sense::hover());
         ui.painter().rect_filled(mark, 2.0, accent);
@@ -1437,61 +1518,51 @@ fn header(
                 });
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let settings = if narrow {
-                let resp = ui
-                    .add(egui::Button::new("").min_size(vec2(32.0, 32.0)))
-                    .on_hover_text(t.settings);
-                resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, t.settings));
-                paint_icon(ui.painter(), resp.rect, Icon::Gear, v.text_color());
+            let action = |ui: &mut Ui, label: &str, icon: Icon, enabled: bool| {
+                let compact = icons || matches!(icon, Icon::Gear);
+                let button =
+                    egui::Button::new(if compact { "" } else { label }).min_size(vec2(32., 32.));
+                let resp = ui.add_enabled(enabled, button).on_hover_text(label);
+                if compact {
+                    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, enabled, label));
+                    paint_icon(
+                        ui.painter(),
+                        resp.rect,
+                        icon,
+                        ui.style().interact(&resp).fg_stroke.color,
+                    );
+                }
                 resp
-            } else {
-                ui.button(t.settings).on_hover_text(t.settings)
             };
-            if settings.clicked() {
+            if action(ui, t.settings, Icon::Gear, true).clicked() {
                 *cmd = Some(Command::Settings);
             }
-            let more = ui
-                .add(egui::Button::new(RichText::new("⋯").size(18.0)).min_size(vec2(32.0, 32.0)))
-                .on_hover_text(t.more);
-            more.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, t.more));
-            egui::Popup::menu(&more).show(|ui| {
-                ui.set_min_width(210.0);
-                if ui
-                    .add(egui::Button::new(t.statistics).min_size(vec2(200.0, 28.0)))
-                    .clicked()
-                {
-                    shelf.stats_open = true;
-                    ui.close();
-                }
-                ui.separator();
-                let backup = ui.add_enabled(
-                    !busy,
-                    egui::Button::new(t.backup).min_size(vec2(200.0, 28.0)),
-                );
-                if backup.clicked() {
-                    *cmd = Some(Command::Backup);
-                    ui.close();
-                }
-                let restore = ui.add_enabled(
-                    !busy,
-                    egui::Button::new(t.restore).min_size(vec2(200.0, 28.0)),
-                );
-                if restore.clicked() {
-                    *cmd = Some(Command::Restore);
-                    ui.close();
-                }
-            });
+            if action(ui, t.restore, Icon::Restore, !busy).clicked() {
+                *cmd = Some(Command::Restore);
+            }
+            if action(ui, t.backup, Icon::Backup, !busy).clicked() {
+                *cmd = Some(Command::Backup);
+            }
+            let stats = action(ui, t.statistics, Icon::Statistics, true);
+            if stats.clicked() {
+                shelf.stats_open = true;
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(Id::unique("shelf-stats-return"), stats.id);
+                });
+            }
             if entries.is_empty() {
                 return;
             }
-            if busy {
+            if busy && !narrow {
                 ui.label("…");
             }
             let _ = ui.add_enabled_ui(!busy, |ui| {
-                if primary_button(ui, if narrow { "+" } else { t.import })
-                    .on_hover_text(t.import)
-                    .clicked()
-                {
+                let import =
+                    primary_button(ui, if narrow { "+" } else { t.import }).on_hover_text(t.import);
+                if narrow {
+                    import.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, t.import));
+                }
+                if import.clicked() {
                     *cmd = Some(Command::Import);
                 }
             });
@@ -1550,15 +1621,24 @@ fn toolbar(
             let gaps = 10.0 * (if query.is_empty() { 1.0 } else { 2.0 });
             let reserve = clear_w + sort_w + gaps + 4.0;
 
+            let inline_filters = avail - reserve >= 980.0;
+            ui.spacing_mut().interact_size.y = 32.;
             if avail - reserve >= 180.0 {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    let search_w = (avail - reserve).max(160.0);
+                    let search_w = if inline_filters {
+                        (avail - reserve - 800.0).min(440.0)
+                    } else {
+                        avail - reserve
+                    };
                     search_field(ui, query, search_w, t, v);
                     if !query.is_empty() && clear_search_button(ui, t, v) {
                         query.clear();
                     }
                     sort_control(ui, sort, t, v, show_sort_label);
+                    if inline_filters {
+                        filter_bar(ui, filters, options, t, v);
+                    }
                 });
             } else {
                 ui.horizontal(|ui| {
@@ -1578,9 +1658,11 @@ fn toolbar(
                     sort_control(ui, sort, t, v, avail >= 560.0);
                 });
             }
+            if !inline_filters {
+                ui.add_space(8.0);
+                filter_bar(ui, filters, options, t, v);
+            }
         });
-    ui.add_space(10.0);
-    filter_bar(ui, filters, options, t, v);
     ui.add_space(18.0);
 }
 
@@ -1597,16 +1679,6 @@ fn filter_bar(
 
         option_combo(
             ui,
-            "shelf-filter-author",
-            t.filter_author,
-            &mut filters.author,
-            &options.authors,
-            t,
-            v,
-            false,
-        );
-        option_combo(
-            ui,
             "shelf-filter-language",
             t.filter_language,
             &mut filters.language,
@@ -1621,6 +1693,7 @@ fn filter_bar(
             .map(|status| status_label(status, t))
             .unwrap_or(t.all);
         let selected_status = format!("{}: {}", t.filter_status, current_status);
+        let previous_status = filters.status;
         let combo = egui::ComboBox::from_id_salt("shelf-filter-status")
             .selected_text(
                 RichText::new(&selected_status)
@@ -1646,8 +1719,16 @@ fn filter_bar(
                     t.status_read,
                 );
             });
+        let popup_id = combo.response.id.with("popup");
+        if filters.status != previous_status {
+            egui::Popup::close_id(ui.ctx(), popup_id);
+        }
         let accessible_label = t.filter_status.to_owned();
-        let accessible_value = current_status.to_owned();
+        let accessible_value = filters
+            .status
+            .map(|status| status_label(status, t))
+            .unwrap_or(t.all)
+            .to_owned();
         combo.response.widget_info(|| {
             let mut info = WidgetInfo::new(egui::Role::ComboBox);
             info.enabled = true;
@@ -1655,6 +1736,7 @@ fn filter_bar(
             info.current_text_value = Some(accessible_value.clone());
             info
         });
+        sync_popup_focus(ui.ctx(), combo.response.id, popup_id, true);
 
         option_combo(
             ui,
@@ -1685,6 +1767,7 @@ fn option_combo(
     upper: bool,
 ) {
     let current_raw = value.as_deref().unwrap_or(t.all);
+    let previous = value.clone();
     let current = if upper {
         current_raw.to_uppercase()
     } else {
@@ -1705,14 +1788,20 @@ fn option_combo(
                 ui.selectable_value(value, Some(option.clone()), shown);
             }
         });
+    let popup_id = combo.response.id.with("popup");
+    if *value != previous {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
     let accessible_label = label.to_owned();
+    let accessible_value = current.clone();
     combo.response.widget_info(|| {
         let mut info = WidgetInfo::new(egui::Role::ComboBox);
         info.enabled = true;
         info.label = Some(accessible_label.clone());
-        info.current_text_value = Some(current.clone());
+        info.current_text_value = Some(accessible_value.clone());
         info
     });
+    sync_popup_focus(ui.ctx(), combo.response.id, popup_id, true);
 }
 
 fn search_field(ui: &mut Ui, query: &mut String, width: f32, t: &T, v: &egui::Visuals) -> Response {
@@ -1728,13 +1817,15 @@ fn search_field(ui: &mut Ui, query: &mut String, width: f32, t: &T, v: &egui::Vi
             top: 7,
             bottom: 7,
         });
-    let resp = ui.add(
-        TextEdit::singleline(query)
-            .frame(frame)
-            .hint_text(t.search_hint)
-            .text_color(v.text_color())
-            .desired_width(width.max(48.0)),
-    );
+    let resp = ui
+        .add(
+            TextEdit::singleline(query)
+                .frame(frame)
+                .hint_text(t.search_hint)
+                .text_color(v.text_color())
+                .desired_width(width.max(48.0)),
+        )
+        .accessible_name(t.search_hint);
     let rect = resp.rect;
     if resp.has_focus() {
         ui.painter()
@@ -1812,7 +1903,8 @@ fn sort_control(ui: &mut Ui, sort: &mut SortKey, t: &T, v: &egui::Visuals, show_
         if show_label {
             ui.label(RichText::new(t.sort_by).size(12.0).color(col));
         }
-        egui::ComboBox::from_id_salt("shelf-sort")
+        let previous_sort = *sort;
+        let combo = egui::ComboBox::from_id_salt("shelf-sort")
             .selected_text(
                 RichText::new(sort_label(*sort, t))
                     .size(13.0)
@@ -1824,13 +1916,26 @@ fn sort_control(ui: &mut Ui, sort: &mut SortKey, t: &T, v: &egui::Visuals, show_
                     ui.selectable_value(sort, key, sort_label(key, t));
                 }
             });
+        let popup_id = combo.response.id.with("popup");
+        if *sort != previous_sort {
+            egui::Popup::close_id(ui.ctx(), popup_id);
+        }
+        let accessible_label = t.sort_by.to_owned();
+        let accessible_value = sort_label(*sort, t).to_owned();
+        combo.response.widget_info(|| {
+            let mut info = WidgetInfo::new(egui::Role::ComboBox);
+            info.enabled = true;
+            info.label = Some(accessible_label.clone());
+            info.current_text_value = Some(accessible_value.clone());
+            info
+        });
+        sync_popup_focus(ui.ctx(), combo.response.id, popup_id, true);
     });
 }
 
 fn sort_label(key: SortKey, t: &T) -> &'static str {
     match key {
         SortKey::Title => t.sort_title,
-        SortKey::Author => t.sort_author,
         SortKey::Series => t.sort_series,
         SortKey::Words => t.sort_words,
         SortKey::Newest => t.sort_newest,
@@ -2140,6 +2245,29 @@ fn on_accent(fill: Color32) -> Color32 {
 // ---------------------------------------------------------------------------
 // Context menu
 
+/// Keep focus inside a popup or, once it closes, give it back to its trigger
+/// when nothing else took it (for example after Escape).
+fn sync_popup_focus(ctx: &egui::Context, trigger: egui::Id, popup: egui::Id, restore: bool) {
+    let key = trigger.with("popup-focus-return");
+    let previous = ctx.data(|data| data.get_temp::<Option<egui::Id>>(key));
+    if egui::Popup::is_id_open(ctx, popup) {
+        let focused = ctx.memory(|memory| memory.focused());
+        ctx.data_mut(|data| data.insert_temp(key, focused));
+    } else if let Some(previous) = previous {
+        let now = ctx.memory(|memory| memory.focused());
+        let keyboard_dismiss = !ctx.input(|input| input.pointer.any_click());
+        if restore && (now.is_none() || now == previous || keyboard_dismiss) {
+            ctx.memory_mut(|memory| memory.request_focus(trigger));
+        }
+        ctx.data_mut(|data| data.remove::<Option<egui::Id>>(key));
+    }
+}
+
+fn clear_popup_focus(ctx: &egui::Context, trigger: egui::Id) {
+    let key = trigger.with("popup-focus-return");
+    ctx.data_mut(|data| data.remove::<Option<egui::Id>>(key));
+}
+
 fn apply_menu_action(
     action: MenuAction,
     id: &str,
@@ -2244,7 +2372,7 @@ fn menu_separator(ui: &mut Ui, v: &egui::Visuals) {
     ui.add_space(3.0);
 }
 
-fn context_menu_ui(ui: &mut Ui, entry: &Entry, t: &T) -> Option<MenuAction> {
+fn context_menu_ui(ui: &mut Ui, entry: &Entry, t: &T, focus_first: bool) -> Option<MenuAction> {
     let v = ui.visuals().clone();
     let accent = v.text_cursor.stroke.color;
     let border = v.widgets.noninteractive.bg_stroke.color;
@@ -2280,7 +2408,11 @@ fn context_menu_ui(ui: &mut Ui, entry: &Entry, t: &T) -> Option<MenuAction> {
     ui.add_space(4.0);
 
     let mut out = None;
-    if menu_button(ui, t.read, MenuAction::Read, &v, true, false).clicked() {
+    let read = menu_button(ui, t.read, MenuAction::Read, &v, true, false);
+    if focus_first && !read.clicked() {
+        ui.memory_mut(|memory| memory.request_focus(read.id));
+    }
+    if read.clicked() {
         out = Some(MenuAction::Read);
     }
     if menu_button(ui, t.details, MenuAction::Details, &v, false, false).clicked() {
@@ -2873,10 +3005,6 @@ fn field_label_id(ui: &mut Ui, v: &egui::Visuals, text: &str) -> Id {
     resp.id
 }
 
-fn field_label(ui: &mut Ui, v: &egui::Visuals, text: &str) {
-    let _ = field_label_id(ui, v, text);
-}
-
 fn truncate_chars(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max).collect();
     if s.chars().count() > max {
@@ -2917,29 +3045,32 @@ fn editor_ui(
         .max_height(body_max)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            field_label(ui, &v, t.field_title);
+            let title_label = field_label_id(ui, &v, t.field_title);
             ui.add(
                 TextEdit::singleline(&mut w.title)
                     .desired_width(f32::INFINITY)
                     .hint_text(t.field_title),
-            );
+            )
+            .labelled_by(title_label);
             ui.add_space(10.0);
 
-            field_label(ui, &v, t.field_author);
+            let author_label = field_label_id(ui, &v, t.field_author);
             ui.add(
                 TextEdit::singleline(&mut w.author)
                     .desired_width(f32::INFINITY)
                     .hint_text(t.field_author),
-            );
+            )
+            .labelled_by(author_label);
             ui.add_space(10.0);
 
-            field_label(ui, &v, t.field_description);
+            let description_label = field_label_id(ui, &v, t.field_description);
             ui.add(
                 TextEdit::multiline(&mut w.description)
                     .desired_width(f32::INFINITY)
                     .desired_rows(6)
                     .hint_text(t.no_description),
-            );
+            )
+            .labelled_by(description_label);
         });
 
     ui.add_space(8.0);
@@ -3051,7 +3182,6 @@ struct T {
     sort_by: &'static str,
     card_hint: &'static str,
     sort_title: &'static str,
-    sort_author: &'static str,
     sort_words: &'static str,
     sort_newest: &'static str,
     sort_oldest: &'static str,
@@ -3100,7 +3230,6 @@ struct T {
     untitled: &'static str,
     unknown_author: &'static str,
     sort_series: &'static str,
-    filter_author: &'static str,
     filter_language: &'static str,
     filter_status: &'static str,
     filter_collection: &'static str,
@@ -3131,7 +3260,6 @@ struct T {
     wpm: &'static str,
     backup: &'static str,
     restore: &'static str,
-    more: &'static str,
 }
 
 fn strings(lang: Language) -> &'static T {
@@ -3149,9 +3277,8 @@ static EN: T = T {
     settings: "Settings",
     search_hint: "Search title or author…",
     sort_by: "Sort by",
-    card_hint: "Click to read · Right-click for more",
+    card_hint: "Click to read · Right-click or Shift+F10 for more",
     sort_title: "Title",
-    sort_author: "Author",
     sort_series: "Series",
     sort_words: "Word count",
     sort_newest: "Newest",
@@ -3201,7 +3328,6 @@ static EN: T = T {
     discard: "Discard",
     untitled: "Untitled",
     unknown_author: "Unknown author",
-    filter_author: "Author",
     filter_language: "Language",
     filter_status: "Status",
     filter_collection: "Collection",
@@ -3232,7 +3358,6 @@ static EN: T = T {
     wpm: "words/min",
     backup: "Back up library",
     restore: "Restore backup",
-    more: "More actions",
 };
 
 static DE: T = T {
@@ -3241,9 +3366,8 @@ static DE: T = T {
     settings: "Einstellungen",
     search_hint: "Titel oder Autor suchen…",
     sort_by: "Sortieren nach",
-    card_hint: "Klicken zum Lesen · Rechtsklick für mehr",
+    card_hint: "Klicken zum Lesen · Rechtsklick oder Umschalt+F10 für mehr",
     sort_title: "Titel",
-    sort_author: "Autor",
     sort_series: "Buchreihe",
     sort_words: "Wortzahl",
     sort_newest: "Neueste",
@@ -3292,7 +3416,6 @@ static DE: T = T {
     discard: "Verwerfen",
     untitled: "Ohne Titel",
     unknown_author: "Unbekannter Autor",
-    filter_author: "Autor",
     filter_language: "Sprache",
     filter_status: "Status",
     filter_collection: "Sammlung",
@@ -3323,7 +3446,6 @@ static DE: T = T {
     wpm: "Wörter/Min.",
     backup: "Bibliothek sichern",
     restore: "Sicherung wiederherstellen",
-    more: "Weitere Aktionen",
 };
 
 static FR: T = T {
@@ -3332,9 +3454,8 @@ static FR: T = T {
     settings: "Paramètres",
     search_hint: "Rechercher un titre ou un auteur…",
     sort_by: "Trier par",
-    card_hint: "Cliquer pour lire · Clic droit pour plus d'options",
+    card_hint: "Cliquer pour lire · Clic droit ou Maj+F10 pour plus d'options",
     sort_title: "Titre",
-    sort_author: "Auteur",
     sort_series: "Série",
     sort_words: "Nombre de mots",
     sort_newest: "Plus récent",
@@ -3383,7 +3504,6 @@ static FR: T = T {
     discard: "Abandonner",
     untitled: "Sans titre",
     unknown_author: "Auteur inconnu",
-    filter_author: "Auteur",
     filter_language: "Langue",
     filter_status: "Statut",
     filter_collection: "Collection",
@@ -3414,7 +3534,6 @@ static FR: T = T {
     wpm: "mots/min",
     backup: "Sauvegarder la bibliothèque",
     restore: "Restaurer une sauvegarde",
-    more: "Plus d'actions",
 };
 
 static ES: T = T {
@@ -3423,9 +3542,8 @@ static ES: T = T {
     settings: "Ajustes",
     search_hint: "Buscar título o autor…",
     sort_by: "Ordenar por",
-    card_hint: "Clic para leer · Clic derecho para más opciones",
+    card_hint: "Clic para leer · Clic derecho o Mayús+F10 para más opciones",
     sort_title: "Título",
-    sort_author: "Autor",
     sort_series: "Serie",
     sort_words: "Número de palabras",
     sort_newest: "Más reciente",
@@ -3475,7 +3593,6 @@ static ES: T = T {
     discard: "Descartar",
     untitled: "Sin título",
     unknown_author: "Autor desconocido",
-    filter_author: "Autor",
     filter_language: "Idioma",
     filter_status: "Estado",
     filter_collection: "Colección",
@@ -3506,7 +3623,6 @@ static ES: T = T {
     wpm: "palabras/min",
     backup: "Crear copia de seguridad",
     restore: "Restaurar copia de seguridad",
-    more: "Más acciones",
 };
 
 // ---------------------------------------------------------------------------
@@ -3564,9 +3680,6 @@ mod tests {
 
         let all = filtered_sorted(&entries, "  ", SortKey::Title);
         assert_eq!(ids(&all), ["b", "c", "a"]);
-
-        let by_author = filtered_sorted(&entries, "", SortKey::Author);
-        assert_eq!(ids(&by_author), ["a", "b", "c"], "blank author sorts last");
 
         let by_words = filtered_sorted(&entries, "", SortKey::Words);
         assert_eq!(ids(&by_words), ["a", "c", "b"], "longest first");
@@ -3728,7 +3841,6 @@ mod tests {
                 t.sort_by,
                 t.card_hint,
                 t.sort_title,
-                t.sort_author,
                 t.sort_words,
                 t.sort_newest,
                 t.sort_oldest,
@@ -3777,7 +3889,6 @@ mod tests {
                 t.untitled,
                 t.unknown_author,
                 t.sort_series,
-                t.filter_author,
                 t.filter_language,
                 t.filter_status,
                 t.filter_collection,
@@ -3808,7 +3919,6 @@ mod tests {
                 t.wpm,
                 t.backup,
                 t.restore,
-                t.more,
             ];
             assert!(
                 all.iter().all(|s| !s.trim().is_empty()),
@@ -4411,19 +4521,19 @@ mod tests {
             );
         }
 
-        // Wide shelf keeps its visible text label.
+        // The wide shelf uses the same labelled gear.
         let (cmd, update) = run_shelf_frame(
             &ctx,
             &mut shelf,
             &entries,
             Language::En,
             &mut cover,
-            800.0,
+            1600.0,
             vec![],
         );
         assert!(cmd.is_none());
         let rect = button_rect(&update, "Settings");
-        assert!(rect.width() > 60.0, "wide shelf uses the text button");
+        assert_eq!(rect.width(), 32.);
     }
 
     fn accessible_role_rect(
@@ -4478,6 +4588,106 @@ mod tests {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn run_shelf_frame_scaled(
+        ctx: &egui::Context,
+        shelf: &mut Shelf,
+        entries: &[Entry],
+        library: &AppData,
+        lang: Language,
+        busy: bool,
+        cover: &mut f32,
+        width: f32,
+        height: f32,
+        scale: f32,
+        events: Vec<egui::Event>,
+    ) -> (Option<Command>, Option<egui::accesskit::TreeUpdate>) {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, height))),
+            events,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .expect("root viewport")
+            .native_pixels_per_point = Some(scale);
+        let mut out = None;
+        let output = ctx.run_ui(input, |ui| {
+            out = shelf.show(ui, entries, library, lang, busy, *cover);
+        });
+        let update = output.platform_output.accesskit_update.clone();
+        output.drop_without_applying_deltas();
+        (out, update)
+    }
+
+    fn key_event(key: egui::Key, modifiers: egui::Modifiers, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn ak_node_name(
+        update: &egui::accesskit::TreeUpdate,
+        node: &egui::accesskit::Node,
+    ) -> Option<String> {
+        if let Some(label) = node.label() {
+            return Some(label.to_owned());
+        }
+        if node.role() == egui::accesskit::Role::Label {
+            if let Some(value) = node.value() {
+                return Some(value.to_owned());
+            }
+        }
+        let id = node.labelled_by().first().copied()?;
+        let (_, label) = update.nodes.iter().find(|(node_id, _)| *node_id == id)?;
+        label
+            .value()
+            .map(str::to_owned)
+            .or_else(|| label.label().map(str::to_owned))
+    }
+
+    fn ak_focus(update: &egui::accesskit::TreeUpdate) -> Option<&egui::accesskit::Node> {
+        update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .map(|(_, node)| node)
+            .filter(|node| node.role() != egui::accesskit::Role::Window)
+    }
+
+    fn ak_focus_name(update: &egui::accesskit::TreeUpdate) -> Option<String> {
+        ak_focus(update).and_then(|node| ak_node_name(update, node))
+    }
+
+    fn ak_find<'a>(
+        update: &'a egui::accesskit::TreeUpdate,
+        role: egui::accesskit::Role,
+        name: &str,
+    ) -> &'a egui::accesskit::Node {
+        let found: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.role() == role && ak_node_name(update, node).as_deref() == Some(name)
+            })
+            .collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "expected one {role:?} named {name:?}, found {:?}",
+            found
+                .iter()
+                .map(|(_, node)| ak_node_name(update, node))
+                .collect::<Vec<_>>()
+        );
+        &found[0].1
+    }
+
     fn make_record(fields: impl FnOnce(&mut BookRecord)) -> BookRecord {
         let mut record = BookRecord::default();
         fields(&mut record);
@@ -4506,6 +4716,48 @@ mod tests {
         let mut out = ordered_ids(entries, library, query, SortKey::Title, filters);
         out.sort();
         out
+    }
+
+    #[test]
+    fn shelf_search_sort_and_filters_share_one_row_at_1600() {
+        use egui::accesskit::Role;
+        let entries = [entry("a", "Moon", "Ada", 10, 0, 0)];
+        for lang in [Language::En, Language::De, Language::Fr, Language::Es] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut shelf = Shelf::default();
+            let mut cover = COVER_WIDTH_DEFAULT;
+            let t = strings(lang);
+            for active in [false, true] {
+                if active {
+                    shelf.query = "ada".into();
+                    shelf.filters.favorites_only = true;
+                }
+                let (_, update) =
+                    run_shelf_frame(&ctx, &mut shelf, &entries, lang, &mut cover, 1600., vec![]);
+                let bounds = |role, label| {
+                    accessible_role_rect(&update, role, label, ctx.pixels_per_point() as f64)
+                };
+                let search = bounds(Role::TextInput, t.search_hint);
+                assert!(search.width() < 500.);
+                let mut last = search;
+                for (role, label) in [
+                    (Role::ComboBox, t.sort_by),
+                    (Role::ComboBox, t.filter_language),
+                    (Role::ComboBox, t.filter_status),
+                    (Role::ComboBox, t.filter_collection),
+                    (Role::CheckBox, t.favorites),
+                ] {
+                    let rect = bounds(role, label);
+                    assert!(
+                        rect.left() > last.right()
+                            && (rect.center().y - search.center().y).abs() < 4.,
+                        "{lang:?}: {label} {rect:?}, search {search:?}, previous {last:?}"
+                    );
+                    last = rect;
+                }
+            }
+        }
     }
 
     #[test]
@@ -4605,7 +4857,6 @@ mod tests {
         assert_eq!(record_of(&library, "d"), None);
 
         let combined = Filters {
-            author: Some("ada lovelace".to_owned()),
             language: Some("EN".to_owned()),
             status: Some(ReadingStatus::Reading),
             collection: Some("scifi".to_owned()),
@@ -4614,12 +4865,8 @@ mod tests {
         assert_eq!(matching_ids(&entries, &library, "", &combined), ["a", "e"]);
         assert_eq!(matching_ids(&entries, &library, "space", &combined), ["a"]);
 
-        let author = Filters {
-            author: Some("ADA LOVELACE".to_owned()),
-            ..Filters::default()
-        };
         assert_eq!(
-            matching_ids(&entries, &library, "", &author),
+            matching_ids(&entries, &library, "ADA LOVELACE", &Filters::default()),
             ["a", "b", "e"]
         );
 
@@ -4733,7 +4980,6 @@ mod tests {
         shelf.refresh_options(&entries, &library);
         shelf.refresh_order(&entries, &library);
         let options = shelf.options.as_ref().expect("filter options");
-        assert_eq!(options.authors, ["Ada", "Bob"]);
         assert_eq!(options.languages, ["de", "en"]);
         assert_eq!(
             shelf
@@ -4810,7 +5056,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a"]
         );
-        assert_eq!(shelf.options.as_ref().expect("options").authors, ["Ada"]);
         assert_eq!(shelf.options.as_ref().expect("options").languages, ["fr"]);
     }
 
@@ -5082,7 +5327,7 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn open_more_menu_and_click(
+    fn click_header_action(
         ctx: &egui::Context,
         shelf: &mut Shelf,
         entries: &[Entry],
@@ -5106,47 +5351,6 @@ mod tests {
             vec![],
         );
         assert!(cmd.is_none());
-        let more = accessible_button_rect(&update, strings(lang).more, ppp);
-        let (pressed, _) = run_shelf_frame_with(
-            ctx,
-            shelf,
-            entries,
-            library,
-            lang,
-            busy,
-            cover,
-            width,
-            press_events(more.center(), egui::PointerButton::Primary, true),
-        );
-        assert!(pressed.is_none());
-        let (released, _) = run_shelf_frame_with(
-            ctx,
-            shelf,
-            entries,
-            library,
-            lang,
-            busy,
-            cover,
-            width,
-            press_events(more.center(), egui::PointerButton::Primary, false),
-        );
-        assert!(released.is_none());
-        let mut update = None;
-        for _ in 0..2 {
-            let (cmd, next) = run_shelf_frame_with(
-                ctx,
-                shelf,
-                entries,
-                library,
-                lang,
-                busy,
-                cover,
-                width,
-                vec![],
-            );
-            assert!(cmd.is_none());
-            update = next;
-        }
         let item = accessible_button_rect(&update, item_label, ppp);
         let (pressed, _) = run_shelf_frame_with(
             ctx,
@@ -5175,7 +5379,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_restore_and_statistics_are_reachable_from_the_menu() {
+    fn backup_restore_and_statistics_are_reachable_from_the_header() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut shelf = Shelf::default();
@@ -5185,22 +5389,22 @@ mod tests {
         let lang = Language::En;
         let t = strings(lang);
 
-        let cmd = open_more_menu_and_click(
+        let cmd = click_header_action(
             &ctx, &mut shelf, &entries, &library, lang, false, &mut cover, 360.0, t.backup,
         );
         assert!(matches!(cmd, Some(Command::Backup)));
 
-        let cmd = open_more_menu_and_click(
+        let cmd = click_header_action(
             &ctx, &mut shelf, &entries, &library, lang, false, &mut cover, 360.0, t.restore,
         );
         assert!(matches!(cmd, Some(Command::Restore)));
 
-        let cmd = open_more_menu_and_click(
+        let cmd = click_header_action(
             &ctx, &mut shelf, &entries, &library, lang, true, &mut cover, 360.0, t.backup,
         );
         assert!(cmd.is_none(), "backup is disabled while busy");
 
-        let cmd = open_more_menu_and_click(
+        let cmd = click_header_action(
             &ctx,
             &mut shelf,
             &entries,
@@ -5324,14 +5528,10 @@ mod tests {
             let update = Some(update);
             let settings = accessible_button_rect(&update, t.settings, ppp);
             assert!(settings.width() <= 40.0);
-            let more = accessible_button_rect(&update, t.more, ppp);
-            assert!(more.width() <= 40.0);
-            for label in [
-                t.filter_author,
-                t.filter_language,
-                t.filter_status,
-                t.filter_collection,
-            ] {
+            for label in [t.statistics, t.backup, t.restore] {
+                assert!(accessible_button_rect(&update, label, ppp).width() <= 40.0);
+            }
+            for label in [t.filter_language, t.filter_status, t.filter_collection] {
                 let combos = update
                     .as_ref()
                     .expect("update")
@@ -5665,5 +5865,1027 @@ mod tests {
                 .all(|(_, node)| node.label() != Some("Classics")),
             "collection list closes on Escape"
         );
+    }
+
+    #[test]
+    fn shelf_names_card_keys_and_context_menu_work_for_all_languages_and_scales() {
+        let entries = vec![
+            entry("a", "Alpha Story", "Ada", 100, 1, 0),
+            entry("b", "Beta Story", "Bob", 100, 2, 0),
+        ];
+        let mut library = AppData::default();
+        library.library.insert(
+            "a".to_owned(),
+            make_record(|r| {
+                r.progress = 0.5;
+                r.favorite = true;
+            }),
+        );
+        for (lang, t) in [
+            (Language::En, strings(Language::En)),
+            (Language::De, strings(Language::De)),
+            (Language::Fr, strings(Language::Fr)),
+            (Language::Es, strings(Language::Es)),
+        ] {
+            let card_label = card_accessible_label(&entries[0], library.library.get("a"), lang, t);
+            for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let mut shelf = Shelf::default();
+                let mut cover = COVER_WIDTH_DEFAULT;
+                let frame = |shelf: &mut Shelf, cover: &mut f32, events| {
+                    run_shelf_frame_scaled(
+                        &ctx, shelf, &entries, &library, lang, false, cover, 360.0, 420.0, scale,
+                        events,
+                    )
+                };
+                let (cmd, update) = frame(&mut shelf, &mut cover, vec![]);
+                assert!(cmd.is_none(), "{lang:?} {scale}: initial frame fired");
+                let update = update.expect("accesskit update");
+                let ppp = ctx.pixels_per_point() as f64;
+                assert!(
+                    (ppp - f64::from(scale)).abs() < 0.01,
+                    "{lang:?} {scale}: ppp {ppp}"
+                );
+
+                let search = ak_find(&update, egui::accesskit::Role::TextInput, t.search_hint);
+                assert_eq!(search.placeholder(), Some(t.search_hint));
+                let sort = ak_find(&update, egui::accesskit::Role::ComboBox, t.sort_by);
+                assert_eq!(sort.value(), Some(t.sort_title));
+                for (label, value) in [
+                    (t.filter_language, t.all.to_uppercase().as_str()),
+                    (t.filter_status, t.all),
+                    (t.filter_collection, t.all),
+                ] {
+                    let node = ak_find(&update, egui::accesskit::Role::ComboBox, label);
+                    assert_eq!(
+                        node.value(),
+                        Some(value),
+                        "{lang:?} {scale}: {label:?} value"
+                    );
+                }
+                ak_find(&update, egui::accesskit::Role::CheckBox, t.favorites);
+                for label in [t.settings, t.restore, t.backup, t.statistics, t.import] {
+                    let node = ak_find(&update, egui::accesskit::Role::Button, label);
+                    let rect = rect_from_bounds(node.bounds().expect("button bounds"), 1.0);
+                    assert!(
+                        rect.left() >= -1.0 && rect.right() <= 361.0,
+                        "{lang:?} {scale}: {label:?} horizontal bounds {rect:?}"
+                    );
+                }
+                ak_find(&update, egui::accesskit::Role::Button, &card_label);
+
+                // Real Tab sequence reaches the card with localized focus names.
+                let mut names = Vec::new();
+                for _ in 0..14 {
+                    let mut focused = None;
+                    for pressed in [true, false] {
+                        let (cmd, next) = frame(
+                            &mut shelf,
+                            &mut cover,
+                            vec![key_event(egui::Key::Tab, egui::Modifiers::NONE, pressed)],
+                        );
+                        assert!(cmd.is_none(), "{lang:?} {scale}: Tab fired");
+                        focused = next;
+                    }
+                    let name = focused
+                        .as_ref()
+                        .and_then(ak_focus_name)
+                        .expect("focused widget has an accessible name");
+                    names.push(name.clone());
+                    if name == card_label {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    names,
+                    vec![
+                        t.settings.to_owned(),
+                        t.restore.to_owned(),
+                        t.backup.to_owned(),
+                        t.statistics.to_owned(),
+                        t.import.to_owned(),
+                        t.search_hint.to_owned(),
+                        t.sort_by.to_owned(),
+                        t.filter_language.to_owned(),
+                        t.filter_status.to_owned(),
+                        t.filter_collection.to_owned(),
+                        t.favorites.to_owned(),
+                        card_label.clone(),
+                    ],
+                    "{lang:?} {scale}: focus order"
+                );
+
+                // Enter and Space each open the focused card exactly once.
+                for (key, label) in [(egui::Key::Enter, "Enter"), (egui::Key::Space, "Space")] {
+                    let mut commands = Vec::new();
+                    let mut final_update = None;
+                    for pressed in [true, false] {
+                        let (cmd, next) = frame(
+                            &mut shelf,
+                            &mut cover,
+                            vec![key_event(key, egui::Modifiers::NONE, pressed)],
+                        );
+                        if cmd.is_some() {
+                            commands.push(cmd);
+                        }
+                        final_update = next;
+                    }
+                    assert_eq!(
+                        commands.len(),
+                        1,
+                        "{lang:?} {scale}: {label} must open once"
+                    );
+                    assert!(
+                        matches!(
+                            commands[0],
+                            Some(Command::Open(ref id)) if id.as_str() == "a"
+                        ),
+                        "{lang:?} {scale}: {label} opened wrong book"
+                    );
+                    assert_eq!(
+                        final_update.as_ref().and_then(ak_focus_name).as_deref(),
+                        Some(card_label.as_str()),
+                        "{lang:?} {scale}: {label} keeps card focus"
+                    );
+                }
+
+                // Shift+F10 opens the same menu next to the book, not at the
+                // stale pointer, focuses its first item and Escape returns focus.
+                let pointer = egui::pos2(350.0, 410.0);
+                let (_, _) = frame(
+                    &mut shelf,
+                    &mut cover,
+                    vec![egui::Event::PointerMoved(pointer)],
+                );
+                for pressed in [true, false] {
+                    let (cmd, _) = frame(
+                        &mut shelf,
+                        &mut cover,
+                        vec![key_event(egui::Key::F10, egui::Modifiers::SHIFT, pressed)],
+                    );
+                    assert!(cmd.is_none(), "{lang:?} {scale}: Shift+F10 opened book");
+                }
+                let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+                let update = update.expect("menu update");
+                let mut menu_rect: Option<Rect> = None;
+                for label in [
+                    t.read,
+                    t.details,
+                    t.edit,
+                    t.export_original,
+                    t.export_edited,
+                    t.delete,
+                ] {
+                    let node = ak_find(&update, egui::accesskit::Role::Button, label);
+                    let rect = rect_from_bounds(node.bounds().expect("menu item bounds"), 1.0);
+                    menu_rect = Some(match menu_rect {
+                        Some(existing) => existing.union(rect),
+                        None => rect,
+                    });
+                }
+                let menu_rect = menu_rect.expect("menu bounds");
+                let card = card_rect("a");
+                assert!(
+                    !menu_rect.intersects(card),
+                    "{lang:?} {scale}: menu overlaps card: {menu_rect:?} {card:?}"
+                );
+                let gap = if menu_rect.bottom() <= card.top() {
+                    card.top() - menu_rect.bottom()
+                } else if menu_rect.top() >= card.bottom() {
+                    menu_rect.top() - card.bottom()
+                } else {
+                    f32::MAX
+                };
+                assert!(
+                    gap <= 120.0,
+                    "{lang:?} {scale}: menu not at card: gap {gap} {menu_rect:?} {card:?}"
+                );
+                assert!(
+                    menu_rect.left() < card.right() && menu_rect.right() > card.left(),
+                    "{lang:?} {scale}: menu not aligned with card horizontally: {menu_rect:?} {card:?}"
+                );
+                assert!(
+                    !menu_rect.contains(pointer),
+                    "{lang:?} {scale}: menu follows pointer {pointer:?}: {menu_rect:?}"
+                );
+                assert_eq!(
+                    ak_focus_name(&update).as_deref(),
+                    Some(t.read),
+                    "{lang:?} {scale}: menu first item focused"
+                );
+
+                for pressed in [true, false] {
+                    let (cmd, _) = frame(
+                        &mut shelf,
+                        &mut cover,
+                        vec![key_event(egui::Key::Escape, egui::Modifiers::NONE, pressed)],
+                    );
+                    assert!(cmd.is_none(), "{lang:?} {scale}: Escape fired command");
+                }
+                let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+                let update = update.expect("closed menu update");
+                assert_eq!(
+                    ak_focus_name(&update).as_deref(),
+                    Some(card_label.as_str()),
+                    "{lang:?} {scale}: Escape returns card focus"
+                );
+                for label in [t.read, t.details, t.edit, t.delete] {
+                    assert!(
+                        !update.nodes.iter().any(|(_, node)| {
+                            node.role() == egui::accesskit::Role::Button
+                                && ak_node_name(&update, node).as_deref() == Some(label)
+                        }),
+                        "{lang:?} {scale}: menu item {label:?} still shown"
+                    );
+                }
+
+                if lang == Language::En && scale == 1.0 {
+                    // The Menu key opens the same card menu.
+                    for pressed in [true, false] {
+                        let (cmd, _) = frame(
+                            &mut shelf,
+                            &mut cover,
+                            vec![key_event(egui::Key::Menu, egui::Modifiers::NONE, pressed)],
+                        );
+                        assert!(cmd.is_none());
+                    }
+                    let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+                    assert_eq!(
+                        ak_focus_name(update.as_ref().expect("Menu key menu")).as_deref(),
+                        Some(t.read)
+                    );
+                    // Simulate the host consuming Escape and closing popups before
+                    // the shelf draws, as the application does.
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(360.0, 420.0),
+                        )),
+                        events: vec![key_event(egui::Key::Escape, egui::Modifiers::NONE, true)],
+                        ..Default::default()
+                    };
+                    let mut app_cmd = None;
+                    let output = ctx.run_ui(input, |ui| {
+                        if egui::Popup::is_any_open(&ctx) {
+                            egui::Popup::close_all(&ctx);
+                            ctx.input_mut(|input| {
+                                input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                            });
+                        }
+                        app_cmd = shelf.show(ui, &entries, &library, lang, false, cover);
+                    });
+                    assert!(app_cmd.is_none());
+                    output.drop_without_applying_deltas();
+                    let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+                    assert_eq!(
+                        ak_focus_name(update.as_ref().expect("host Escape closed menu")).as_deref(),
+                        Some(card_label.as_str()),
+                        "host Escape returns card focus"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shelf_keyboard_reaches_details_organize_edit_export_and_delete_for_all_languages() {
+        let entries = vec![
+            entry("a", "Alpha Story", "Ada", 100, 1, 0),
+            entry("b", "Beta Story", "Bob", 100, 2, 0),
+        ];
+        let mut library = AppData::default();
+        library.library.insert(
+            "a".to_owned(),
+            make_record(|r| {
+                r.language = "de".to_owned();
+            }),
+        );
+        for (lang, t) in [
+            (Language::En, strings(Language::En)),
+            (Language::De, strings(Language::De)),
+            (Language::Fr, strings(Language::Fr)),
+            (Language::Es, strings(Language::Es)),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut shelf = Shelf::default();
+            let mut cover = COVER_WIDTH_DEFAULT;
+            let card_label = card_accessible_label(&entries[0], library.library.get("a"), lang, t);
+            let frame = |shelf: &mut Shelf, cover: &mut f32, events| {
+                run_shelf_frame_scaled(
+                    &ctx, shelf, &entries, &library, lang, false, cover, 360.0, 420.0, 1.0, events,
+                )
+            };
+            let tap = |shelf: &mut Shelf,
+                       cover: &mut f32,
+                       key: egui::Key,
+                       modifiers: egui::Modifiers|
+             -> Vec<Option<Command>> {
+                let mut commands = Vec::new();
+                for pressed in [true, false] {
+                    let (cmd, _) = run_shelf_frame_scaled(
+                        &ctx,
+                        shelf,
+                        &entries,
+                        &library,
+                        lang,
+                        false,
+                        cover,
+                        360.0,
+                        420.0,
+                        1.0,
+                        vec![key_event(key, modifiers, pressed)],
+                    );
+                    commands.push(cmd);
+                }
+                commands
+            };
+            let tab_to =
+                |shelf: &mut Shelf, cover: &mut f32, target: &str| -> egui::accesskit::TreeUpdate {
+                    let mut last = None;
+                    for _ in 0..40 {
+                        let mut update = None;
+                        for pressed in [true, false] {
+                            let (cmd, next) = run_shelf_frame_scaled(
+                                &ctx,
+                                shelf,
+                                &entries,
+                                &library,
+                                lang,
+                                false,
+                                cover,
+                                360.0,
+                                420.0,
+                                1.0,
+                                vec![key_event(egui::Key::Tab, egui::Modifiers::NONE, pressed)],
+                            );
+                            assert!(cmd.is_none(), "{lang:?}: Tab fired a command");
+                            update = next;
+                        }
+                        last = update;
+                        if last.as_ref().and_then(ak_focus_name).as_deref() == Some(target) {
+                            return last.expect("update");
+                        }
+                    }
+                    panic!(
+                        "{lang:?}: Tab never focused {target:?}; last {:?}",
+                        last.as_ref().and_then(ak_focus_name)
+                    );
+                };
+            let (_, _) = frame(&mut shelf, &mut cover, vec![]);
+            let _ = tab_to(&mut shelf, &mut cover, &card_label);
+
+            // Open the context menu on the focused card and choose Details.
+            assert!(tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::F10,
+                egui::Modifiers::SHIFT
+            )
+            .iter()
+            .all(Option::is_none));
+            let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+            assert_eq!(
+                ak_focus_name(update.as_ref().expect("menu update")).as_deref(),
+                Some(t.read)
+            );
+            for _ in 0..1 {
+                assert!(tap(
+                    &mut shelf,
+                    &mut cover,
+                    egui::Key::ArrowDown,
+                    egui::Modifiers::NONE
+                )
+                .iter()
+                .all(Option::is_none));
+            }
+            let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+            assert_eq!(
+                ak_focus_name(update.as_ref().expect("details focus")).as_deref(),
+                Some(t.details)
+            );
+            let cmds = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            assert!(cmds.iter().all(Option::is_none));
+            assert_eq!(shelf.details.as_deref(), Some("a"));
+            assert!(!shelf.confirm_delete);
+            let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+            let details = update.expect("details dialog");
+            for label in [
+                t.close,
+                t.read,
+                t.edit,
+                t.export_original,
+                t.export_edited,
+                t.delete,
+                t.save_organization,
+                t.add,
+            ] {
+                ak_find(&details, egui::accesskit::Role::Button, label);
+            }
+            ak_find(&details, egui::accesskit::Role::CheckBox, t.favorite);
+            for label in [t.genre, t.series, t.language, t.tags_hint, t.collections] {
+                ak_find(&details, egui::accesskit::Role::TextInput, label);
+            }
+            ak_find(&details, egui::accesskit::Role::SpinButton, t.volume);
+
+            // Type into Genre with the keyboard and save the organization.
+            let focused = tab_to(&mut shelf, &mut cover, t.genre);
+            assert_eq!(
+                ak_focus(&focused).map(|node| node.role()),
+                Some(egui::accesskit::Role::TextInput)
+            );
+            let (cmd, _) = frame(
+                &mut shelf,
+                &mut cover,
+                vec![egui::Event::Text("SciFi".to_owned())],
+            );
+            assert!(cmd.is_none());
+            assert_eq!(
+                shelf.org.as_ref().expect("organization draft").org.genre,
+                "SciFi"
+            );
+            let _ = tab_to(&mut shelf, &mut cover, t.save_organization);
+            let cmds = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            let organize: Vec<_> = cmds
+                .into_iter()
+                .flatten()
+                .filter_map(|cmd| match cmd {
+                    Command::Organize(id, org) => Some((id, org)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(organize.len(), 1, "{lang:?}: save organization once");
+            assert_eq!(organize[0].0, "a");
+            assert_eq!(organize[0].1.genre, "SciFi");
+
+            // Escape closes the details dialog and returns card focus.
+            let _ = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Escape,
+                egui::Modifiers::NONE,
+            );
+            assert!(shelf.details.is_none(), "{lang:?}: details closed");
+            let mut closed_focus = None;
+            for _ in 0..5 {
+                let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+                closed_focus = update.as_ref().and_then(ak_focus_name);
+                if closed_focus.as_deref() == Some(card_label.as_str()) {
+                    break;
+                }
+            }
+            assert_eq!(
+                closed_focus.as_deref(),
+                Some(card_label.as_str()),
+                "{lang:?}: details Escape returns card focus"
+            );
+
+            // Edit, original export and edited export each emit one command.
+            for (downs, expected) in [(2, "edit"), (3, "export_original"), (4, "export_edited")] {
+                let _ = tab_to(&mut shelf, &mut cover, &card_label);
+                assert!(tap(
+                    &mut shelf,
+                    &mut cover,
+                    egui::Key::F10,
+                    egui::Modifiers::SHIFT
+                )
+                .iter()
+                .all(Option::is_none));
+                let (_, _) = frame(&mut shelf, &mut cover, vec![]);
+                for _ in 0..downs {
+                    let _ = tap(
+                        &mut shelf,
+                        &mut cover,
+                        egui::Key::ArrowDown,
+                        egui::Modifiers::NONE,
+                    );
+                }
+                let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+                let label = match expected {
+                    "edit" => t.edit,
+                    "export_original" => t.export_original,
+                    _ => t.export_edited,
+                };
+                assert_eq!(
+                    ak_focus_name(update.as_ref().expect("action focus")).as_deref(),
+                    Some(label),
+                    "{lang:?}: focused {expected}"
+                );
+                let cmds = tap(
+                    &mut shelf,
+                    &mut cover,
+                    egui::Key::Enter,
+                    egui::Modifiers::NONE,
+                );
+                let fired: Vec<_> = cmds.into_iter().flatten().collect();
+                assert_eq!(fired.len(), 1, "{lang:?}: {expected} fires once");
+                match (expected, &fired[0]) {
+                    ("edit", Command::Edit(id)) => assert_eq!(id, "a"),
+                    ("export_original", Command::Export(id, true)) => assert_eq!(id, "a"),
+                    ("export_edited", Command::Export(id, false)) => assert_eq!(id, "a"),
+                    _ => panic!("{lang:?}: unexpected command for {expected}"),
+                }
+                // Close any residual popup state by a settle frame.
+                let _ = frame(&mut shelf, &mut cover, vec![]);
+            }
+
+            // Delete opens the existing confirmation; the confirm button is
+            // reachable and keyboard-reachable for every language.
+            let _ = tab_to(&mut shelf, &mut cover, &card_label);
+            assert!(tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::F10,
+                egui::Modifiers::SHIFT
+            )
+            .iter()
+            .all(Option::is_none));
+            let (_, _) = frame(&mut shelf, &mut cover, vec![]);
+            for _ in 0..5 {
+                let _ = tap(
+                    &mut shelf,
+                    &mut cover,
+                    egui::Key::ArrowDown,
+                    egui::Modifiers::NONE,
+                );
+            }
+            let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+            assert_eq!(
+                ak_focus_name(update.as_ref().expect("delete focus")).as_deref(),
+                Some(t.delete),
+                "{lang:?}: menu reaches delete"
+            );
+            let cmds = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            assert!(cmds.iter().all(Option::is_none));
+            assert_eq!(shelf.details.as_deref(), Some("a"));
+            assert!(shelf.confirm_delete);
+            let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+            let confirm = update.expect("delete confirmation");
+            ak_find(&confirm, egui::accesskit::Role::Button, t.delete_confirm);
+            ak_find(&confirm, egui::accesskit::Role::Button, t.cancel);
+            let _ = tab_to(&mut shelf, &mut cover, t.delete_confirm);
+            let cmds = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            let fired: Vec<_> = cmds.into_iter().flatten().collect();
+            assert_eq!(fired.len(), 1, "{lang:?}: delete fires once");
+            assert!(matches!(&fired[0], Command::Delete(id) if id == "a"));
+            assert!(shelf.details.is_none());
+            assert!(!shelf.confirm_delete);
+        }
+    }
+
+    #[test]
+    fn shelf_keyboard_search_sort_filter_statistics_backup_restore_all_languages() {
+        let entries = vec![
+            entry("a", "Alpha Story", "Ada", 100, 1, 0),
+            entry("b", "Beta Story", "Bob", 100, 2, 0),
+        ];
+        let mut library = AppData::default();
+        library.library.insert(
+            "a".to_owned(),
+            make_record(|r| {
+                r.progress = 0.5;
+                r.language = "de".to_owned();
+            }),
+        );
+        library.stats.reading_seconds = 5400;
+        library.stats.words_read = 18_000;
+        for (lang, t) in [
+            (Language::En, strings(Language::En)),
+            (Language::De, strings(Language::De)),
+            (Language::Fr, strings(Language::Fr)),
+            (Language::Es, strings(Language::Es)),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut shelf = Shelf::default();
+            let mut cover = COVER_WIDTH_DEFAULT;
+            let frame = |shelf: &mut Shelf, cover: &mut f32, events| {
+                run_shelf_frame_scaled(
+                    &ctx, shelf, &entries, &library, lang, false, cover, 360.0, 420.0, 1.0, events,
+                )
+            };
+            let tap = |shelf: &mut Shelf,
+                       cover: &mut f32,
+                       key: egui::Key,
+                       modifiers: egui::Modifiers|
+             -> (Vec<Option<Command>>, Option<egui::accesskit::TreeUpdate>) {
+                let mut commands = Vec::new();
+                let mut update = None;
+                for pressed in [true, false] {
+                    let (cmd, next) = run_shelf_frame_scaled(
+                        &ctx,
+                        shelf,
+                        &entries,
+                        &library,
+                        lang,
+                        false,
+                        cover,
+                        360.0,
+                        420.0,
+                        1.0,
+                        vec![key_event(key, modifiers, pressed)],
+                    );
+                    if cmd.is_some() {
+                        commands.push(cmd);
+                    }
+                    update = next;
+                }
+                (commands, update)
+            };
+            let tab_to =
+                |shelf: &mut Shelf, cover: &mut f32, target: &str| -> egui::accesskit::TreeUpdate {
+                    let mut last = None;
+                    for _ in 0..40 {
+                        let mut update = None;
+                        for pressed in [true, false] {
+                            let (cmd, next) = run_shelf_frame_scaled(
+                                &ctx,
+                                shelf,
+                                &entries,
+                                &library,
+                                lang,
+                                false,
+                                cover,
+                                360.0,
+                                420.0,
+                                1.0,
+                                vec![key_event(egui::Key::Tab, egui::Modifiers::NONE, pressed)],
+                            );
+                            assert!(cmd.is_none(), "{lang:?}: Tab fired a command");
+                            update = next;
+                        }
+                        last = update;
+                        if last.as_ref().and_then(ak_focus_name).as_deref() == Some(target) {
+                            return last.expect("update");
+                        }
+                    }
+                    panic!(
+                        "{lang:?}: Tab never focused {target:?}; last {:?}",
+                        last.as_ref().and_then(ak_focus_name)
+                    );
+                };
+            let (_, _) = frame(&mut shelf, &mut cover, vec![]);
+
+            // Search: accessible name, typing, localized clear button.
+            let search = tab_to(&mut shelf, &mut cover, t.search_hint);
+            assert_eq!(
+                ak_focus(&search).map(|node| node.role()),
+                Some(egui::accesskit::Role::TextInput)
+            );
+            assert_eq!(
+                ak_focus(&search).and_then(|node| node.placeholder()),
+                Some(t.search_hint)
+            );
+            let (cmd, _) = frame(
+                &mut shelf,
+                &mut cover,
+                vec![egui::Event::Text("alp".to_owned())],
+            );
+            assert!(cmd.is_none());
+            assert_eq!(shelf.query, "alp");
+            let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+            let update = update.expect("search clear");
+            ak_find(&update, egui::accesskit::Role::Button, t.clear_search);
+            let cleared = tab_to(&mut shelf, &mut cover, t.clear_search);
+            assert_eq!(
+                ak_focus(&cleared).map(|node| node.role()),
+                Some(egui::accesskit::Role::Button)
+            );
+            let (cmds, _) = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            assert!(cmds.is_empty());
+            assert!(shelf.query.is_empty(), "{lang:?}: clear search");
+
+            // Sort: open, navigate options, choose series, focus returns.
+            let _ = tab_to(&mut shelf, &mut cover, t.sort_by);
+            let (cmds, update) = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            assert!(cmds.is_empty());
+            let update = update.expect("open sort");
+            for label in [
+                t.sort_title,
+                t.sort_series,
+                t.sort_words,
+                t.sort_newest,
+                t.sort_oldest,
+                t.sort_last_read,
+            ] {
+                ak_find(&update, egui::accesskit::Role::Button, label);
+            }
+            let (_, _) = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::ArrowDown,
+                egui::Modifiers::NONE,
+            );
+            let (_, update) = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::ArrowDown,
+                egui::Modifiers::NONE,
+            );
+            let update = update.expect("sort focus");
+            assert_eq!(
+                ak_focus_name(&update).as_deref(),
+                Some(t.sort_series),
+                "{lang:?}: sort option second"
+            );
+            let (cmds, _) = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            assert!(cmds.is_empty());
+            assert_eq!(shelf.sort, SortKey::Series, "{lang:?}: sort chosen");
+            let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+            let update = update.expect("sort closed");
+            assert_eq!(ak_focus_name(&update).as_deref(), Some(t.sort_by));
+            let sort = ak_find(&update, egui::accesskit::Role::ComboBox, t.sort_by);
+            assert_eq!(sort.value(), Some(t.sort_series));
+
+            // Status filter: open, choose Unread, focus returns.
+            let _ = tab_to(&mut shelf, &mut cover, t.filter_status);
+            let (_, update) = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            let update = update.expect("open status");
+            for label in [t.all, t.status_unread, t.status_reading, t.status_read] {
+                ak_find(&update, egui::accesskit::Role::Button, label);
+            }
+            let _ = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::ArrowDown,
+                egui::Modifiers::NONE,
+            );
+            let (_, update) = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::ArrowDown,
+                egui::Modifiers::NONE,
+            );
+            let update = update.expect("status focus");
+            assert_eq!(
+                ak_focus_name(&update).as_deref(),
+                Some(t.status_unread),
+                "{lang:?}: status second option"
+            );
+            let (_, _) = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            assert_eq!(
+                shelf.filters.status,
+                Some(ReadingStatus::Unread),
+                "{lang:?}: status filter chosen"
+            );
+            let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+            let update = update.expect("status closed");
+            assert_eq!(ak_focus_name(&update).as_deref(), Some(t.filter_status));
+            let status = ak_find(&update, egui::accesskit::Role::ComboBox, t.filter_status);
+            assert_eq!(status.value(), Some(t.status_unread));
+
+            let _ = tab_to(&mut shelf, &mut cover, t.backup);
+            let (cmds, _) = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            assert_eq!(cmds.len(), 1);
+            assert!(matches!(cmds[0], Some(Command::Backup)));
+            let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+            assert_eq!(
+                ak_focus_name(update.as_ref().expect("backup closed")).as_deref(),
+                Some(t.backup)
+            );
+
+            let _ = tab_to(&mut shelf, &mut cover, t.restore);
+            let (cmds, _) = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            assert_eq!(cmds.len(), 1);
+            assert!(matches!(cmds[0], Some(Command::Restore)));
+            let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+            assert_eq!(
+                ak_focus_name(update.as_ref().expect("restore closed")).as_deref(),
+                Some(t.restore)
+            );
+
+            let _ = tab_to(&mut shelf, &mut cover, t.statistics);
+            let (cmds, _) = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Enter,
+                egui::Modifiers::NONE,
+            );
+            assert!(cmds.is_empty());
+            assert!(shelf.stats_open, "{lang:?}: statistics opens");
+            let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+            let update = update.expect("statistics dialog");
+            ak_find(&update, egui::accesskit::Role::Button, t.close);
+            for label in [t.stats_time, t.stats_speed, t.stats_completed] {
+                ak_find(&update, egui::accesskit::Role::Label, label);
+            }
+            let _ = tab_to(&mut shelf, &mut cover, t.close);
+            let (cmds, _) = tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::Escape,
+                egui::Modifiers::NONE,
+            );
+            assert!(cmds.is_empty());
+            assert!(!shelf.stats_open, "{lang:?}: statistics Escape closes");
+            let mut restored = None;
+            for _ in 0..8 {
+                let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+                restored = update.as_ref().and_then(ak_focus_name);
+                if restored.as_deref() == Some(t.statistics) {
+                    break;
+                }
+            }
+            assert_eq!(
+                restored.as_deref(),
+                Some(t.statistics),
+                "{lang:?}: statistics Escape returns focus to its button"
+            );
+        }
+    }
+
+    #[test]
+    fn shelf_editor_fields_have_localized_names_and_escape_returns_card_focus() {
+        let entries = vec![
+            entry("a", "Alpha Story", "Ada", 100, 1, 0),
+            entry("b", "Beta Story", "Bob", 100, 2, 0),
+        ];
+        let library = AppData::default();
+        for (lang, t) in [
+            (Language::En, strings(Language::En)),
+            (Language::De, strings(Language::De)),
+            (Language::Fr, strings(Language::Fr)),
+            (Language::Es, strings(Language::Es)),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut shelf = Shelf::default();
+            shelf.set_draft(entries[0].clone());
+            let mut cover = COVER_WIDTH_DEFAULT;
+            let card_label = card_accessible_label(&entries[0], None, lang, t);
+            let (_, update) = run_shelf_frame_scaled(
+                &ctx,
+                &mut shelf,
+                &entries,
+                &library,
+                lang,
+                false,
+                &mut cover,
+                360.0,
+                420.0,
+                1.0,
+                vec![],
+            );
+            let (_, update) = if update.as_ref().is_some_and(|update| {
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button
+                        && ak_node_name(update, node).as_deref() == Some(t.close)
+                })
+            }) {
+                (None, update)
+            } else {
+                run_shelf_frame_scaled(
+                    &ctx,
+                    &mut shelf,
+                    &entries,
+                    &library,
+                    lang,
+                    false,
+                    &mut cover,
+                    360.0,
+                    420.0,
+                    1.0,
+                    vec![],
+                )
+            };
+            let update = update.expect("editor update");
+            for label in [t.field_title, t.field_author] {
+                ak_find(&update, egui::accesskit::Role::TextInput, label);
+            }
+            ak_find(
+                &update,
+                egui::accesskit::Role::MultilineTextInput,
+                t.field_description,
+            );
+            for label in [t.close, t.cancel, t.save] {
+                ak_find(&update, egui::accesskit::Role::Button, label);
+            }
+            // Tab to the title field, then Escape closes the clean editor and
+            // returns focus to the edited book card.
+            let mut focused_title = false;
+            for _ in 0..12 {
+                let mut last = None;
+                for pressed in [true, false] {
+                    let (cmd, next) = run_shelf_frame_scaled(
+                        &ctx,
+                        &mut shelf,
+                        &entries,
+                        &library,
+                        lang,
+                        false,
+                        &mut cover,
+                        360.0,
+                        420.0,
+                        1.0,
+                        vec![key_event(egui::Key::Tab, egui::Modifiers::NONE, pressed)],
+                    );
+                    assert!(cmd.is_none());
+                    last = next;
+                }
+                if last.as_ref().and_then(ak_focus_name).as_deref() == Some(t.field_title) {
+                    focused_title = true;
+                    break;
+                }
+            }
+            assert!(focused_title, "{lang:?}: editor title reachable by Tab");
+            for pressed in [true, false] {
+                let (cmd, _) = run_shelf_frame_scaled(
+                    &ctx,
+                    &mut shelf,
+                    &entries,
+                    &library,
+                    lang,
+                    false,
+                    &mut cover,
+                    360.0,
+                    420.0,
+                    1.0,
+                    vec![key_event(egui::Key::Escape, egui::Modifiers::NONE, pressed)],
+                );
+                assert!(cmd.is_none());
+            }
+            assert!(!shelf.editing(), "{lang:?}: Escape closes clean editor");
+            let mut restored = None;
+            for _ in 0..8 {
+                let (_, update) = run_shelf_frame_scaled(
+                    &ctx,
+                    &mut shelf,
+                    &entries,
+                    &library,
+                    lang,
+                    false,
+                    &mut cover,
+                    360.0,
+                    420.0,
+                    1.0,
+                    vec![],
+                );
+                restored = update.as_ref().and_then(ak_focus_name);
+                if restored.as_deref() == Some(card_label.as_str()) {
+                    break;
+                }
+            }
+            assert_eq!(
+                restored.as_deref(),
+                Some(card_label.as_str()),
+                "{lang:?}: editor Escape returns card focus"
+            );
+        }
     }
 }

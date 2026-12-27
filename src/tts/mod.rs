@@ -220,6 +220,8 @@ pub struct SpeechUi {
     pub active_voice_id: Option<String>,
     /// Wall-clock instant when the sleep timer pauses playback.
     pub sleep_deadline: Option<std::time::Instant>,
+    /// Pause before the automatic chapter switch; exclusive with `sleep_deadline`.
+    pub sleep_at_chapter_end: bool,
 }
 
 impl SpeechUi {
@@ -237,12 +239,19 @@ impl SpeechUi {
     }
 
     pub fn start_sleep_timer(&mut self, now: std::time::Instant, minutes: u32) {
+        self.sleep_at_chapter_end = false;
         self.sleep_deadline =
             now.checked_add(std::time::Duration::from_secs(u64::from(minutes) * 60));
     }
 
+    pub fn start_sleep_chapter(&mut self) {
+        self.sleep_deadline = None;
+        self.sleep_at_chapter_end = true;
+    }
+
     pub fn cancel_sleep_timer(&mut self) {
         self.sleep_deadline = None;
+        self.sleep_at_chapter_end = false;
     }
 }
 
@@ -294,8 +303,21 @@ mod tests {
             ui.sleep_remaining(now + Duration::from_secs(16 * 60)),
             Some(Duration::ZERO)
         );
+        ui.start_sleep_chapter();
+        assert!(ui.sleep_at_chapter_end);
+        assert_eq!(ui.sleep_remaining(now), None);
+        ui.start_sleep_timer(now, 5);
+        assert!(!ui.sleep_at_chapter_end, "time timer replaces chapter mode");
+        assert_eq!(ui.sleep_remaining(now), Some(Duration::from_secs(5 * 60)));
+        ui.start_sleep_chapter();
+        assert_eq!(
+            ui.sleep_remaining(now),
+            None,
+            "chapter mode replaces time timer"
+        );
         ui.cancel_sleep_timer();
         assert_eq!(ui.sleep_remaining(now), None);
+        assert!(!ui.sleep_at_chapter_end);
     }
 
     #[test]

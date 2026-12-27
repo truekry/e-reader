@@ -1277,66 +1277,57 @@ fn xml_parser_entities_text_and_errors() {
 }
 
 #[test]
-fn stars_revolt_book_indexes_cover_and_all_chapters() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("the-stars-revolt.epub");
-    if !path.is_file() {
-        return;
+fn epub2_root_package_indexes_non_linear_cover_and_all_chapters() {
+    let chapters = [
+        ("CoverPage.html", "Cover"),
+        ("title.html", "Title"),
+        ("toc.html", "Table of Contents"),
+        ("chapter-1.html", "One"),
+        ("chapter-2.html", "Two"),
+        ("chapter-3.html", "Three"),
+        ("chapter-4.html", "Epilogue"),
+    ];
+    let mut entries = vec![
+        ("mimetype".into(), b"application/epub+zip".to_vec()),
+        (
+            "META-INF/container.xml".into(),
+            container_xml("book.opf").into_bytes(),
+        ),
+    ];
+    let mut manifest =
+        String::from(r#"<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>"#);
+    let mut spine = String::new();
+    let mut ncx = String::from(
+        r#"<!DOCTYPE ncx SYSTEM "ncx.dtd"><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>"#,
+    );
+    for (i, (path, title)) in chapters.iter().enumerate() {
+        manifest.push_str(&format!(
+            r#"<item id="c{i}" href="{path}" media-type="application/xhtml+xml"/>"#
+        ));
+        let attr = if i == 0 { r#" linear="no""# } else { "" };
+        spine.push_str(&format!(r#"<itemref idref="c{i}"{attr}/>"#));
+        ncx.push_str(&format!(r#"<navPoint id="p{i}"><navLabel><text>{title}</text></navLabel><content src="{path}"/></navPoint>"#));
+        entries.push((path.to_string(), xhtml("Test", "<p>Text</p>").into_bytes()));
     }
-    let book = EpubBook::open(&path).expect("the-stars-revolt.epub opens");
+    ncx.push_str("</navMap></ncx>");
+    let opf = package_xml("2.0", "Testbuch", &manifest, r#" toc="ncx""#, &spine);
+    entries.push(("book.opf".into(), opf.into_bytes()));
+    entries.push(("toc.ncx".into(), ncx.into_bytes()));
+    let book = EpubBook::open_bytes(zip_owned(&entries)).unwrap();
     let index = book.index();
-    assert_eq!(index.title, "The Stars Revolt!");
-    let paths: Vec<&str> = index.chapters.iter().map(|c| c.path.as_str()).collect();
-    assert_eq!(
-        paths,
-        vec![
-            "CoverPage.html",
-            "title.html",
-            "toc.html",
-            "chapter-1.html",
-            "chapter-2.html",
-            "chapter-3.html",
-            "chapter-4.html"
-        ],
-        "linear=no cover page stays first in spine order"
-    );
-    let titles: Vec<Option<&str>> = index.chapters.iter().map(|c| c.title.as_deref()).collect();
-    assert_eq!(
-        titles,
-        vec![
-            Some("Cover"),
-            Some("Title"),
-            Some("Table of Contents"),
-            Some("One"),
-            Some("Two"),
-            Some("Three"),
-            Some("Epilogue")
-        ]
-    );
+    assert_eq!(index.title, "Testbuch");
     let toc = index.toc.as_ref().expect("NCX toc with DOCTYPE");
-    assert_eq!(toc.len(), 7, "flat NCX navMap with seven entries");
-    assert_eq!(
-        toc[0].target,
-        Some(Target::new("CoverPage.html", None)),
-        "Cover target must resolve to the CoverPage.html chapter"
-    );
-    assert_eq!(index.chapter_index("CoverPage.html"), Some(0));
-    for node in toc {
-        let target = node.target.as_ref().expect("NCX entry target");
-        assert!(
-            index.chapter_index(&target.path).is_some(),
-            "TOC target {:?} must resolve to a spine chapter",
-            target.path
-        );
+    assert_eq!(toc.len(), chapters.len());
+    assert_eq!(index.chapters.len(), chapters.len());
+    for (i, (path, title)) in chapters.into_iter().enumerate() {
+        assert_eq!(index.chapters[i].path, path);
+        assert_eq!(index.chapters[i].title.as_deref(), Some(title));
+        assert_eq!(toc[i].target, Some(Target::new(path, None)));
+        assert_eq!(index.chapter_index(path), Some(i));
+        let source = book.chapter(path).unwrap();
+        assert_eq!(source.path, path);
+        assert!(source.xhtml.contains("<html"));
     }
-    for chapter in &index.chapters {
-        let source = book
-            .chapter(&chapter.path)
-            .unwrap_or_else(|error| panic!("chapter {} unreadable: {error:?}", chapter.path));
-        assert_eq!(source.path, chapter.path);
-        assert!(!source.xhtml.trim().is_empty());
-    }
-    let cover = book.chapter("CoverPage.html").expect("cover readable");
-    assert!(cover.xhtml.contains("<html"));
 }
 
 // ---------------------------------------------------------------------------

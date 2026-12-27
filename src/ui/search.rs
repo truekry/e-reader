@@ -21,7 +21,7 @@ use crate::model::BookIndex;
 use crate::platform::{I18n, Palette};
 use crate::reader::parse_chapter;
 
-use super::widgets::{icon_button, lerp_color, wrapped_label, Icon};
+use super::widgets::{button_surface, icon_button, wrapped_label, Icon};
 use super::{ChromeState, Phase};
 
 /// Pause after the last keystroke before a background search starts.
@@ -694,26 +694,8 @@ fn result_row(
     let accessible = format!("{chapter_title}: {}", found.excerpt);
     response
         .widget_info(|| WidgetInfo::selected(egui::Role::Button, true, active, accessible.clone()));
-    let hover_t =
-        ui.ctx()
-            .animate_bool_with_time(id.with("hover"), response.hovered() && !active, 0.12);
-    let painter = ui.painter();
     let row_rect = rect.shrink2(vec2(0.0, 1.0));
-    let radius = CornerRadius::same(6);
-    if active {
-        painter.rect_filled(row_rect, radius, palette.selection);
-        let bar = Rect::from_min_size(
-            pos2(row_rect.left() + 2.0, row_rect.top() + 6.0),
-            vec2(3.0, (row_rect.height() - 12.0).max(4.0)),
-        );
-        painter.rect_filled(bar, CornerRadius::same(2), palette.accent);
-    } else if hover_t > 0.0 {
-        painter.rect_filled(
-            row_rect,
-            radius,
-            lerp_color(palette.panel, palette.panel_alt, hover_t),
-        );
-    }
+    button_surface(ui, palette, row_rect, &response, active);
     let inner = Rect::from_min_max(
         pos2(rect.left() + 10.0, rect.top() + 3.0),
         pos2(rect.right() - 8.0, rect.bottom() - 3.0),
@@ -1058,6 +1040,7 @@ mod tests {
         role: accesskit::Role,
         rect: Option<Rect>,
         disabled: bool,
+        focused: bool,
     }
 
     struct Rig {
@@ -1212,7 +1195,7 @@ mod tests {
             update
                 .nodes
                 .iter()
-                .map(|(_, node)| Node {
+                .map(|(id, node)| Node {
                     label: node.label().map(str::to_owned),
                     role: node.role(),
                     rect: node.bounds().map(|bounds| {
@@ -1222,6 +1205,7 @@ mod tests {
                         )
                     }),
                     disabled: node.is_disabled(),
+                    focused: update.focus == *id,
                 })
                 .collect()
         }
@@ -2004,5 +1988,91 @@ mod tests {
             de.tr_args("search.count", &[("current", "3"), ("total", "17")]),
             "3 von 17"
         );
+    }
+
+    fn has_focus_ring(
+        shapes: &[egui::epaint::ClippedShape],
+        row: Rect,
+        accent: egui::Color32,
+    ) -> bool {
+        fn walk(shape: &Shape, row: Rect, accent: egui::Color32, found: &mut bool) {
+            match shape {
+                Shape::Rect(rect) => {
+                    if rect.stroke.width >= 1.5
+                        && rect.stroke.color == accent
+                        && rect.rect.intersects(row)
+                        && rect.rect.width() >= row.width() - 6.0
+                    {
+                        *found = true;
+                    }
+                }
+                Shape::Vec(inner) => {
+                    for shape in inner {
+                        walk(shape, row, accent, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = false;
+        for clipped in shapes {
+            walk(&clipped.shape, row, accent, &mut found);
+        }
+        found
+    }
+
+    #[test]
+    fn search_results_are_keyboard_reachable_focused_and_activate_with_enter() {
+        let book = sample_book();
+        let mut rig = Rig::new(book);
+        rig.open_and_type("fuchs");
+        rig.wait_idle();
+
+        // Keyboard only: Tab to the Results toggle and expand the list.
+        let mut reached_toggle = false;
+        for _ in 0..12 {
+            let _ = rig.frame(key_event(Key::Tab, Modifiers::NONE));
+            if rig
+                .nodes()
+                .iter()
+                .any(|n| n.focused && n.label.as_deref() == Some("Results"))
+            {
+                reached_toggle = true;
+                break;
+            }
+        }
+        assert!(reached_toggle, "Tab reaches the Results toggle");
+        let _ = rig.frame(key_event(Key::Enter, Modifiers::NONE));
+        assert!(rig.search.show_list, "Enter expands the result list");
+        for _ in 0..4 {
+            let _ = rig.frame(Vec::new());
+        }
+
+        // Tab into the result rows; the focused row draws an accent ring.
+        let mut focused_row = None;
+        for _ in 0..10 {
+            let _ = rig.frame(key_event(Key::Tab, Modifiers::NONE));
+            let nodes = rig.nodes();
+            if let Some(node) = nodes.iter().find(|n| {
+                n.focused
+                    && n.role == accesskit::Role::Button
+                    && n.label
+                        .as_deref()
+                        .is_some_and(|label| label.contains("Noch ein Fuchs"))
+            }) {
+                focused_row = node.rect;
+                break;
+            }
+        }
+        let row = focused_row.expect("Tab reaches the third result row");
+        assert!(
+            has_focus_ring(&rig.shapes, row, rig.palette.accent),
+            "focused result row paints an accent focus ring"
+        );
+
+        let expected = rig.search.results[2].hit.clone();
+        let hit = rig.frame(key_event(Key::Enter, Modifiers::NONE));
+        assert_eq!(hit, Some(expected.clone()), "Enter selects the result");
+        assert_eq!(rig.search.active(), Some(expected));
     }
 }

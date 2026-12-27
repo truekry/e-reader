@@ -7,10 +7,13 @@ use eframe::egui::{
     StrokeKind, TextEdit, Ui, WidgetInfo,
 };
 
-use super::settings::{column, panel, panel_title, parse_leading_number};
-use super::widgets::{nav_button, with_alpha, wrapped_label, Icon};
+use super::settings::{column, format_auto_scroll_speed, panel, panel_title, parse_leading_number};
+use super::widgets::{nav_button, restore_popup_focus, with_alpha, wrapped_label, Icon};
 use super::Chrome;
-use crate::model::{Action, Preferences, SPEECH_RATE_MAX, SPEECH_RATE_MIN};
+use crate::model::{
+    Action, Preferences, ReadingMode, AUTO_SCROLL_SPEED_MAX, AUTO_SCROLL_SPEED_MIN,
+    SPEECH_RATE_MAX, SPEECH_RATE_MIN,
+};
 use crate::platform::{I18n, Palette};
 use crate::tts::dictionary::{self, Dictionary, Rule};
 use crate::tts::voices::Voice;
@@ -24,7 +27,7 @@ const PAUSE_MAX_MS: u32 = 5000;
 /// Gap between the two dictionary columns.
 const DICTIONARY_GAP: f32 = 16.0;
 /// Minimum card width for the single-row (wide) rule form.
-const RULE_WIDE_MIN: f32 = 720.0;
+const RULE_WIDE_MIN: f32 = 680.0;
 /// Horizontal inner margin (10 pt) plus stroke (1 pt) on both sides of a rule card.
 const RULE_CARD_INSET: f32 = 22.0;
 /// Two dictionary columns only when both cards keep their wide single-row form.
@@ -51,6 +54,14 @@ pub(super) fn controls(
         dictionary_test: test,
         ..
     } = chrome;
+    let info_was_open = *speech_info_open;
+    let info_focus_key = Id::unique("speech-info-focus-pending");
+    if !*speech_info_open && ui.ctx().memory(|memory| memory.top_modal_layer()).is_none() {
+        if let Some(target) = ui.ctx().data(|data| data.get_temp::<Id>(info_focus_key)) {
+            ui.ctx().data_mut(|data| data.remove::<Id>(info_focus_key));
+            ui.ctx().memory_mut(|memory| memory.request_focus(target));
+        }
+    }
 
     // First start with exactly one voice: preselect it. A missing earlier
     // choice is never replaced silently.
@@ -115,21 +126,27 @@ pub(super) fn controls(
     if *speech_info_open {
         speech_info_popup(ui.ctx(), i18n, palette, speech, prefs, speech_info_open);
     }
+    if info_was_open && !*speech_info_open {
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(info_focus_key, Id::unique("speech-info-button"));
+        });
+        ui.ctx().request_repaint();
+    }
 }
 
-/// Fade a vertical volume slider into the chapter's bottom-right corner when
+/// Fade the speed or volume slider into the chapter's bottom-right corner when
 /// the pointer approaches. `dragging` keeps it visible while the handle is
 /// moved outside the corner.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn chapter_volume(
+pub(super) fn chapter_slider(
     ctx: &egui::Context,
     chapter: Rect,
-    prefs: &Preferences,
-    i18n: &I18n,
-    palette: &Palette,
+    state: &super::ChromeState<'_>,
+    speech_idle: bool,
     dragging: &mut bool,
     actions: &mut Vec<Action>,
 ) {
+    let (prefs, i18n, palette) = (state.prefs, state.i18n, state.palette);
+    let scrolling = speech_idle && prefs.auto_scroll && prefs.reading_mode == ReadingMode::Scroll;
     const BOX_WIDTH: f32 = 84.0;
     let hot = Rect::from_min_max(
         pos2(
@@ -151,9 +168,23 @@ pub(super) fn chapter_volume(
         return;
     }
     let anchor = pos2(chapter.right() - 16.0, chapter.bottom() - 16.0);
-    let loud = i18n.tr("settings.volume_loud");
-    let quiet = i18n.tr("settings.volume_quiet");
-    let label = i18n.tr("settings.volume");
+    let (label, high, low, range, mut value) = if scrolling {
+        (
+            "settings.auto_scroll_speed",
+            "header.scroll_faster",
+            "header.scroll_slower",
+            AUTO_SCROLL_SPEED_MIN as u32..=AUTO_SCROLL_SPEED_MAX as u32,
+            prefs.auto_scroll_speed.round() as u32,
+        )
+    } else {
+        (
+            "settings.volume",
+            "settings.volume_loud",
+            "settings.volume_quiet",
+            0..=100,
+            prefs.volume,
+        )
+    };
     let response = egui::Area::new(Id::unique("chapter-volume"))
         .order(egui::Order::Foreground)
         .pivot(Align2::RIGHT_BOTTOM)
@@ -167,19 +198,23 @@ pub(super) fn chapter_volume(
                 .corner_radius(12)
                 .inner_margin(Margin::same(8))
                 .show(ui, |ui| {
-                    ui.set_min_width(BOX_WIDTH);
-                    ui.set_max_width(BOX_WIDTH);
+                    ui.set_width(if scrolling { 112.0 } else { BOX_WIDTH });
                     ui.vertical_centered(|ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         let title = ui.add(
-                            Label::new(RichText::new(&label).size(11.5).color(palette.muted))
-                                .selectable(false),
+                            Label::new(
+                                RichText::new(i18n.tr(label))
+                                    .size(11.5)
+                                    .color(palette.muted),
+                            )
+                            .selectable(false),
                         );
                         ui.add(
-                            Label::new(RichText::new(&loud).size(11.5).color(palette.muted))
-                                .selectable(false),
+                            Label::new(
+                                RichText::new(i18n.tr(high)).size(11.5).color(palette.muted),
+                            )
+                            .selectable(false),
                         );
-                        let mut volume = prefs.volume.min(100);
                         let slider = ui
                             .allocate_ui_with_layout(
                                 vec2(34.0, 116.0),
@@ -187,7 +222,8 @@ pub(super) fn chapter_volume(
                                 |ui| {
                                     ui.spacing_mut().slider_width = 116.0;
                                     ui.add(
-                                        Slider::new(&mut volume, 0..=100)
+                                        Slider::new(&mut value, range)
+                                            .step_by(if scrolling { 5.0 } else { 1.0 })
                                             .vertical()
                                             .show_value(false),
                                     )
@@ -195,15 +231,22 @@ pub(super) fn chapter_volume(
                                 },
                             )
                             .inner;
-                        if volume != prefs.volume {
+                        if slider.changed() {
                             let mut next = prefs.clone();
-                            next.volume = volume;
+                            if scrolling {
+                                next.auto_scroll_speed = value as f32;
+                            } else {
+                                next.volume = value;
+                            }
                             actions.push(Action::SetPreferences(next));
                         }
                         ui.add(
-                            Label::new(RichText::new(&quiet).size(11.5).color(palette.muted))
+                            Label::new(RichText::new(i18n.tr(low)).size(11.5).color(palette.muted))
                                 .selectable(false),
                         );
+                        if scrolling {
+                            ui.label(format_auto_scroll_speed(i18n, value as f64));
+                        }
                         slider
                     })
                     .inner
@@ -216,9 +259,11 @@ pub(super) fn chapter_volume(
 /// Circled "i" button with hover tooltip, visible focus ring and keyboard
 /// activation (Enter/Space). `label` is also the accessible name.
 fn info_button(ui: &mut Ui, palette: &Palette, label: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+    let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+    let resp = ui
+        .interact(rect, Id::unique("speech-info-button"), Sense::click())
+        .on_hover_text(label);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    let resp = resp.on_hover_text(label);
     let activated = resp.clicked()
         || (resp.has_focus()
             && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)));
@@ -462,22 +507,32 @@ fn voice_panel(
             .unwrap_or_else(|| choose_label.clone());
         let combo_width = ui.available_width().clamp(140.0, 420.0);
         let mut picked: Option<String> = None;
-        let combo = ComboBox::from_id_salt("settings-voice-select")
-            .selected_text(selected_text.clone())
-            .width(combo_width)
-            .show_ui(ui, |ui| {
-                for ((_, label), id) in ordered.iter().zip(ids.iter()) {
-                    let selected = effective_voice.as_deref() == Some(id.as_str());
-                    if ui.selectable_label(selected, label).clicked() {
-                        picked = Some(id.clone());
-                        ui.close();
-                    }
-                }
-            });
+        let has_choices = !speech.catalog.voices.is_empty() && !scanning;
+        let combo = ui
+            .add_enabled_ui(has_choices, |ui| {
+                ComboBox::from_id_salt("settings-voice-select")
+                    .selected_text(selected_text.clone())
+                    .width(combo_width)
+                    .show_ui(ui, |ui| {
+                        for ((_, label), id) in ordered.iter().zip(ids.iter()) {
+                            let selected = effective_voice.as_deref() == Some(id.as_str());
+                            if ui.selectable_label(selected, label).clicked() {
+                                picked = Some(id.clone());
+                                ui.close();
+                            }
+                        }
+                    })
+            })
+            .inner;
         let combo_label = i18n.tr("settings.read_aloud_select");
+        restore_popup_focus(
+            ui.ctx(),
+            combo.response.id,
+            ComboBox::is_open(ui.ctx(), combo.response.id),
+        );
         combo.response.widget_info(|| {
             let mut info = WidgetInfo::new(Role::ComboBox);
-            info.enabled = !scanning;
+            info.enabled = has_choices;
             info.label = Some(combo_label.clone());
             info.current_text_value = Some(selected_text.clone());
             info
@@ -873,6 +928,11 @@ fn rule_language_combo(ui: &mut Ui, index: usize, rule: &mut Rule, i18n: &I18n, 
             }
         });
     let accessible_label = i18n.tr("settings.dictionary_language");
+    restore_popup_focus(
+        ui.ctx(),
+        combo.response.id,
+        ComboBox::is_open(ui.ctx(), combo.response.id),
+    );
     combo.response.widget_info(|| {
         let mut info = WidgetInfo::new(Role::ComboBox);
         info.label = Some(accessible_label.clone());
@@ -907,7 +967,7 @@ fn rule_row(
             let phrase_id = Id::unique(("dictionary-phrase", index));
             let spoken_id = Id::unique(("dictionary-spoken", index));
             if wide {
-                let field_w = ((width - 480.0) * 0.5).clamp(115.0, 300.0);
+                let field_w = ((width - 480.0) * 0.5).clamp(100.0, 300.0);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
                     ui.vertical(|ui| {

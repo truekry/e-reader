@@ -129,11 +129,17 @@ Die folgenden Vorschläge aus dem Vergleich sind keine Freigabebedingungen. Ob s
 
 ## 1.0.0 – Stabilisierung und Freigabe (22)
 
+Stand: **1.0.0-rc.1** (Vorabversion). [Prüfprotokoll](docs/TESTPROTOKOLL-1.0.0-rc.1.md) · [Versionshinweise, Sicherung und Update](docs/RELEASE-1.0.0-rc.1.md)
+
+Änderungen gegenüber den Zwischenversionen: Auto-Scroll wird im Kapitel geschaltet; Vorlesen beendet es und der Temporegler wechselt zur Lautstärke. Unter **Typografie** lässt sich der automatische Kapitelwechsel abschalten. Im Regal ersetzt die Autorensuche den separaten Autorfilter und die Autorensortierung. Statistik, Sicherung und Wiederherstellung haben eigene Knöpfe, die Einstellungen ein Zahnrad.
+
+Geprüft sind die Übernahme der Profile aus 0.5.0 bis 0.10.0, beide Speicherorte, die vier Oberflächensprachen und der Betrieb ohne Sprachmodelle. Offen bleiben die Bedienung bei echter hoher Windows-Skalierung und die Hörtests mit Screenreader und Vorlesestimmen. Die beiden Monitore am Testrechner laufen mit 100 %.
+
 - [ ] **Barrierefreiheit:** Fokusführung, vollständige Tastaturbedienung und Windows-Screenreader für Regal, Lesefenster, Dialoge und Vorlesen prüfen. Gefundene Barrieren beheben.
 - [ ] **Kompatibilität:** Updates ab 0.5.0, portable Installation, verschiedene Bildschirmgrößen, Windows-Skalierungen und alle vier Oberflächensprachen testen.
 - [ ] **Offene Abnahme aus 0.6.0:** Vollständige Maus- und Tastaturabnahme von Suche, Lesezeichen und Vollbild in DE, EN, FR und ES bei echter hoher DPI, auch bei schmalem Fenster und im Vollbild (0.6.0 nur gezielt per UIA, F11 und in egui simulierten 100–200 % geprüft).
-- [ ] **Performance:** Startzeit, Speicherbedarf, Volltextsuche, Seitenwechsel und Vorlesen mit großen Büchern prüfen. Engpässe und reproduzierbare Fehler beheben.
+- [x] **Performance:** Startzeit, Speicherbedarf, Volltextsuche, Seitenwechsel und Vorlesen mit großen Büchern prüfen. Engpässe und reproduzierbare Fehler beheben.
 - [ ] **Vorlesen – gelegentlich vorgelesenes Anführungszeichen:** Besonders die wörtliche Zeichenfolge `" ...` (gerades doppeltes Anführungszeichen, Leerzeichen, drei Punkte) untersuchen und beheben. Mit echter Sprachausgabe bei direkter Rede, Ellipsen und Auswahl testen; Buchtext, Markierung, Abstände und normale Satzzeichen müssen erhalten bleiben.
-- [ ] **Einschlaftimer – Am Kapitelende stoppen:** Option „Am Kapitelende stoppen“ ergänzen: vor dem automatischen Kapitelwechsel pausieren, bewusstes Fortsetzen am nächsten Kapitel, Abbrechen, korrektes Verhalten am Buchende und bei reiner Auswahl sowie Timeranzeige in DE, EN, FR und ES.
+- [x] **Einschlaftimer – Am Kapitelende stoppen:** Option „Am Kapitelende stoppen“ ergänzen: vor dem automatischen Kapitelwechsel pausieren, bewusstes Fortsetzen am nächsten Kapitel, Abbrechen, korrektes Verhalten am Buchende und bei reiner Auswahl sowie Timeranzeige in DE, EN, FR und ES.
 - [ ] **Freigabekandidat:** Abnahmeszenarien von 0.6.0 bis 0.10.0 mit frischem und bestehendem Profil wiederholen. Lesefunktionen auch ohne installierte Sprachmodelle prüfen.
 - [ ] **Release:** Nach erfolgreicher Abnahme Windows-Paket, Versionshinweise, Update- und Sicherungsanleitung sowie bekannte Einschränkungen veröffentlichen.

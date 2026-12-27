@@ -2,6 +2,9 @@
 
 ## Deutsch
 
+**Vorabversion 1.0.0-rc.1:** keine stabile 1.0-Freigabe. Reale Screenreader,
+Windows-Hoch-DPI und menschliches Hören sind noch offen zu prüfen.
+
 Entpacke das ZIP in einen beschreibbaren Ordner und starte `e-reader.exe`.
 Ziehe ein oder mehrere Bücher ins Regal oder nutze den Import. Unterstützt
 werden EPUB, PDF mit Text, DOCX, ODT, TXT, Markdown und HTML. Der Reader
@@ -9,10 +12,16 @@ legt eine eigene Kopie an. Öffnest du eine Datei über die Kommandozeile,
 wird sie ebenfalls importiert und direkt angezeigt.
 
 - **Regal:** Ein Klick auf das Cover öffnet das Buch an der letzten Lesestelle.
-  Ein Rechtsklick zeigt Details, Bearbeiten, Export und Löschen. Die Covergröße
-  änderst du unter **Einstellungen → Typografie**.
+  Ein Rechtsklick zeigt Details, Bearbeiten, Export und Löschen. Die fokussierte
+  Buchkarte öffnet mit Enter oder Leertaste; Umschalt+F10 oder die Menütaste
+  öffnet dasselbe Kontextmenü wie der Rechtsklick. Pfeile, Enter, Esc und ein
+  sichtbarer Fokus führen durch Regal, Menüs und Dialoge; Sortierung und Filter
+  sind auch per Tastatur bedienbar. Die Covergröße änderst du unter
+  **Einstellungen → Typografie**.
 - **Fenster:** Ziehe die Titelleiste zum Verschieben, doppelklicke zum
-  Maximieren oder Wiederherstellen. Mit Esc verlässt du die Einstellungen.
+  Maximieren oder Wiederherstellen. Esc schließt zuerst das oberste Menü (z. B.
+  eine Auswahl in den Einstellungen), dann die Einstellungen und kehrt danach
+  zum Dokument zurück.
 - **Bearbeitung:** Im Regal änderst du Titel, Autor und Beschreibung. Im
   Buch öffnest du den Kapiteleditor über Rechtsklick → „Kapitel bearbeiten“;
   die Änderung betrifft nur den Buchtext. Speichern (Strg+S) führt zurück zur
@@ -22,10 +31,14 @@ wird sie ebenfalls importiert und direkt angezeigt.
   sind schlichter Klartext. Die Originaldatei bleibt erhalten. Exportiere das
   Original oder die aktuelle Lesefassung als EPUB. Beim Löschen entfallen
   beide Kopien im Regal.
-- **Navigation:** Strg+F sucht, F3 und Umschalt+F3 wechseln den Treffer.
-  Strg+B setzt ein Lesezeichen. Unter Inhalt → Lesezeichen öffnet ein
-  Doppelklick die Stelle; das gilt weiterhin unabhängig von der Auswahl im
-  Buch. Strg+G oder ein Rechtsklick auf den Lesefortschritt öffnet „Gehe zu“
+- **Navigation:** Strg+F sucht, F3 und Umschalt+F3 wechseln den Treffer. Tab
+  führt zur Ergebnisliste (Öffnen mit Enter); Treffer erreichst du per Tab und
+  öffnest sie mit Enter. Strg+B setzt ein Lesezeichen. Unter Inhalt →
+  Lesezeichen öffnet ein Doppelklick die Stelle; das gilt weiterhin unabhängig
+  von der Auswahl im Buch. Pro Zeile sind Umbenennen und Löschen als
+  fokussierbare Symbole erreichbar: Tab bzw. Umschalt+Tab zum Symbol, Enter,
+  Name bestätigen bzw. Löschung bestätigen, Esc bricht ab; der Rechtsklick
+  bleibt. Strg+G oder ein Rechtsklick auf den Lesefortschritt öffnet „Gehe zu“
   für Kapitelnummer und Prozentposition. Zurück und Vorwärts
   (Alt+Umschalt+Links/Rechts) folgen Sprüngen über Suche, Inhalt, Lesezeichen,
   Links, Fußnoten und Fortschritt; Alt+Links/Rechts wechselt weiterhin das
@@ -34,19 +47,32 @@ wird sie ebenfalls importiert und direkt angezeigt.
   zeigt Kapitel, Prozent und geschätzte Restzeit zum Lesen und Hören; ein Klick
   springt dorthin. Tooltip und Dialog „Gehe zu“ zeigen die vollständigen
   Angaben zu Kapitel und Buch samt Restzeiten auch bei schmalem Fenster.
-  F11 schaltet Vollbild um, Esc schließt zuerst Dialoge, hebt sonst die
-  Textauswahl auf und verlässt danach das Vollbild.
+  F11 schaltet Vollbild um. Esc schließt zuerst das oberste Menü (z. B. eine
+  Auswahl in den Einstellungen), dann die Einstellungen und kehrt danach zum
+  Dokument zurück; im Buch hebt es sonst die Textauswahl auf und verlässt danach
+  das Vollbild.
 - **Lesen:** Unter **Einstellungen → Typografie** wählst du den Lesemodus:
   Scrollen (Standard), Einzelne Seite oder Doppelseite. In der Scrollansicht
   scrollen die Pfeiltasten hoch/runter weich und zeilenweise, Bild
-  hoch/runter seitenweise; automatisches Scrollen ist dort mit 10–300 px/s
-  einstellbar. In den Seitenmodi blätterst du mit Mausrad, Pfeiltasten, Bild
-  hoch/runter oder Klick auf den linken/rechten Seitenrand; über
-  Kapitelgrenzen wird das nächste bzw. vorherige Kapitel geladen. Text wählst
+  hoch/runter seitenweise. **Automatisch scrollen** startest und stoppst du
+  oben im Kapitel. Unten rechts und mit Strg+Pfeil hoch/runter regelst du dann
+  das Tempo (10–300 px/s). Vorlesen beendet Auto-Scroll und schaltet zurück
+  auf Lautstärke. In den Seitenmodi blätterst du mit Mausrad, Pfeiltasten, Bild
+  hoch/runter oder Klick auf den linken/rechten Seitenrand.
+  **Einstellungen → Typografie → Automatischer Kapitelwechsel** gilt für
+  Scrollen, Blättern und Vorlesen. Schaltest du ihn aus, bleibst du am
+  Kapitelrand. Die Kapitelknöpfe und Alt+Links/Rechts funktionieren weiterhin. Text wählst
   du per Ziehen mit der Maus, auch über Absätze hinweg; Doppelklick wählt ein
   Wort, Dreifachklick einen Absatz. Rechtsklick in die Auswahl → „Kopieren“
   oder Strg+C kopiert den Klartext; Absatzumbrüche bleiben erhalten, reine
-  Bildschirmumbrüche nicht. Rechtsklick in den Buchtext bietet außerdem „Ab
+  Bildschirmumbrüche nicht. Den Lesetext erreichst du per Tab; Links, Fußnoten
+  und Bilder erreichst du per Tab und löst sie mit Enter aus, der Bildzoom
+  schließt per Esc. Umschalt+F10 oder die Menütaste öffnet bei fokussierter
+  Lesefläche dasselbe Kontextmenü wie ein Rechtsklick. Strg+A wählt den Lesetext
+  des Kapitels, Strg+C kopiert die Auswahl. Umschalt+Links/Rechts wählt einzelne
+  Zeichen (auch kombinierte), Strg+Umschalt+Links/Rechts Wörter, Umschalt+Auf/Ab
+  zeilenweise, Umschalt+Pos1/Ende absatzweise und Strg+Umschalt+Pos1/Ende bis
+  Kapitelanfang bzw. -ende. Rechtsklick in den Buchtext bietet außerdem „Ab
   hier vorlesen“ ab der angeklickten Stelle an; mit Auswahl erscheint
   zusätzlich „Auswahl vorlesen“, das nur die Auswahl wiedergibt und an deren
   Ende stoppt. Die Leseeinstellungen öffnest du über das
@@ -56,7 +82,7 @@ wird sie ebenfalls importiert und direkt angezeigt.
   ändern. Eine installierte Leseschrift wählst du im Dropdown unter
   **Typografie**. Fehlt sie, nutzt der Reader eingebettete TTF-/OTF-Schriften
   des Buchs, sonst Serif. Eigene Text- und Hintergrundfarben gelten nur für
-  die Lesefläche; der Kontrast wird nötig angepasst. Bilder vergrößerst du per
+  die Lesefläche; der Kontrast wird bei Bedarf angepasst. Bilder vergrößerst du per
   Klick; die Vergrößerung schließt per Klick auf die Lesefläche oder Esc, ohne
   Klicks an darunterliegende Links, Seitenwechsel oder Bedienelemente
   durchzureichen. Fußnotenlinks öffnen ein Popup mit dem verlinkten Absatz oder
@@ -72,14 +98,27 @@ wird sie ebenfalls importiert und direkt angezeigt.
   drei ändern. Mit Strg+Pfeil hoch/runter änderst du die Lautstärke in
   5-%-Schritten, ebenfalls frei belegbar. Im Kapitel-Editor speichert
   Strg+S weiterhin den Text.
-  Am Kapitelende liest der Reader automatisch im nächsten Kapitel weiter, am
-  Buchende stoppt er; ein manueller Kapitelwechsel beendet die Wiedergabe. Die
+  Standardmäßig liest der Reader im nächsten Kapitel weiter, am
+  Buchende stoppt er; ein manueller Kapitelwechsel beendet die Wiedergabe. Im
+  Zeitmenü des Einschlaftimers wählst du alternativ **Am Kapitelende stoppen**
+  anstelle von Minuten: Die Wahl wird am Zeitsymbol gekennzeichnet, ist im
+  selben Menü abbrechbar und pausiert nur vor dem automatischen Kapitelwechsel,
+  ohne das nächste Kapitel zu laden; **Fortsetzen** beginnt einmalig im nächsten
+  lesbaren Kapitel, danach gilt wieder die normale Fortsetzung. Bei
+  Auswahlwiedergabe, am Buchende und bei manuellem Kapitelwechsel stoppt das
+  Vorlesen wie bisher. Reine Satzzeichen wie isolierte Anführungszeichen in
+  `" ...`, Ellipsen oder eine auf Satzzeichen angeschnittene Auswahl werden
+  nicht gesprochen; benachbarte Sätze behalten Positionen und Pausen. Die
   Pfeilknöpfe in der Kopfzeile springen zum vorherigen oder nächsten Satz, auch
   pausiert. Bei ausreichender Breite stehen Stopp, Pause/Fortsetzen und
   Einschlaftimer mit Beschriftung in der Kopfzeile, bei schmalem Fenster als
   Symbole mit Tooltip. Der Einschlaftimer bietet 5, 10, 15, 30 oder 60 Minuten,
   zeigt die Restzeit und lässt sich im selben Menü abbrechen; nach Ablauf
-  pausiert das Vorlesen und wird mit „Fortsetzen“ weitergeführt.
+  pausiert das Vorlesen und wird mit „Fortsetzen“ weitergeführt. Im
+  360×420-Fenster bei aktiver Wiedergabe erscheint der aktive Kapiteltimer als
+  kompaktes Symbol mit lokalisiertem Tooltip und AccessKit-Namen statt des
+  Kurzlabels; Kapitelwechsel gehen dort per Alt+Links/Rechts oder Inhalt, ab
+  ausreichender Breite erscheinen die Pfeile wieder.
   Das Sprechtempo stellst du unter **Einstellungen → Vorlesen** von 0,5× bis
   2,0× in 0,05-Schritten ein; die Tonhöhe bleibt möglichst unverändert, je nach
   Stimme können Artefakte auftreten. Die Buchstimme wird pro Buch gespeichert
@@ -99,14 +138,14 @@ wird sie ebenfalls importiert und direkt angezeigt.
   ungespeicherte Wörterbuchregeln.
   Die Lautstärke stellst du in der Stimmen-Box oder unten rechts im Kapitel ein.
   Die Textvorschau und das Wörterbuch funktionieren auch ohne Stimmen.
-- **Bibliothek:** In der Kopfzeile des Regals öffnet **⋯** (**Weitere
-  Aktionen**) das Menü mit **Statistik**, **Bibliothek sichern** und **Sicherung
+- **Bibliothek:** In der Kopfzeile des Regals findest du einzelne Knöpfe für
+  **Statistik**, **Bibliothek sichern** und **Sicherung
   wiederherstellen**. Rechtsklick auf ein Buch → **Buchdetails** zeigt den
   Abschnitt **Organisation** mit **Favorit**, **Genre**, **Buchreihe** und
   **Band** (0 = ohne Nummer), **Sprache**, **Schlagwörter (durch Komma
   getrennt)** und **Sammlungen** (bekannte ankreuzen oder **Neue Sammlung** +
   **Hinzufügen**); **Organisation speichern** übernimmt die Angaben, Fortschritt
-  und Zeiten bleiben erhalten. Über der Buchliste filterst du nach **Autor**,
+  und Zeiten bleiben erhalten. Autorennamen gibst du in die Suche ein. Filter gibt es für
   **Sprache**, **Status** (**Ungelesen**, **In Bearbeitung**, **Gelesen**),
   **Sammlung** und **Favoriten**; die Suche findet auch Buchreihe, Genre,
   Schlagwörter und Sammlungen, sortiert wird zusätzlich nach **Buchreihe**
@@ -138,7 +177,7 @@ wird sie ebenfalls importiert und direkt angezeigt.
   freien Platz prüfen; die App prüft ihn nicht vorab. Eine Sicherung braucht im
   Zielordner etwa den doppelten Platz des Profils, eine Wiederherstellung neben
   dem Datenordner Platz für die entpackten Dateien und das bisherige Profil.
-  **⋯ → Bibliothek sichern** wählt einen Ordner und legt dort
+  Mit **Bibliothek sichern** wählst du einen Ordner. Dort legt der Reader
   `e-reader-backup-<PID>-<…>.zip` an; während laufender Speicher- oder
   Importvorgänge und bei schreibgeschütztem Datenordner ist beides gesperrt. Das
   unverschlüsselte ZIP enthält nur `library.sqlite3` (Originale, bearbeitete
@@ -149,7 +188,7 @@ wird sie ebenfalls importiert und direkt angezeigt.
   unter `tts\languages` und fremde Dateien sind nicht enthalten. Grenzen: ZIP
   und `library.sqlite3` je 2 GiB, `state.json` und `pronunciation.json` je
   16 MiB, höchstens 3 Einträge. Sicherungen außerhalb des Profilordners
-  aufbewahren, am besten auf einem anderen Laufwerk. **⋯ → Sicherung
+  aufbewahren, am besten auf einem anderen Laufwerk. **Sicherung
   wiederherstellen** geht nur vom Regal (offenes Buch vorher schließen), wählt
   das ZIP und fragt nach Bestätigung; das aktuelle Profil wird vollständig
   durch die Sicherung ersetzt. Vorher wird alles geprüft; danach wandern die
@@ -174,24 +213,34 @@ wird sie ebenfalls importiert und direkt angezeigt.
   `tts\languages` sind nicht im ZIP enthalten und werden separat übernommen.
   Für ein Update von 0.5.0–0.9.0 alle Instanzen schließen, den bisherigen
   Programmordner samt `data`, `portable.flag` und `tts\languages` getrennt
-  sichern und anschließend `data` in den neuen Programmordner kopieren. Behalte
-  `portable.flag` neben der EXE. Ohne diese Datei wird `%APPDATA%\e-reader`
-  verwendet. Ältere Fassungen haben kein Sicherungsmenü; für die
-  Wiederherstellung in 0.10.0 darf ein ZIP nur `library.sqlite3`, `state.json`
-  und gegebenenfalls `pronunciation.json` enthalten. Bei der Rückkehr zu
-  0.5.0–0.9.0 deren EXE mit dem gesicherten Profil starten; ältere Fassungen
-  kennen die neuen Angaben in `state.json` nicht und können Favoriten,
-  Organisation, Sammlungen und Statistik beim Speichern verlieren. Vorher das
-  0.10-Profil sichern; `pronunciation.json` und Modelle bleiben unberührt.
-  Sichere den Ordner regelmäßig; die Daten liegen unverschlüsselt vor.
+  sichern und anschließend eine Kopie von `data` in den neuen Programmordner
+  legen; die bisherige Version samt Profil für die Rückkehr aufbewahren. Bei 0.10.0
+  kannst du zusätzlich **⋯ → Bibliothek sichern** nutzen; ein Profil aus 0.10.0
+  wird ohne Umbau übernommen. Behalte `portable.flag` neben der EXE. Ohne diese
+  Datei wird `%APPDATA%\e-reader` verwendet. Ältere Fassungen (0.5.0–0.9.0)
+  haben kein Sicherungsmenü; für die Wiederherstellung in 1.0.0-rc.1 darf ein
+  ZIP nur `library.sqlite3`, `state.json` und gegebenenfalls
+  `pronunciation.json` enthalten. Bei der Rückkehr zu 0.5.0–0.10.0 die
+  aufbewahrte frühere Version mit dem gesicherten Profil starten; 0.5.0–0.9.0 kennen
+  die 0.10-Angaben in `state.json` nicht und können Favoriten, Organisation,
+  Sammlungen, Lesestatus und Statistik beim Speichern verlieren. Vorher das
+  Profil sichern; `pronunciation.json` und Modelle bleiben unberührt. Sichere
+  den Ordner regelmäßig; die Daten liegen unverschlüsselt vor.
 
 ## English
 
-Ctrl+F searches, F3 and Shift+F3 move between matches. Ctrl+B adds a
-bookmark. Double-click a bookmark in the sidebar to jump to it; this still
-works regardless of text selection in the book. F11 toggles full screen.
-Esc closes dialogs first, otherwise clears the text selection, and then
-leaves full screen.
+**Prerelease 1.0.0-rc.1:** not a stable 1.0 release. Real screen readers,
+Windows high-DPI and human listening are still open for review.
+
+Ctrl+F searches, F3 and Shift+F3 move between matches; Tab leads to the result
+list (open with Enter), and hits are reachable with Tab and opened with Enter.
+Ctrl+B adds a bookmark. Double-click a bookmark in the sidebar to jump to it;
+this still works regardless of text selection in the book. Per row, Rename and
+Delete are focusable icons: Tab or Shift+Tab to the icon, Enter, confirm the
+name or deletion, Esc cancels; right-click remains. F11 toggles full screen.
+Esc closes the frontmost menu first (for example a selection in Settings), then
+Settings, and returns to the document; otherwise it clears the text selection
+and then leaves full screen.
 
 Extract the ZIP to a writable folder and run `e-reader.exe`. Import or drop
 books onto the shelf. EPUB, text PDFs, DOCX, ODT, TXT, Markdown and HTML are
@@ -222,8 +271,19 @@ including pasted text; umlauts count as one character.
 Right-click the book text → Read aloud from here starts at the clicked passage;
 with a selection the menu also offers Read aloud selection, which reads only
 the selection and stops at its end. At the end of a chapter read-aloud
-continues in the next chapter automatically and stops at the end of the book; a
-manual chapter change ends playback. The header arrow buttons step to the
+continues in the next chapter by default and stops at the end of the book; a
+manual chapter change ends playback. In the sleep timer menu choose **Stop at
+chapter end** instead of minutes: the choice is marked on the timer button, can
+be cancelled in the same menu and pauses only before the automatic chapter
+change without loading the next chapter; **Resume** starts the next readable
+chapter once, then normal continuation applies again. Selection playback, the
+end of the book and a manual chapter change stop normally. Pure punctuation such
+as isolated quotes in `" ...`, ellipses or a selection clipped to punctuation is
+not spoken; neighbouring sentences keep their positions and pauses. In the
+360×420 window during playback the active chapter timer appears as a compact
+icon with a localized tooltip and AccessKit name instead of the short label;
+change chapters there with Alt+Left/Right or Contents, and the arrows return at
+sufficient width. The header arrow buttons step to the
 previous or next sentence, also while paused. On wide windows Stop,
 Pause/Resume and Sleep timer appear with labels, on narrow windows as icons
 with tooltips. The sleep timer offers 5, 10, 15, 30 or 60 minutes, shows the
@@ -242,13 +302,17 @@ still points to the same sentence in the same chapter.
 
 Under Settings → Typography choose the reading mode (Scroll, Single page, Two
 pages), justification, hyphenation, paragraph spacing and letter spacing. In
-Scroll mode auto-scroll advances at 10–300 px/s and continues into the next
-chapter. Appearance offers Sepia and custom book text and background colours
+Scroll mode, toggle **Auto-scroll** in the chapter header. The bottom-right
+slider and Ctrl+Up/Down then control speed (10–300 px/s). Starting read-aloud
+turns off auto-scroll and restores volume control. Disable **Switch chapters
+automatically** under Typography to stop scrolling, page turns and playback
+at chapter boundaries. The chapter buttons and Alt+Left/Right still work.
+Appearance offers Sepia and custom book text and background colours
 for the reading area only, with automatic contrast correction. Font, layout,
 reading mode and book colours are saved per book; global settings such as
 theme, cover size, read-aloud, auto-scroll and shortcuts remain global. In the
 paged modes turn pages with the mouse wheel, arrow keys, Page Up/Down or a
-click near the left or right edge, including across chapter boundaries. Click
+click near the left or right edge. Click
 an image to enlarge it; click the reading area or press Esc to close it,
 without the closing click passing through to links, page turns or controls
 underneath. Footnote links open a popup with the linked paragraph, or its own
@@ -264,13 +328,28 @@ windows. New shortcuts can be changed under Settings →
 Keyboard shortcuts. Speech models and voices are not included in the ZIP;
 `pronunciation.json` stays separate in `data`.
 
-**Library:** In the shelf header **⋯** (**More actions**) opens a menu with
+**Keyboard and Windows accessibility:** Tab reaches the reading text; links,
+footnotes and images are reachable with Tab and activated with Enter, and Esc
+closes image zoom. Shift+F10 or the Menu key on the focused reading area opens
+the same context menu as right-click; in the shelf the focused book card opens
+with Enter or Space and Shift+F10 or the Menu key opens its context menu. Arrow
+keys, Enter, Esc and a visible focus guide shelf, sorting, filters, menus and
+dialogs; Escape closes the frontmost menu first (for example a selection in
+Settings), then Settings, and returns to the document. Ctrl+A selects the
+readable text of the chapter and Ctrl+C copies it. Shift+Left/Right selects
+single characters (including combined characters), Ctrl+Shift+Left/Right words,
+Shift+Up/Down lines, Shift+Home/End paragraphs, Ctrl+Shift+Home/End to chapter
+start/end; Read aloud selection is in the context menu. Alt+Shift+Left/Right
+keep following history. Real screen readers, Windows high-DPI and human
+listening have not been accepted and remain open for review.
+
+**Library:** The shelf header has separate buttons for
 **Statistics**, **Back up library** and **Restore backup**. Right-click a book →
 **Book details** shows the **Organization** section with **Favorite**, **Genre**,
 **Series** and **Volume** (0 = unnumbered), **Language**, **Tags (comma
 separated)** and **Collections** (check known ones or use **New collection** +
 **Add**); **Save organization** stores them while progress and dates stay
-unchanged. Above the list you can filter by **Author**, **Language**, **Status**
+unchanged. Search for authors by name. Above the list you can filter by **Language**, **Status**
 (**Unread**, **In progress**, **Read**), **Collection** and **Favorites**;
 search also covers series, genre, tags and collections, and sorting adds
 **Series** (volumes numerically) and **Last read**. Status follows progress:
@@ -299,7 +378,7 @@ only after one minute of reading time.
 **Backup and restore:** Close all other instances first and check free space;
 the app does not check free space in advance. A backup needs about twice the
 profile size in the target folder; a restore needs room next to the data folder
-for the extracted files and the previous profile. **⋯ → Back up library** lets
+for the extracted files and the previous profile. **Back up library** lets
 you pick a folder and writes `e-reader-backup-<PID>-<…>.zip` there; both actions
 are blocked while saving or importing runs or if the data folder is read-only.
 The unencrypted ZIP contains only `library.sqlite3` (originals, edited editions,
@@ -310,7 +389,7 @@ organization, collections and statistics) and, if present,
 `tts\languages` and foreign files are not included. Limits: ZIP and
 `library.sqlite3` 2 GiB each, `state.json` and `pronunciation.json` 16 MiB each,
 at most 3 entries. Keep backups outside the profile folder, ideally on another
-drive. **⋯ → Restore backup** works only from the shelf (close any open book),
+drive. **Restore backup** works only from the shelf (close any open book),
 asks you to pick the ZIP and confirm; the current profile is fully replaced by
 the backup. Everything is validated first; the previous profile files are then
 moved to `e-reader-previous-<…>` next to the data folder, while foreign files
@@ -333,22 +412,34 @@ Pronunciation rules are separate in `data\pronunciation.json`. Models and voices
 under `tts\languages` are not in the ZIP and are transferred separately. To
 update from 0.5.0–0.9.0, close all instances, back up the old program folder
 including `data`, `portable.flag` and `tts\languages` separately, then copy
-`data` into the new program folder. Keep `portable.flag` next to the EXE;
-without it `%APPDATA%\e-reader` is used. Older versions have no backup menu; a
-ZIP for restoring in 0.10.0 must contain only `library.sqlite3`, `state.json`
-and, if present, `pronunciation.json`. To return to 0.5.0–0.9.0, start their
-EXE with the saved profile; older versions do not know the new `state.json`
-fields and may drop favorites, organization, collections and statistics when
-saving. Back up the 0.10 profile first; `pronunciation.json` and models stay
-untouched. Back up regularly; data is stored unencrypted.
+`data` into the new program folder and keep the previous version with its
+profile for returning. With 0.10.0 you can also use **⋯ → Back up library**; a
+0.10.0 profile is taken over unchanged. Keep `portable.flag` next to the EXE;
+without it `%APPDATA%\e-reader` is used. Older versions (0.5.0–0.9.0) have no
+backup menu; a ZIP for restoring in 1.0.0-rc.1 must contain only
+`library.sqlite3`, `state.json` and, if present, `pronunciation.json`. To
+return to 0.5.0–0.10.0, start the kept previous version with the saved profile;
+0.5.0–0.9.0 do not know the 0.10 `state.json` fields and may drop favorites,
+organization, collections, reading status and statistics when saving. Back up
+the profile first; `pronunciation.json` and models stay untouched. Back up
+regularly; data is stored unencrypted.
 
 ## Français
 
-Ctrl+F lance la recherche, F3 et Maj+F3 parcourent les résultats. Ctrl+B
-ajoute un signet. Double-cliquez sur un signet du panneau latéral pour le
-rejoindre ; cela vaut toujours, indépendamment de la sélection dans le livre.
-F11 active ou quitte le plein écran. Échap ferme d’abord les boîtes de dialogue,
-sinon efface la sélection du texte, puis quitte le plein écran.
+**Version préliminaire 1.0.0-rc.1 :** pas encore de version 1.0 stable. Les
+lecteurs d’écran réels, le high-DPI Windows et l’écoute humaine restent à
+vérifier.
+
+Ctrl+F lance la recherche, F3 et Maj+F3 parcourent les résultats ; Tab mène à
+la liste des résultats (ouvrir avec Entrée), et les résultats sont accessibles
+avec Tab et ouverts avec Entrée. Ctrl+B ajoute un signet. Double-cliquez sur un
+signet du panneau latéral pour le rejoindre ; cela vaut toujours, indépendamment
+de la sélection dans le livre. Pour chaque ligne, Renommer et Supprimer sont des
+icônes focalisables : Tab ou Maj+Tab vers l’icône, Entrée, confirmer le nom ou
+la suppression, Échap annule ; le clic droit reste. F11 active ou quitte le
+plein écran. Échap ferme d’abord le menu le plus en avant (par ex. une sélection
+dans les réglages), puis les réglages et revient au document ; sinon efface la
+sélection du texte, puis quitte le plein écran.
 
 Décompressez le ZIP dans un dossier accessible en écriture et lancez
 `e-reader.exe`. Importez ou déposez les livres dans la bibliothèque (EPUB,
@@ -382,10 +473,22 @@ comme un seul caractère.
 Un clic droit dans le texte du livre → « Lire à voix haute à partir d'ici »
 commence au passage cliqué ; avec une sélection, le menu propose aussi « Lire
 la sélection à voix haute », qui ne lit que la sélection et s’arrête à sa fin.
-En fin de chapitre, la lecture à voix haute continue automatiquement dans le
+Par défaut, la lecture à voix haute continue automatiquement dans le
 chapitre suivant et s’arrête à la fin du livre ; un changement de chapitre
-manuel arrête la lecture. Les boutons fléchés de l’en-tête passent à la phrase
-précédente ou suivante, même en pause. Sur une fenêtre large, Arrêter,
+manuel arrête la lecture. Dans le menu de minuterie de sommeil, choisissez
+**Arrêter en fin de chapitre** au lieu des minutes : ce choix est signalé sur
+le bouton, s’annule dans le même menu et met en pause uniquement avant le
+changement de chapitre automatique, sans charger le suivant ; **Reprendre**
+démarre une seule fois le chapitre lisible suivant, puis la continuation
+normale s’applique. La lecture d’une sélection, la fin du livre et un changement
+de chapitre manuel s’arrêtent normalement. La ponctuation seule (guillemets
+isolés dans `" ...`, points de suspension ou sélection coupée à de la
+ponctuation) n’est pas lue ; les phrases voisines gardent leurs positions et
+pauses. Dans la fenêtre 360×420 pendant la lecture, la minuterie de chapitre
+active apparaît comme une icône compacte avec une info-bulle et un nom AccessKit
+localisés au lieu du libellé court ; changez de chapitre avec Alt+Gauche/Droite
+ou Sommaire, et les flèches réapparaissent à une largeur suffisante. Les boutons fléchés de l’en-tête passent à
+la phrase précédente ou suivante, même en pause. Sur une fenêtre large, Arrêter,
 Pause/Reprendre et Minuterie de sommeil apparaissent avec leur libellé, sur une
 fenêtre étroite sous forme d’icônes avec info-bulle. La minuterie de sommeil
 propose 5, 10, 15, 30 ou 60 minutes, affiche le temps restant et s’annule dans
@@ -405,15 +508,20 @@ position de lecture pointe encore vers la même phrase du même chapitre.
 
 Sous Réglages → Typographie, choisissez le mode de lecture (Défilement, Page
 unique, Deux pages), la justification, la césure, l’espacement des paragraphes
-et des lettres. En mode Défilement, le défilement automatique avance à
-10–300 px/s et passe au chapitre suivant. Apparence propose Sépia et des
+et des lettres. En mode Défilement, activez **Défilement automatique** dans
+l’en-tête du chapitre. Le curseur en bas à droite et Ctrl+Haut/Bas règlent
+alors la vitesse (10–300 px/s). La lecture à voix haute coupe le défilement
+automatique et rétablit le réglage du volume. Désactivez **Changement automatique
+de chapitre** sous Typographie pour arrêter le défilement, la pagination et
+la lecture à la limite du chapitre. Les boutons de chapitre et Alt+Gauche/Droite
+restent disponibles. Apparence propose Sépia et des
 couleurs de texte et de fond personnalisées pour la seule zone de lecture,
 avec correction automatique du contraste. Police, mise en page, mode de
 lecture et couleurs du livre sont enregistrés par livre ; les réglages
 globaux (thème, taille de couverture, lecture à voix haute, défilement
 automatique, raccourcis) restent globaux. En mode pages, tournez avec la
 molette, les flèches, les touches Page précédente/Page suivante ou un clic
-près du bord gauche ou droit, y compris entre chapitres. Cliquez sur une image
+près du bord gauche ou droit. Cliquez sur une image
 pour l’agrandir ; un clic sur la zone de lecture ou Échap la ferme, sans
 transmettre le clic aux liens, au changement de page ni aux commandes situés
 dessous. Les liens de note ouvrent une fenêtre avec le paragraphe lié ou un
@@ -430,14 +538,30 @@ fenêtre étroite. Les nouveaux raccourcis se modifient sous Réglages → Racco
 clavier. Les modèles vocaux et les voix ne sont pas inclus dans le ZIP ;
 `pronunciation.json` reste séparé dans `data`.
 
-**Bibliothèque :** Dans l’en-tête, **⋯** (**Plus d'actions**) ouvre un menu avec
+**Clavier et aide à l’accessibilité Windows :** Tab atteint le texte de lecture ;
+les liens, notes et images sont accessibles par Tab et activés par Entrée, et
+Échap ferme le zoom d’image. Maj+F10 ou la touche Menu sur la zone de lecture
+focalisée ouvre le même menu contextuel qu’un clic droit ; dans la bibliothèque,
+Entrée ou Espace ouvre la carte de livre focalisée et Maj+F10 ou la touche Menu
+ouvre son menu contextuel. Les flèches, Entrée, Échap et un focus visible
+guident bibliothèque, tri, filtres, menus et dialogues ; Échap ferme d’abord le
+menu le plus en avant (par ex. une sélection dans les réglages), puis les
+réglages et revient au document. Ctrl+A sélectionne le texte lisible du
+chapitre et Ctrl+C le copie. Maj+Gauche/Droite sélectionne des caractères isolés
+(y compris combinés), Ctrl+Maj+Gauche/Droite des mots, Maj+Haut/Bas des lignes,
+Maj+Origine/Fin des paragraphes, Ctrl+Maj+Origine/Fin jusqu’au début ou à la fin
+du chapitre ; « Lire la sélection à voix haute » est dans le menu contextuel.
+Alt+Maj+Gauche/Droite suivent l’historique. Les lecteurs d’écran réels, le
+high-DPI Windows et l’écoute humaine ne sont pas validés et restent à vérifier.
+
+**Bibliothèque :** L’en-tête propose des boutons distincts pour
 **Statistiques**, **Sauvegarder la bibliothèque** et **Restaurer une
 sauvegarde**. Clic droit sur un livre → **Détails du livre** montre la section
 **Organisation** avec **Favori**, **Genre**, **Série** et **Tome** (0 = sans
 numéro), **Langue**, **Mots-clés (séparés par des virgules)** et **Collections**
 (cocher les collections connues ou **Nouvelle collection** + **Ajouter**) ;
 **Enregistrer l'organisation** les sauvegarde sans changer la progression ni
-les dates. Au-dessus de la liste, filtrez par **Auteur**, **Langue**, **Statut**
+les dates. Recherchez les auteurs par nom. Filtrez par **Langue**, **Statut**
 (**Non lu**, **En cours**, **Lu**), **Collection** et **Favoris** ; la recherche
 couvre aussi série, genre, mots-clés et collections, et le tri ajoute **Série**
 (tomes numériques) et **Dernière lecture**. Le statut suit la progression :
@@ -471,7 +595,7 @@ moyenne arrondie et n’apparaît qu’à partir d’une minute de lecture.
 vérifiez l’espace libre ; l’application ne le vérifie pas à l’avance. Une
 sauvegarde demande environ le double de la taille du profil dans le dossier
 choisi ; une restauration demande de la place à côté du dossier de données pour
-les fichiers extraits et l’ancien profil. **⋯ → Sauvegarder la bibliothèque**
+les fichiers extraits et l’ancien profil. **Sauvegarder la bibliothèque**
 choisit un dossier et y écrit `e-reader-backup-<PID>-<…>.zip` ; les deux actions
 sont bloquées pendant un enregistrement ou un import et si le dossier de données
 est en lecture seule. Le ZIP non chiffré contient uniquement `library.sqlite3`
@@ -483,7 +607,7 @@ propres et modifiées). Les modèles vocaux sous `tts\languages` et les fichiers
 étrangers ne sont pas inclus. Limites : ZIP et `library.sqlite3` 2 Gio chacun,
 `state.json` et `pronunciation.json` 16 Mio chacun, 3 entrées au maximum.
 Conservez les sauvegardes hors du dossier de profil, idéalement sur un autre
-disque. **⋯ → Restaurer une sauvegarde** n’est possible que depuis la
+disque. **Restaurer une sauvegarde** n’est possible que depuis la
 bibliothèque (fermer tout livre ouvert), choisit le ZIP et demande confirmation ;
 le profil actuel est entièrement remplacé par la sauvegarde. Tout est validé
 d’abord ; les anciens fichiers de profil sont ensuite déplacés dans
@@ -509,25 +633,36 @@ prononciation sont séparées dans `data\pronunciation.json`. Les modèles et vo
 sous `tts\languages` ne sont pas dans le ZIP et se copient à part. Pour une
 mise à jour depuis 0.5.0–0.9.0, fermez toutes les instances, sauvegardez à part
 l’ancien dossier du programme avec `data`, `portable.flag` et
-`tts\languages`, puis copiez `data` dans le nouveau dossier du programme. Gardez
-`portable.flag` près de l’EXE ; sans lui, `%APPDATA%\e-reader` est utilisé. Les
-anciennes versions n’ont pas de menu de sauvegarde ; un ZIP à restaurer dans
-0.10.0 ne doit contenir que `library.sqlite3`, `state.json` et, s’il existe,
-`pronunciation.json`. Pour revenir à 0.5.0–0.9.0, lancez leur EXE avec le profil
-sauvegardé ; les anciennes versions ne connaissent pas les nouveaux champs de
-`state.json` et peuvent perdre favoris, organisation, collections et
-statistiques lors de l’enregistrement. Sauvegardez d’abord le profil 0.10 ;
+`tts\languages`, puis copiez `data` dans le nouveau dossier du programme et
+conservez la version précédente avec son profil pour y revenir. Avec 0.10.0,
+utilisez aussi **⋯ → Sauvegarder la bibliothèque** ; un profil 0.10.0 est repris
+sans modification. Gardez `portable.flag` près de l’EXE ; sans lui,
+`%APPDATA%\e-reader` est utilisé. Les anciennes versions (0.5.0–0.9.0) n’ont pas
+de menu de sauvegarde ; un ZIP à restaurer dans 1.0.0-rc.1 ne doit contenir que
+`library.sqlite3`, `state.json` et, s’il existe, `pronunciation.json`. Pour
+revenir à 0.5.0–0.10.0, lancez la version précédente conservée avec le profil
+sauvegardé ; 0.5.0–0.9.0 ne connaissent pas les champs 0.10 de `state.json` et
+peuvent perdre favoris, organisation, collections, statut de lecture et
+statistiques lors de l’enregistrement. Sauvegardez d’abord le profil ;
 `pronunciation.json` et les modèles restent intacts. Sauvegardez régulièrement ;
 les données sont stockées sans chiffrement.
 
 ## Español
 
-Ctrl+F abre la búsqueda, F3 y Mayús+F3 recorren los resultados. Ctrl+B añade
-un marcador. Haz doble clic en un marcador del panel lateral para ir a él;
-esto sigue funcionando independientemente de la selección de texto en el
-libro. F11 alterna la pantalla completa. Esc cierra primero los cuadros de
-diálogo, si no borra la selección de texto y después sale de la pantalla
-completa.
+**Versión preliminar 1.0.0-rc.1:** no es una versión 1.0 estable. Los lectores
+de pantalla reales, el high-DPI de Windows y la escucha humana siguen pendientes
+de comprobación.
+
+Ctrl+F abre la búsqueda, F3 y Mayús+F3 recorren los resultados; Tab lleva a la
+lista de resultados (abrir con Intro), y los resultados se alcanzan con Tab y se
+abren con Intro. Ctrl+B añade un marcador. Haz doble clic en un marcador del
+panel lateral para ir a él; esto sigue funcionando independientemente de la
+selección de texto en el libro. En cada fila, Cambiar nombre y Eliminar son
+iconos enfocables: Tab o Mayús+Tab al icono, Intro, confirmar el nombre o la
+eliminación, Esc cancela; el clic derecho se mantiene. F11 alterna la pantalla
+completa. Esc cierra primero el menú más al frente (por ejemplo una selección en
+los ajustes), luego los ajustes y vuelve al documento; si no borra la selección
+de texto y después sale de la pantalla completa.
 
 Extrae el ZIP en una carpeta con permiso de escritura y ejecuta `e-reader.exe`.
 Importa o arrastra libros a la biblioteca (EPUB, PDF con texto, DOCX, ODT,
@@ -559,10 +694,23 @@ al pegar; las letras con tilde o diéresis cuentan como un carácter.
 El clic derecho en el texto del libro → «Leer en voz alta desde aquí» empieza
 en el pasaje pulsado; con una selección, el menú ofrece además «Leer selección
 en voz alta», que lee solo la selección y se detiene al final de esta. Al
-final de un capítulo, la lectura en voz alta continúa automáticamente en el
+final de un capítulo, la lectura en voz alta continúa por defecto en el
 capítulo siguiente y se detiene al final del libro; un cambio de capítulo
-manual detiene la reproducción. Los botones de flecha de la cabecera avanzan a
-la frase anterior o siguiente, también en pausa. En ventanas anchas, Detener,
+manual detiene la reproducción. En el menú del temporizador de sueño puedes
+elegir **Detener al final del capítulo** en lugar de minutos: la elección se
+marca en el botón, se cancela en el mismo menú y pausa solo antes del cambio de
+capítulo automático, sin cargar el siguiente; **Reanudar** inicia una sola vez
+el siguiente capítulo legible, después vuelve la continuación normal. La lectura
+de selección, el final del libro y un cambio de capítulo manual se detienen como
+antes. La puntuación aislada (comillas aisladas en `" ...`, puntos suspensivos o
+selección recortada solo a puntuación) no se lee; las frases vecinas conservan
+posiciones y pausas. En la ventana de 360×420 durante la reproducción, el
+temporizador de capítulo activo aparece como un icono compacto con información
+sobre herramientas y nombre AccessKit localizados en lugar de la etiqueta corta;
+cambia de capítulo con Alt+Izquierda/Derecha o Contenido, y las flechas vuelven
+a aparecer con ancho suficiente.
+Los botones de flecha de la cabecera avanzan a la frase anterior o siguiente,
+también en pausa. En ventanas anchas, Detener,
 Pausar/Reanudar y Temporizador de sueño aparecen con etiqueta; en ventanas
 estrechas, como iconos con información sobre herramientas. El temporizador de
 sueño ofrece 5, 10, 15, 30 o 60 minutos, muestra el tiempo restante y se puede
@@ -581,16 +729,21 @@ apuntando a la misma frase del mismo capítulo.
 
 En Ajustes → Tipografía eliges el modo de lectura (Desplazamiento, Página
 única, Dos páginas), la justificación, la división de palabras, el espaciado
-de párrafos y el espaciado entre letras. En el modo Desplazamiento, el
-desplazamiento automático avanza a 10–300 px/s y continúa en el capítulo
-siguiente. Apariencia ofrece Sepia y colores personalizados de texto y fondo
+de párrafos y el espaciado entre letras. En el modo Desplazamiento, activa
+**Desplazamiento automático** en la cabecera del capítulo. El control de
+abajo a la derecha y Ctrl+Arriba/Abajo regulan la velocidad (10–300 px/s).
+La lectura en voz alta detiene el desplazamiento automático y vuelve a mostrar
+el volumen. Desactiva **Cambio automático de capítulo** en Tipografía para
+detener el desplazamiento, el paso de página y la lectura en los límites del
+capítulo. Los botones de capítulo y Alt+Izquierda/Derecha siguen funcionando.
+Apariencia ofrece Sepia y colores personalizados de texto y fondo
 solo para el área de lectura, con corrección automática del contraste. La
 fuente, el diseño, el modo de lectura y los colores del libro se guardan por
 libro; los ajustes globales (tema, tamaño de portada, lectura en voz alta,
 desplazamiento automático, atajos) siguen siendo globales. En los modos de
 página, pasa páginas con la rueda, las flechas, las teclas de página anterior
-y siguiente o un clic cerca del borde izquierdo o derecho, también entre
-capítulos. Haz clic en una imagen para ampliarla; un clic en la zona de lectura
+y siguiente o un clic cerca del borde izquierdo o derecho.
+Haz clic en una imagen para ampliarla; un clic en la zona de lectura
 o Esc la cierra, sin pasar el clic a los enlaces, al cambio de página ni a los
 controles inferiores. Los enlaces de nota abren una ventana con el párrafo
 enlazado o un aviso propio si falta la nota, y la acción Ir a. Ctrl+G o el clic
@@ -607,14 +760,31 @@ libro también en ventanas estrechas. Los nuevos atajos se cambian en Ajustes �
 Atajos de teclado. Los modelos de voz y las voces no se incluyen en el ZIP;
 `pronunciation.json` sigue aparte en `data`.
 
-**Biblioteca:** En la cabecera del estante, **⋯** (**Más acciones**) abre un menú
-con **Estadísticas**, **Crear copia de seguridad** y **Restaurar copia de
+**Teclado y accesibilidad de Windows:** Tab llega al texto de lectura; los
+enlaces, notas e imágenes se alcanzan con Tab y se activan con Intro, y Esc
+cierra el zoom de imagen. Mayús+F10 o la tecla Menú en la zona de lectura
+enfocada abre el mismo menú contextual que el clic derecho; en el estante, Intro
+o Espacio abre la tarjeta de libro enfocada y Mayús+F10 o la tecla Menú abre su
+menú contextual. Las flechas, Intro, Esc y un foco visible guían estante,
+orden, filtros, menús y diálogos; Esc cierra primero el menú más al frente (por
+ejemplo una selección en los ajustes), luego los ajustes y vuelve al documento.
+Ctrl+A selecciona el texto legible del capítulo y Ctrl+C lo copia.
+Mayús+Izquierda/Derecha selecciona caracteres individuales (también
+combinados), Ctrl+Mayús+Izquierda/Derecha palabras, Mayús+Arriba/Abajo líneas,
+Mayús+Inicio/Fin párrafos, Ctrl+Mayús+Inicio/Fin hasta el principio o final del
+capítulo; «Leer selección en voz alta» está en el menú contextual.
+Alt+Mayús+Izquierda/Derecha siguen el historial. Los lectores de pantalla
+reales, el high-DPI de Windows y la escucha humana no están validados y siguen
+pendientes de comprobación.
+
+**Biblioteca:** La cabecera del estante ofrece botones independientes para
+**Estadísticas**, **Crear copia de seguridad** y **Restaurar copia de
 seguridad**. Clic derecho en un libro → **Detalles del libro** muestra la sección
 **Organización** con **Favorito**, **Género**, **Serie** y **Tomo** (0 = sin
 número), **Idioma**, **Etiquetas (separadas por comas)** y **Colecciones**
 (marca las conocidas o usa **Nueva colección** + **Añadir**); **Guardar
 organización** las guarda sin cambiar el progreso ni las fechas. Encima de la
-lista puedes filtrar por **Autor**, **Idioma**, **Estado** (**Sin leer**, **En
+lista puedes buscar por autor y filtrar por **Idioma**, **Estado** (**Sin leer**, **En
 curso**, **Leído**), **Colección** y **Favoritos**; la búsqueda incluye también
 serie, género, etiquetas y colecciones, y el orden añade **Serie** (tomos
 numéricos) y **Última lectura**. El estado sigue el progreso: **Leído** desde el
@@ -647,7 +817,7 @@ minuto de lectura.
 comprueba el espacio libre; la app no lo comprueba de antemano. Una copia
 necesita en la carpeta de destino aproximadamente el doble del tamaño del
 perfil; una restauración necesita junto a la carpeta de datos espacio para los
-archivos extraídos y el perfil anterior. **⋯ → Crear copia de seguridad** elige
+archivos extraídos y el perfil anterior. **Crear copia de seguridad** elige
 una carpeta y escribe allí `e-reader-backup-<PID>-<…>.zip`; ambas acciones se
 bloquean mientras haya un guardado o importación en curso o si la carpeta de
 datos es de solo lectura. El ZIP sin cifrar contiene solo `library.sqlite3`
@@ -658,8 +828,8 @@ estadísticas) y, si existe, `pronunciation.json` (reglas de pronunciación
 propias y editadas). Los modelos de voz en `tts\languages` y los archivos ajenos
 no se incluyen. Límites: ZIP y `library.sqlite3` 2 GiB cada uno, `state.json` y
 `pronunciation.json` 16 MiB cada uno, como máximo 3 entradas. Conserva las
-copias fuera de la carpeta de perfil, preferiblemente en otro disco. **⋯ →
-Restaurar copia de seguridad** solo funciona desde el estante (cierra antes
+copias fuera de la carpeta de perfil, preferiblemente en otro disco.
+**Restaurar copia de seguridad** solo funciona desde el estante (cierra antes
 cualquier libro abierto), pide el ZIP y confirmación; el perfil actual se
 sustituye por completo por la copia. Primero se valida todo; después los
 archivos de perfil anteriores pasan a `e-reader-previous-<…>` junto a la carpeta
@@ -683,15 +853,18 @@ organización, colecciones y estadísticas. Las reglas de pronunciación están
 aparte en `data\pronunciation.json`. Los modelos y voces en `tts\languages` no
 están en el ZIP y se copian por separado. Para actualizar desde 0.5.0–0.9.0,
 cierra todas las instancias, guarda aparte la carpeta anterior del programa con
-`data`, `portable.flag` y `tts\languages`, y copia `data` a la nueva carpeta del
-programa. Conserva `portable.flag` junto al EXE; sin él se usa
-`%APPDATA%\e-reader`. Las versiones anteriores no tienen menú de copia; un ZIP
-para restaurar en 0.10.0 debe contener solo `library.sqlite3`, `state.json` y,
-si existe, `pronunciation.json`. Para volver a 0.5.0–0.9.0, inicia su EXE con el
-perfil guardado; las versiones anteriores no conocen los campos nuevos de
-`state.json` y pueden perder favoritos, organización, colecciones y estadísticas
-al guardar. Guarda antes el perfil 0.10; `pronunciation.json` y los modelos
-quedan intactos. Guarda copias con regularidad; los datos no están cifrados.
+`data`, `portable.flag` y `tts\languages`, copia `data` a la nueva carpeta del
+programa y conserva la versión anterior con su perfil para volver a ella. Con
+0.10.0 puedes usar además **⋯ → Crear copia de seguridad**; un perfil de 0.10.0
+se adopta sin cambios. Conserva `portable.flag` junto al EXE; sin él se usa
+`%APPDATA%\e-reader`. Las versiones anteriores (0.5.0–0.9.0) no tienen menú de
+copia; un ZIP para restaurar en 1.0.0-rc.1 debe contener solo `library.sqlite3`,
+`state.json` y, si existe, `pronunciation.json`. Para volver a 0.5.0–0.10.0,
+inicia la versión anterior conservada con el perfil guardado; 0.5.0–0.9.0 no
+conocen los campos de 0.10 en `state.json` y pueden perder favoritos,
+organización, colecciones, estado de lectura y estadísticas al guardar. Guarda
+antes el perfil; `pronunciation.json` y los modelos quedan intactos. Guarda
+copias con regularidad; los datos no están cifrados.
 
 **Backup / Sauvegarde / Copia de seguridad:** Close the app / Fermez
 l’application / Cierra la aplicación → copy / copiez / copia `data\`

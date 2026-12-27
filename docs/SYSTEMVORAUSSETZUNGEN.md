@@ -21,18 +21,20 @@
 - Getestet mit einer NVIDIA GeForce RTX 2070 SUPER (Treiber 32.0.16.1714) auf
   Windows 10. Andere GPUs, virtuelle Maschinen und Remotedesktop wurden nicht
   geprüft.
-- Die Skalierung des Displays wird über logische Punkte berücksichtigt. Die
-  Testumgebung lief mit 100 % Skalierung (96 DPI); 125 %, 150 %, 175 % und
-  200 % sowie mehrere Monitore wurden **nicht** geprüft.
+- Die Skalierung des Displays wird über logische Punkte berücksichtigt.
+  100 %, 125 %, 150 %, 175 % und 200 % wurden in egui simuliert; auf realen
+  Windows-Monitoren wurde nur mit 100 % (96 DPI) getestet. Mehrere Monitore
+  sowie hohe Windows-DPI sind noch nicht abgenommen.
 
 ## Anzeige und Bedienung
 
 - Empfohlene Fenstergröße ab 1000 × 720 logischen Punkten (Startgröße); die
   minimale Fenstergröße beträgt 360 × 420 Punkte. Bei schmalen Fenstern wird die
   Inhaltsleiste eingeblendet statt angedockt.
-- Tastatur und Maus werden vorausgesetzt; Touch, Stift, Screenreader und
-  Sprachsteuerung wurden nicht geprüft (AccessKit ist in eframe aktiviert,
-  eine Screenreader-Prüfung mit NVDA/Narrator steht aber aus).
+- Tastatur und Maus werden vorausgesetzt; die Bedienung ist auch per Tastatur
+  möglich. Touch, Stift, Screenreader und Sprachsteuerung wurden nicht
+  geprüft (AccessKit ist in eframe aktiviert, ein echter Screenreader mit
+  NVDA/Narrator ist aber noch nicht abgenommen).
 
 ## Netzwerk und Offline-Betrieb
 

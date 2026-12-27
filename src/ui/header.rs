@@ -2,12 +2,14 @@
 
 use eframe::egui::{self, vec2, Align, Label, Layout, RichText, Spinner, Stroke, Ui};
 
-use crate::model::{Action, Preferences, ShortcutCommand};
+use crate::model::{Action, Preferences, ReadingMode, ShortcutCommand};
 use crate::platform::shortcuts::first_binding_label;
 use crate::platform::{I18n, Palette};
 use crate::tts::{Command as SpeechCommand, Playback, SpeechUi};
 
-use super::widgets::{icon_button, lerp_color, nav_button, with_alpha, Icon};
+use super::widgets::{
+    button_surface, icon_button, lerp_color, nav_button, paint_icon, restore_popup_focus, Icon,
+};
 use super::ChromeState;
 
 pub(crate) struct HeaderOutcome {
@@ -33,7 +35,13 @@ fn command_tooltip(
 /// Read-aloud controls in the reading header: start, pause/resume and stop.
 /// While the voice or audio is being prepared a spinner and status are shown
 /// and Stop stays enabled.
-fn voice_controls(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechUi, wide: bool) {
+fn voice_controls(
+    ui: &mut Ui,
+    state: &ChromeState<'_>,
+    speech: &mut SpeechUi,
+    wide: bool,
+    compact_chapter_timer: bool,
+) {
     let i18n = state.i18n;
     let palette = state.palette;
     // Compact controls also keep medium-width headers from overflowing.
@@ -172,7 +180,7 @@ fn voice_controls(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechUi, w
         }
     }
     if speech.playback != Playback::Idle {
-        sleep_timer_button(ui, state, speech, spacious);
+        sleep_timer_button(ui, state, speech, spacious, compact_chapter_timer);
     }
     if stop {
         speech.command = Some(SpeechCommand::Stop);
@@ -185,24 +193,40 @@ fn voice_controls(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechUi, w
 
 /// Sleep timer button: starts a timer, shows the remaining time and offers
 /// cancelling in a small popup. Compact icon form on narrow windows.
-fn sleep_timer_button(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechUi, wide: bool) {
+fn sleep_timer_button(
+    ui: &mut Ui,
+    state: &ChromeState<'_>,
+    speech: &mut SpeechUi,
+    wide: bool,
+    compact_chapter_timer: bool,
+) {
     let i18n = state.i18n;
     let palette = state.palette;
     let now = std::time::Instant::now();
-    let (time, accessible) = match speech.sleep_remaining(now) {
+    let chapter_sleep = speech.sleep_at_chapter_end;
+    let active = speech.sleep_deadline.is_some() || chapter_sleep;
+    let compact_chapter_icon = chapter_sleep && compact_chapter_timer;
+    let (label, accessible) = match speech.sleep_remaining(now) {
         Some(remaining) => {
             let secs = remaining.as_secs().min(99 * 60 + 59);
             let time = format!("{:02}:{:02}", secs / 60, secs % 60);
             let accessible = i18n.tr_args("header.sleep_remaining", &[("time", time.as_str())]);
             (Some(time), accessible)
         }
+        None if chapter_sleep => (
+            if compact_chapter_icon {
+                None
+            } else {
+                Some(i18n.tr("header.sleep_chapter_short"))
+            },
+            i18n.tr("header.sleep_chapter_active"),
+        ),
         None => (None, i18n.tr("header.sleep_timer")),
     };
-    let active = speech.sleep_deadline.is_some();
-    let resp = if let Some(time) = &time {
+    let resp = if let Some(label) = &label {
         let resp = ui.add(
             egui::Button::new(
-                RichText::new(time)
+                RichText::new(label)
                     .size(if wide { 12.5 } else { 11.5 })
                     .color(palette.text),
             )
@@ -221,6 +245,19 @@ fn sleep_timer_button(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechU
             );
         }
         resp.on_hover_text(&accessible)
+    } else if compact_chapter_icon {
+        // Icons-only selected state keeps the 360x420 header free of overlap.
+        let (rect, _) = ui.allocate_exact_size(vec2(26.0, 32.0), egui::Sense::hover());
+        let id = ui.make_persistent_id("header-sleep-chapter-compact");
+        let resp = ui
+            .interact(rect, id, egui::Sense::click())
+            .on_hover_text(&accessible);
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, true, accessible.clone())
+        });
+        button_surface(ui, palette, rect, &resp, true);
+        paint_icon(ui.painter(), rect, Icon::Timer, palette.accent);
+        resp
     } else if wide {
         let resp = ui.add(
             egui::Button::new(RichText::new(&accessible).size(12.5).color(palette.text))
@@ -262,6 +299,10 @@ fn sleep_timer_button(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechU
                 ui.close();
             }
         }
+        if ui.button(i18n.tr("header.sleep_chapter")).clicked() {
+            speech.start_sleep_chapter();
+            ui.close();
+        }
         if active {
             ui.separator();
             if ui.button(i18n.tr("header.sleep_cancel")).clicked() {
@@ -270,6 +311,12 @@ fn sleep_timer_button(ui: &mut Ui, state: &ChromeState<'_>, speech: &mut SpeechU
             }
         }
     });
+    let popup_id = resp.id.with("popup");
+    restore_popup_focus(
+        ui.ctx(),
+        resp.id,
+        egui::Popup::is_id_open(ui.ctx(), popup_id),
+    );
 }
 
 /// Fullscreen toggle painted like the header icon buttons: corner brackets
@@ -287,44 +334,8 @@ fn fullscreen_button(
         .interact(rect, id, egui::Sense::click())
         .on_hover_text(tip);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, name));
-    let hot = resp.hovered() || resp.has_focus();
-    let held = resp.is_pointer_button_down_on();
-    let t = ui
-        .ctx()
-        .animate_bool_with_time(resp.id.with("hover"), hot, 0.12);
+    let t = button_surface(ui, palette, rect, &resp, active);
     let painter = ui.painter();
-    let radius = egui::CornerRadius::same(8);
-    if active || held || t > 0.0 {
-        let fill = if active || held {
-            palette.selection
-        } else {
-            lerp_color(palette.panel, palette.selection, t)
-        };
-        painter.rect_filled(rect, radius, fill);
-    }
-    if active {
-        painter.rect_stroke(
-            rect.shrink(0.5),
-            radius,
-            Stroke::new(1.0, palette.accent),
-            egui::StrokeKind::Inside,
-        );
-    } else if t > 0.0 {
-        painter.rect_stroke(
-            rect.shrink(0.5),
-            radius,
-            Stroke::new(1.0, with_alpha(palette.accent, (t * 220.0) as u8)),
-            egui::StrokeKind::Inside,
-        );
-    }
-    if resp.has_focus() {
-        painter.rect_stroke(
-            rect.shrink(0.5),
-            radius,
-            Stroke::new(2.0, palette.accent),
-            egui::StrokeKind::Inside,
-        );
-    }
     let color = if active {
         palette.accent
     } else {
@@ -368,6 +379,9 @@ pub(crate) fn show_header(
         .frame(frame)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = if wide { 6.0 } else { 4.0 };
+            let available = ui.available_width();
+            let compact_chapter_timer = available < 388.0;
+            let show_chapter_nav = speech.playback == Playback::Idle || available >= 450.0;
             ui.horizontal(|ui| {
                 // Left group: library (always reachable), contents toggle, open.
                 let library_tip = command_tooltip(
@@ -475,11 +489,35 @@ pub(crate) fn show_header(
                     }
 
                     if reading.is_some() {
-                        voice_controls(ui, state, speech, wide);
+                        voice_controls(ui, state, speech, wide, compact_chapter_timer);
+                        if speech.playback == Playback::Idle {
+                            let enabled = state.prefs.reading_mode == ReadingMode::Scroll;
+                            let label = i18n.tr("settings.auto_scroll");
+                            let tip = if enabled {
+                                label.clone()
+                            } else {
+                                i18n.tr("header.scroll_mode_only")
+                            };
+                            let auto = ui.add_enabled_ui(enabled && !state.busy, |ui| {
+                                nav_button(
+                                    ui,
+                                    palette,
+                                    Icon::AutoScroll,
+                                    &label,
+                                    Some(enabled && state.prefs.auto_scroll),
+                                    &tip,
+                                )
+                            });
+                            if auto.inner.clicked() {
+                                let mut prefs = state.prefs.clone();
+                                prefs.auto_scroll = !prefs.auto_scroll;
+                                actions.push(Action::SetPreferences(prefs));
+                            }
+                        }
                     }
 
                     if let Some((index, chapter)) = reading {
-                        if index.chapters.len() > 1 {
+                        if index.chapters.len() > 1 && show_chapter_nav {
                             let chapter_button = if wide {
                                 vec2(32.0, 32.0)
                             } else {

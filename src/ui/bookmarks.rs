@@ -2,8 +2,8 @@
 
 use eframe::egui::{
     self, pos2, text::LayoutJob, vec2, Align, Align2, Button, CornerRadius, CursorIcon, Frame, Id,
-    Key, Label, Layout, Margin, Modal, Order, RichText, Sense, Stroke, StrokeKind, TextEdit, Ui,
-    WidgetInfo,
+    Key, Label, Layout, Margin, Modal, Order, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit,
+    Ui, UiBuilder, WidgetInfo,
 };
 
 use crate::model::{Action, BookIndex, ReadingPosition};
@@ -14,7 +14,7 @@ use crate::settings::{
     BOOKMARK_NAME_MAX,
 };
 
-use super::widgets::{body_font, lerp_color, primary_button, wrapped_label};
+use super::widgets::{body_font, icon_button, lerp_color, primary_button, wrapped_label, Icon};
 use super::{ChromeState, Phase};
 
 /// One bookmark of the current book with display data derived in [`Bookmarks::sync`].
@@ -105,6 +105,8 @@ pub(crate) struct Bookmarks {
     sidebar_dialog: Option<SidebarDialog>,
     /// Jump requested by the sidebar; returned by the next [`Self::show`].
     pending_jump: Option<ReadingPosition>,
+    /// Sidebar control focused before opening a rename/delete dialog.
+    pending_focus: Option<Id>,
 }
 
 impl Bookmarks {
@@ -118,6 +120,7 @@ impl Bookmarks {
             self.entries.clear();
             self.dirty = false;
             self.sidebar_dialog = None;
+            self.pending_focus = None;
             self.needs_load = true;
             self.dialog = None;
         }
@@ -181,6 +184,7 @@ impl Bookmarks {
             self.loaded_book = Some(index.id.clone());
             self.entries.clear();
             self.sidebar_dialog = None;
+            self.pending_focus = None;
             self.dirty = false;
             self.derived_state = None;
             self.needs_load = true;
@@ -305,6 +309,12 @@ impl Bookmarks {
             }
             let ctx = ui.ctx().clone();
             self.show_sidebar_modal(&ctx, state);
+            if !self.is_open() && ctx.memory(|memory| memory.top_modal_layer()).is_none() {
+                if let Some(target) = self.pending_focus.take() {
+                    ctx.memory_mut(|memory| memory.request_focus(target));
+                    ctx.request_repaint();
+                }
+            }
         }
         jump
     }
@@ -450,7 +460,8 @@ impl Bookmarks {
                 let name_label = i18n.tr("bookmark.name");
                 let input_id = Id::unique("bookmark-rename-input");
                 let mut save = false;
-                let mut cancel = false;
+                let mut cancel =
+                    ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape));
                 let modal = Modal::new(Id::unique("bookmark-rename-modal")).show(ctx, |ui| {
                     ui.set_width(width);
                     ui.heading(&title);
@@ -510,7 +521,8 @@ impl Bookmarks {
                     .find(|entry| entry.bookmark.position == position)
                     .map(|entry| entry.primary().to_owned());
                 let mut delete = false;
-                let mut cancel = false;
+                let mut cancel =
+                    ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape));
                 let modal = Modal::new(Id::unique("bookmark-delete-modal")).show(ctx, |ui| {
                     ui.set_width(width);
                     ui.heading(&title);
@@ -596,10 +608,19 @@ impl Bookmarks {
 
         let mut jump: Option<ReadingPosition> = None;
         let mut next_dialog: Option<SidebarDialog> = None;
+        let mut next_focus: Option<Id> = None;
         let jump_label = i18n.tr("bookmark.jump");
         let rename_label = i18n.tr("bookmark.rename");
         let delete_label = i18n.tr("bookmark.delete");
         let unavailable_label = i18n.tr("bookmark.unavailable");
+        let row_id_for = |ui: &Ui, position: &ReadingPosition| {
+            ui.make_persistent_id((
+                "bookmark-row",
+                position.chapter.as_str(),
+                position.block,
+                position.char_offset,
+            ))
+        };
 
         for (index, entry) in self.entries.iter().enumerate() {
             let position = entry.bookmark.position.clone();
@@ -614,7 +635,11 @@ impl Bookmarks {
             let hpad = 8.0_f32;
             let vpad = 5.0_f32;
             let full_w = ui.available_width().max(48.0);
-            let text_w = (full_w - 2.0 * hpad).max(24.0);
+            let action_size = 24.0_f32;
+            let action_gap = 4.0_f32;
+            let actions_w = 2.0 * action_size + action_gap;
+            let label_w = (full_w - actions_w - 4.0).max(24.0);
+            let text_w = (label_w - 2.0 * hpad).max(24.0);
 
             let mut title_job =
                 LayoutJob::simple(primary.clone(), font.clone(), palette.text, text_w);
@@ -630,7 +655,8 @@ impl Bookmarks {
             let mut sub_job = LayoutJob::simple(sub_text, font, palette.muted, text_w);
             sub_job.wrap.break_anywhere = true;
             let sub_galley = ui.fonts_mut(|fonts| fonts.layout_job(sub_job));
-            let has_sub = !sub_galley.job.text.is_empty();
+            let sub_label = sub_galley.job.text.clone();
+            let has_sub = !sub_label.is_empty();
             let title_size = title_galley.size();
             let row_h = (title_size.y
                 + if has_sub {
@@ -642,20 +668,19 @@ impl Bookmarks {
                 .max(40.0);
 
             let (_id, row_rect) = ui.allocate_space(vec2(full_w, row_h));
-            let row_id = ui.make_persistent_id((
-                "bookmark-row",
-                position.chapter.as_str(),
-                position.block,
-                position.char_offset,
-                index,
-            ));
+            let row_id = row_id_for(ui, &position);
+            let label_rect = Rect::from_min_size(row_rect.min, vec2(label_w, row_h));
             let resp = ui
-                .interact(row_rect, row_id, Sense::click())
+                .interact(label_rect, row_id, Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
             if resp.clicked() {
                 resp.request_focus();
             }
-            let accessible = primary.clone();
+            let accessible = if sub_label.is_empty() {
+                primary.clone()
+            } else {
+                format!("{primary} · {sub_label}")
+            };
             resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, accessible.clone()));
 
             let mut chosen: Option<RowAction> = None;
@@ -673,16 +698,59 @@ impl Bookmarks {
                     ui.close();
                 }
             });
+            let actions_y = row_rect.top() + ((row_h - action_size) * 0.5).max(0.0);
+            let actions_rect = Rect::from_min_max(
+                pos2(row_rect.right() - actions_w, actions_y),
+                pos2(row_rect.right(), actions_y + action_size),
+            );
+            let mut rename_clicked = false;
+            let mut delete_clicked = false;
+            ui.push_id(row_id, |ui| {
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .max_rect(actions_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = action_gap;
+                        let rename_tip = format!("{rename_label}: {primary}");
+                        rename_clicked = icon_button(
+                            ui,
+                            palette,
+                            Icon::Rename,
+                            &rename_label,
+                            &rename_tip,
+                            true,
+                            vec2(action_size, action_size),
+                        )
+                        .clicked();
+                        let delete_tip = format!("{delete_label}: {primary}");
+                        delete_clicked = icon_button(
+                            ui,
+                            palette,
+                            Icon::Delete,
+                            &delete_label,
+                            &delete_tip,
+                            true,
+                            vec2(action_size, action_size),
+                        )
+                        .clicked();
+                    },
+                );
+            });
 
             let activate = resp.double_clicked()
                 || (resp.has_focus()
                     && ui.input(|input| {
                         input.key_pressed(Key::Enter) || input.key_pressed(Key::Space)
                     }));
-            let action = chosen.or(activate.then_some(RowAction::Jump));
+            let action = chosen
+                .or(rename_clicked.then_some(RowAction::Rename))
+                .or(delete_clicked.then_some(RowAction::Delete))
+                .or(activate.then_some(RowAction::Jump));
             match action {
                 Some(RowAction::Jump) => jump = Some(position.clone()),
                 Some(RowAction::Rename) => {
+                    next_focus = Some(row_id);
                     next_dialog = Some(SidebarDialog::Rename {
                         position: position.clone(),
                         text: entry.bookmark.name.clone().unwrap_or_default(),
@@ -690,6 +758,13 @@ impl Bookmarks {
                     });
                 }
                 Some(RowAction::Delete) => {
+                    let fallback = self
+                        .entries
+                        .get(index + 1)
+                        .or_else(|| index.checked_sub(1).and_then(|prev| self.entries.get(prev)))
+                        .map(|entry| row_id_for(ui, &entry.bookmark.position))
+                        .unwrap_or_else(|| Id::unique(("sidebar-tab-button", "bookmarks")));
+                    next_focus = Some(fallback);
                     next_dialog = Some(SidebarDialog::Delete {
                         position: position.clone(),
                     });
@@ -713,7 +788,7 @@ impl Bookmarks {
                 let painter = ui.painter();
                 if hover_t > 0.0 {
                     painter.rect_filled(
-                        row_rect,
+                        label_rect,
                         radius,
                         lerp_color(palette.panel, palette.panel_alt, hover_t),
                     );
@@ -726,7 +801,7 @@ impl Bookmarks {
                 }
                 if resp.has_focus() {
                     painter.rect_stroke(
-                        row_rect.shrink(0.5),
+                        label_rect.shrink(0.5),
                         radius,
                         Stroke::new(1.5, palette.accent),
                         StrokeKind::Inside,
@@ -741,6 +816,9 @@ impl Bookmarks {
                 actions.push(Action::CloseSidebar);
             }
             ui.ctx().request_repaint();
+        }
+        if let Some(focus) = next_focus {
+            self.pending_focus = Some(focus);
         }
         if next_dialog.is_some() {
             self.sidebar_dialog = next_dialog;

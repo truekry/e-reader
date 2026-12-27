@@ -261,6 +261,8 @@ pub struct ReaderApp {
     speech: Option<speech::Session>,
     speech_seq: u64,
     pending_speech: Option<speech::PendingSpeech>,
+    /// Paused at the last sentence instead of switching chapters; resume starts the next one.
+    paused_at_chapter_end: bool,
     /// Last heard or saved reading position held until the view stops following speech.
     position_override: Option<ReadingPosition>,
     /// A manual in-chapter jump or scroll during read-aloud must not be undone by the highlight.
@@ -290,6 +292,8 @@ pub struct ReaderApp {
     persist_locked: bool,
     recovery_error: Option<ReaderError>,
     last_focus: bool,
+    /// Return keyboard focus to the document once it is interactive again.
+    focus_document_pending: bool,
     /// Last raw system theme reported by the windowing backend, so only actual
     /// changes override the registry check.
     last_raw_theme: Option<egui::Theme>,
@@ -351,6 +355,7 @@ impl ReaderApp {
             speech: None,
             speech_seq: 0,
             pending_speech: None,
+            paused_at_chapter_end: false,
             position_override: None,
             speech_manual: false,
             reader: ReaderView::new(),
@@ -374,6 +379,7 @@ impl ReaderApp {
             persist_locked: false,
             recovery_error: None,
             last_focus: false,
+            focus_document_pending: false,
             last_raw_theme: None,
         };
         if app.storage.read_only() {
@@ -597,6 +603,9 @@ impl ReaderApp {
     fn apply_preferences_with(&mut self, prefs: Preferences, from_ui: bool) {
         let mut clean = prefs;
         clean.sanitize();
+        if self.speech.is_some() || self.pending_speech.is_some() {
+            clean.auto_scroll = false;
+        }
         let book_id = self.view.book.as_ref().map(|book| book.index.id.clone());
         let old_language = self.data.preferences.language;
         let old_volume = self.data.preferences.volume;
@@ -695,7 +704,14 @@ impl ReaderApp {
 
     fn adjust_volume(&mut self, delta: i32) {
         let mut prefs = self.current_preferences();
-        prefs.volume = (prefs.volume as i32 + delta).clamp(0, 100) as u32;
+        if self.view.book.is_some()
+            && prefs.auto_scroll
+            && prefs.reading_mode == crate::model::ReadingMode::Scroll
+        {
+            prefs.auto_scroll_speed += delta as f32;
+        } else {
+            prefs.volume = (prefs.volume as i32 + delta).clamp(0, 100) as u32;
+        }
         prefs.sanitize();
         if prefs != self.current_preferences() {
             self.apply_preferences(prefs);
@@ -1237,7 +1253,11 @@ impl ReaderApp {
             self.chapter_seq += 1;
             self.view.pending_chapter = None;
             self.position_override = None;
-            if self.speech.as_ref().is_some_and(|session| !session.preview) {
+            if self.paused_at_chapter_end {
+                // A deliberate jump cancels the chapter-end pause without moving the reading position.
+                self.speech_manual = true;
+                self.stop_speech();
+            } else if self.speech.as_ref().is_some_and(|session| !session.preview) {
                 // Respect a deliberate jump while read-aloud keeps marking
                 // sentences; only the hearing position keeps advancing.
                 self.speech_manual = true;
@@ -1282,6 +1302,7 @@ impl ReaderApp {
             Action::NextMatch => self.chrome.search.step(true),
             Action::PreviousMatch => self.chrome.search.step(false),
             Action::Library => {
+                self.focus_document_pending = false;
                 if self.fullscreen.active() {
                     self.fullscreen.toggle(&self.ctx);
                 }
@@ -1331,6 +1352,9 @@ impl ReaderApp {
                     let mut prefs = self.current_preferences();
                     prefs.sidebar_open = false;
                     self.apply_preferences(prefs);
+                }
+                if self.view.book.is_some() {
+                    self.focus_document_pending = true;
                 }
             }
             Action::SetSidebarWidth(width) => {
@@ -1383,11 +1407,16 @@ impl ReaderApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let search_open = self.chrome.search.is_open();
+        let search_input = search_open && ctx.text_edit_focused();
         if self.editor.is_some()
             || self.chrome.settings_open()
             || self.dialog_in_flight
             || self.library_busy
-            || (ctx.text_edit_focused() && !self.chrome.tools_open())
+            || egui::Popup::is_any_open(ctx)
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+            || (self.chrome.tools_open() && !search_open)
+            || (ctx.text_edit_focused() && !search_input)
             || self.shelf.editing()
             || self.library_error.is_some()
             || self.nav.note_open()
@@ -1456,6 +1485,8 @@ impl eframe::App for ReaderApp {
         self.update_system_theme(&ctx);
         self.sync_bookmarks();
         let search_was_open = self.chrome.search.is_open();
+        let tools_were_open = self.chrome.tools_open();
+        let dialog_was_open = self.editor.is_some() || self.chrome.settings_open();
         let mut restore_focus = false;
         if self.editor.is_none()
             && !self.chrome.settings_open()
@@ -1478,9 +1509,13 @@ impl eframe::App for ReaderApp {
             } else if self.chrome.tools_open() {
                 self.chrome.close_tools();
                 ctx.memory_mut(|m| m.stop_text_input());
+                restore_focus = true;
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             } else if self.reader.selection.take().is_some() {
+                restore_focus = true;
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            } else if ctx.memory(|m| m.top_modal_layer().is_some()) {
+                // The topmost modal consumes Escape and closes itself.
             }
         }
         self.handle_shortcuts(&ctx);
@@ -1509,6 +1544,8 @@ impl eframe::App for ReaderApp {
             let display_prefs = self.current_preferences();
             let overlay_open =
                 self.nav.note_open() || self.nav.dialog_open() || self.reader.zoom.is_some();
+            let input_dialog_open =
+                self.chrome.tools_open() || ctx.memory(|m| m.top_modal_layer().is_some());
             // While read-aloud is starting but has not marked its first
             // sentence yet, auto-scroll must not request an automatic chapter
             // change that would abort the loading speech session.
@@ -1516,6 +1553,7 @@ impl eframe::App for ReaderApp {
                 || (self.speech.as_ref().is_some_and(|session| !session.preview)
                     && self.reader.marked_sentence().is_none());
             let pause_auto_scroll = overlay_open
+                || input_dialog_open
                 || speech_loading
                 || self.view.pending_chapter.is_some()
                 || self.view.opening.is_some();
@@ -1529,6 +1567,7 @@ impl eframe::App for ReaderApp {
                 view,
                 notice,
                 toc_pin,
+                focus_document_pending,
                 ..
             } = self;
 
@@ -1568,6 +1607,7 @@ impl eframe::App for ReaderApp {
                 active_toc: active_toc.as_deref(),
             };
             let mut edit = false;
+            let mut document_drawn = false;
             let mut menu = Vec::new();
             // Custom book colours only affect the reading surface; the chrome
             // keeps the theme palette.
@@ -1588,9 +1628,10 @@ impl eframe::App for ReaderApp {
                                 has_next: bool,
                                 input_enabled: bool|
              -> ReaderOutput {
-                let show_input = input_enabled && !overlay_open;
+                let show_input = input_enabled && !overlay_open && !input_dialog_open;
                 if show_input && !busy {
                     edit = chapter::gesture(ui, i18n, reader, &mut menu);
+                    document_drawn = true;
                 }
                 reader.show(
                     ui,
@@ -1610,6 +1651,13 @@ impl eframe::App for ReaderApp {
                     chrome.show(ui, state, &mut callback)
                 })
                 .inner;
+            // egui drops focus when the document is absent during a chapter load.
+            if busy && ctx.memory(|m| m.has_focus(chapter::document_id())) {
+                *focus_document_pending = true;
+            } else if *focus_document_pending && document_drawn && view.book.is_some() {
+                ctx.memory_mut(|m| m.request_focus(chapter::document_id()));
+                *focus_document_pending = false;
+            }
             if chrome.search.is_open() && chrome.search.highlight != self.reader.search_rect {
                 chrome.search.highlight = self.reader.search_rect;
                 ctx.request_repaint();
@@ -1640,25 +1688,40 @@ impl eframe::App for ReaderApp {
             }
             actions
         };
-        if restore_focus && self.view.book.is_some() {
-            ctx.memory_mut(|m| m.request_focus(chapter::document_id()));
+        if dialog_was_open && self.editor.is_none() && !self.chrome.settings_open() {
+            restore_focus = true;
+        }
+        if tools_were_open && !self.chrome.tools_open() {
+            restore_focus = true;
         }
 
         if !self.speech_manual
             && self.speech.as_ref().is_some_and(|session| !session.preview)
             && !self.reader.follows_speech()
         {
-            self.speech_manual = true;
-            self.position_override = None;
+            if self.paused_at_chapter_end {
+                // Manual scrolling while paused at the chapter end drops the pending jump.
+                self.speech_manual = true;
+                self.position_override = None;
+                self.stop_speech();
+            } else {
+                self.speech_manual = true;
+                self.position_override = None;
+            }
         }
 
         // Escape leaves fullscreen after popups, dialogs and settings had their turn.
         if self.fullscreen.active()
             && self.editor.is_none()
             && !self.chrome.settings_open()
+            && ctx.memory(|m| m.top_modal_layer().is_none())
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             self.fullscreen.toggle(&ctx);
+            restore_focus = true;
+        }
+        if restore_focus && self.view.book.is_some() {
+            ctx.memory_mut(|m| m.request_focus(chapter::document_id()));
         }
 
         if !self.fullscreen.active() {
@@ -2159,12 +2222,18 @@ mod tests {
         frame: &mut eframe::Frame,
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
+        render_test_output_sized(app, frame, egui::vec2(900., 300.), events)
+    }
+
+    fn render_test_output_sized(
+        app: &mut ReaderApp,
+        frame: &mut eframe::Frame,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
         use eframe::App;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(900., 300.),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,
             ..Default::default()
         };
@@ -2184,6 +2253,7 @@ mod tests {
         value: Option<String>,
         names: Vec<String>,
         role: eframe::egui::accesskit::Role,
+        focused: bool,
         rect: Option<egui::Rect>,
     }
 
@@ -2197,7 +2267,7 @@ mod tests {
         update
             .nodes
             .iter()
-            .map(|(_, node)| {
+            .map(|(id, node)| {
                 let mut names: Vec<String> = node
                     .label()
                     .into_iter()
@@ -2220,6 +2290,7 @@ mod tests {
                     value: node.value().map(str::to_owned),
                     names,
                     role: node.role(),
+                    focused: update.focus == *id,
                     rect: node.bounds().map(|b| {
                         egui::Rect::from_min_max(
                             egui::pos2((b.x0 / ppp) as f32, (b.y0 / ppp) as f32),
@@ -2237,11 +2308,22 @@ mod tests {
         pos: egui::Pos2,
         button: egui::PointerButton,
     ) {
-        let _ = render_test_output(app, frame, vec![egui::Event::PointerMoved(pos)]);
+        click_test_at_sized(app, frame, egui::vec2(900., 300.), pos, button);
+    }
+
+    fn click_test_at_sized(
+        app: &mut ReaderApp,
+        frame: &mut eframe::Frame,
+        size: egui::Vec2,
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+    ) {
+        let _ = render_test_output_sized(app, frame, size, vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
-            let _ = render_test_output(
+            let _ = render_test_output_sized(
                 app,
                 frame,
+                size,
                 vec![egui::Event::PointerButton {
                     pos,
                     button,
@@ -2252,25 +2334,48 @@ mod tests {
         }
     }
 
+    fn key_event(key: egui::Key, modifiers: egui::Modifiers, pressed: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        }
+    }
+
     fn key_test(
         app: &mut ReaderApp,
         frame: &mut eframe::Frame,
         key: egui::Key,
         modifiers: egui::Modifiers,
     ) {
+        key_test_sized(app, frame, egui::vec2(900., 300.), key, modifiers);
+    }
+
+    fn key_test_sized(
+        app: &mut ReaderApp,
+        frame: &mut eframe::Frame,
+        size: egui::Vec2,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
         for pressed in [true, false] {
-            render_test_frame(
+            let _ = render_test_output_sized(
                 app,
                 frame,
-                vec![egui::Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed,
-                    repeat: false,
-                    modifiers,
-                }],
+                size,
+                vec![key_event(key, modifiers, pressed)],
             );
         }
+    }
+
+    fn open_fixture(app: &mut ReaderApp, frame: &mut eframe::Frame) {
+        let path = PathBuf::from("tests/fixtures/epub2_nested.epub");
+        let book = EpubBook::open(&path).unwrap();
+        app.finish_open(path, open_book_worker(book, &app.data.positions).unwrap());
+        render_test_frame(app, frame, Vec::new());
+        render_test_frame(app, frame, Vec::new());
     }
 
     fn settle_library(app: &mut ReaderApp) {
@@ -2294,6 +2399,35 @@ mod tests {
             assert!(Instant::now() < deadline, "chapter load timed out");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn document_selection_works_after_a_slow_chapter_change() {
+        let (mut app, root, mut frame) = test_app("chapter-focus");
+        open_fixture(&mut app, &mut frame);
+        app.ctx
+            .memory_mut(|m| m.request_focus(chapter::document_id()));
+        app.view.pending_chapter = Some(ChapterRequest {
+            index: 1,
+            start: StartPosition::ChapterStart,
+        });
+        for _ in 0..3 {
+            render_test_frame(&mut app, &mut frame, vec![]);
+        }
+        app.finish_chapter(ChapterLoad {
+            chapter_idx: 1,
+            start: StartPosition::ChapterStart,
+            chapter: load_chapter_worker(&app.view.book.as_ref().unwrap().book, 1).unwrap(),
+        });
+        render_test_frame(&mut app, &mut frame, vec![]);
+        key_test(&mut app, &mut frame, egui::Key::A, egui::Modifiers::CTRL);
+        assert!(app
+            .reader
+            .selected_text()
+            .unwrap()
+            .contains("EPUB2-ZIELSATZ-KAPITEL-2"));
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -3524,6 +3658,631 @@ mod tests {
         assert!(!paused.auto_scroll);
         assert_eq!(paused.auto_scroll_speed, 77.0);
         assert_eq!(paused.font_size, 32.0);
+    }
+
+    #[test]
+    fn reader_document_tab_shift_f10_menu_blocks_shortcuts_and_escape_in_fullscreen() {
+        use eframe::egui::accesskit::Role;
+        use egui::{Key, Modifiers};
+        let (mut app, root, mut frame) = test_app("reader-menu");
+        app.ctx.enable_accesskit();
+        open_fixture(&mut app, &mut frame);
+
+        let mut reached = app.ctx.memory(|m| m.has_focus(chapter::document_id()));
+        for _ in 0..80 {
+            if reached {
+                break;
+            }
+            key_test(&mut app, &mut frame, Key::Tab, Modifiers::NONE);
+            reached = app.ctx.memory(|m| m.has_focus(chapter::document_id()));
+        }
+        assert!(reached, "reader document must be reachable via Tab");
+
+        key_test(&mut app, &mut frame, Key::F11, Modifiers::NONE);
+        assert!(app.fullscreen.active());
+        key_test(&mut app, &mut frame, Key::G, Modifiers::CTRL);
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(
+            app.nav.dialog_open(),
+            "go-to dialog opens by keyboard in fullscreen"
+        );
+        key_test(&mut app, &mut frame, Key::Escape, Modifiers::NONE);
+        assert!(!app.nav.dialog_open());
+        assert!(app.fullscreen.active());
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        key_test(&mut app, &mut frame, Key::F10, Modifiers::SHIFT);
+        assert!(
+            egui::Popup::is_any_open(&app.ctx),
+            "Shift+F10 opens the chapter menu"
+        );
+        let output = render_test_output(&mut app, &mut frame, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        let focused = nodes
+            .iter()
+            .find(|node| node.focused)
+            .expect("focused menu item");
+        assert_eq!(focused.role, Role::Button);
+        assert_eq!(
+            focused.label.as_deref(),
+            Some(app.i18n.tr("search.open").as_str()),
+            "the chapter menu must open for the focused document"
+        );
+
+        let id = app.view.book.as_ref().unwrap().index.id.clone();
+        let chapter = app.view.book.as_ref().unwrap().chapter_idx;
+        for (key, modifiers) in [
+            (Key::L, Modifiers::CTRL),
+            (Key::B, Modifiers::CTRL),
+            (Key::F, Modifiers::CTRL),
+            (Key::G, Modifiers::CTRL),
+            (Key::F11, Modifiers::NONE),
+            (Key::ArrowRight, Modifiers::ALT),
+        ] {
+            key_test(&mut app, &mut frame, key, modifiers);
+            let book = app.view.book.as_ref().expect("book stays open");
+            assert_eq!(book.index.id, id);
+            assert_eq!(book.chapter_idx, chapter);
+            assert!(!app.chrome.search.is_open());
+            assert!(!app.chrome.bookmarks.is_open());
+            assert!(!app.nav.dialog_open());
+            assert!(app.fullscreen.active());
+            assert!(
+                egui::Popup::is_any_open(&app.ctx),
+                "menu stays open after {key:?}"
+            );
+        }
+
+        key_test(&mut app, &mut frame, Key::Escape, Modifiers::NONE);
+        assert!(!egui::Popup::is_any_open(&app.ctx));
+        assert!(app.fullscreen.active(), "closing the menu keeps fullscreen");
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        key_test(&mut app, &mut frame, Key::Escape, Modifiers::NONE);
+        assert!(!app.fullscreen.active(), "Escape leaves fullscreen");
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        key_test(&mut app, &mut frame, Key::F11, Modifiers::NONE);
+        assert!(app.fullscreen.active());
+        key_test(&mut app, &mut frame, Key::F11, Modifiers::NONE);
+        assert!(!app.fullscreen.active(), "F11 leaves fullscreen");
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        key_test(&mut app, &mut frame, Key::Menu, Modifiers::NONE);
+        assert!(
+            egui::Popup::is_any_open(&app.ctx),
+            "Menu key opens the chapter menu"
+        );
+        key_test(&mut app, &mut frame, Key::Escape, Modifiers::NONE);
+        assert!(!egui::Popup::is_any_open(&app.ctx));
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn timer_menu_and_settings_block_shortcuts_and_restore_their_own_focus() {
+        use eframe::egui::accesskit::Role;
+        use egui::{Key, Modifiers};
+        let (mut app, root, mut frame) = test_app("timer-menu");
+        app.ctx.enable_accesskit();
+        open_fixture(&mut app, &mut frame);
+        app.chrome.speech.playback = crate::tts::Playback::Playing;
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        let timer_label = app.i18n.tr("header.sleep_timer");
+        let mut reached_timer = false;
+        for _ in 0..40 {
+            let output = render_test_output(&mut app, &mut frame, Vec::new());
+            let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+            if nodes.iter().any(|node| {
+                node.focused
+                    && node.role == Role::Button
+                    && node.label.as_deref() == Some(timer_label.as_str())
+            }) {
+                reached_timer = true;
+                break;
+            }
+            key_test(&mut app, &mut frame, Key::Tab, Modifiers::NONE);
+        }
+        assert!(reached_timer, "Tab reaches the sleep timer button");
+        key_test(&mut app, &mut frame, Key::Enter, Modifiers::NONE);
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(egui::Popup::is_any_open(&app.ctx), "timer menu opens");
+
+        let chapter = app.view.book.as_ref().unwrap().chapter_idx;
+        for (key, modifiers) in [
+            (Key::L, Modifiers::CTRL),
+            (Key::B, Modifiers::CTRL),
+            (Key::F, Modifiers::CTRL),
+            (Key::G, Modifiers::CTRL),
+            (Key::F11, Modifiers::NONE),
+            (Key::ArrowRight, Modifiers::ALT),
+        ] {
+            key_test(&mut app, &mut frame, key, modifiers);
+            assert!(app.view.book.is_some());
+            assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, chapter);
+            assert!(!app.chrome.search.is_open());
+            assert!(!app.chrome.bookmarks.is_open());
+            assert!(!app.nav.dialog_open());
+            assert!(!app.fullscreen.active());
+            assert!(egui::Popup::is_any_open(&app.ctx));
+        }
+        key_test(&mut app, &mut frame, Key::Tab, Modifiers::NONE);
+        key_test(&mut app, &mut frame, Key::Escape, Modifiers::NONE);
+        assert!(!egui::Popup::is_any_open(&app.ctx));
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        let output = render_test_output(&mut app, &mut frame, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        assert!(
+            nodes.iter().any(|node| {
+                node.focused
+                    && node.role == Role::Button
+                    && node.label.as_deref() == Some(timer_label.as_str())
+            }),
+            "Escape closes the timer menu and restores timer focus, not document focus"
+        );
+        assert!(!app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        app.chrome.open_settings();
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(app.chrome.settings_open());
+        for (key, modifiers) in [
+            (Key::L, Modifiers::CTRL),
+            (Key::B, Modifiers::CTRL),
+            (Key::F, Modifiers::CTRL),
+            (Key::G, Modifiers::CTRL),
+            (Key::F11, Modifiers::NONE),
+            (Key::ArrowRight, Modifiers::ALT),
+        ] {
+            key_test(&mut app, &mut frame, key, modifiers);
+            assert!(app.view.book.is_some());
+            assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, chapter);
+            assert!(!app.chrome.search.is_open());
+            assert!(!app.chrome.bookmarks.is_open());
+            assert!(!app.nav.dialog_open());
+            assert!(!app.fullscreen.active());
+            assert!(app.chrome.settings_open());
+        }
+        key_test(&mut app, &mut frame, Key::Escape, Modifiers::NONE);
+        assert!(!app.chrome.settings_open());
+        for _ in 0..3 {
+            render_test_frame(&mut app, &mut frame, Vec::new());
+        }
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn focused_bookmark_input_blocks_shortcuts_and_dialog_disables_reader_input() {
+        use eframe::egui::accesskit::Role;
+        use egui::{Key, Modifiers};
+        let (mut app, root, mut frame) = test_app("bookmark-input");
+        app.ctx.enable_accesskit();
+        open_fixture(&mut app, &mut frame);
+        key_test(&mut app, &mut frame, Key::B, Modifiers::CTRL);
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(app.chrome.bookmarks.is_open());
+        let _ = render_test_output(
+            &mut app,
+            &mut frame,
+            vec![egui::Event::Text("Merken".into())],
+        );
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        let output = render_test_output(&mut app, &mut frame, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.value.as_deref() == Some("Merken")),
+            "bookmark name field holds the typed text: {nodes:?}"
+        );
+        assert!(
+            !nodes.iter().any(|node| node.role == Role::Document),
+            "reader document is not interactive behind the dialog"
+        );
+
+        let chapter = app.view.book.as_ref().unwrap().chapter_idx;
+        key_test(&mut app, &mut frame, Key::F10, Modifiers::SHIFT);
+        assert!(
+            !egui::Popup::is_any_open(&app.ctx),
+            "no chapter menu behind the dialog"
+        );
+        for (key, modifiers) in [
+            (Key::L, Modifiers::CTRL),
+            (Key::B, Modifiers::CTRL),
+            (Key::F, Modifiers::CTRL),
+            (Key::G, Modifiers::CTRL),
+            (Key::F11, Modifiers::NONE),
+            (Key::ArrowRight, Modifiers::ALT),
+        ] {
+            key_test(&mut app, &mut frame, key, modifiers);
+            assert!(app.view.book.is_some());
+            assert_eq!(app.view.book.as_ref().unwrap().chapter_idx, chapter);
+            assert!(!app.chrome.search.is_open());
+            assert!(!app.nav.dialog_open());
+            assert!(!app.fullscreen.active());
+            assert!(app.chrome.bookmarks.is_open());
+        }
+        let output = render_test_output(&mut app, &mut frame, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.value.as_deref() == Some("Merken")),
+            "blocked shortcuts keep the typed bookmark name"
+        );
+        key_test(&mut app, &mut frame, Key::Escape, Modifiers::NONE);
+        assert!(!app.chrome.bookmarks.is_open());
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        // A GoTo dialog also disables the document until Escape closes it.
+        key_test(&mut app, &mut frame, Key::G, Modifiers::CTRL);
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(app.nav.dialog_open());
+        app.ctx
+            .memory_mut(|m| m.request_focus(chapter::document_id()));
+        key_test(&mut app, &mut frame, Key::F10, Modifiers::SHIFT);
+        assert!(!egui::Popup::is_any_open(&app.ctx));
+        assert!(app.nav.dialog_open());
+        key_test(&mut app, &mut frame, Key::Escape, Modifiers::NONE);
+        assert!(!app.nav.dialog_open());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bookmark_add_and_overlay_sidebar_close_restore_document_focus() {
+        use eframe::egui::accesskit::Role;
+        use egui::{Key, Modifiers};
+        let (mut app, root, mut frame) = test_app("dialog-focus");
+        app.ctx.enable_accesskit();
+        open_fixture(&mut app, &mut frame);
+        let wide = egui::vec2(1000., 700.);
+        for _ in 0..2 {
+            let _ = render_test_output_sized(&mut app, &mut frame, wide, Vec::new());
+        }
+
+        // Bookmark add dialog confirmed with Enter returns focus to the document.
+        key_test_sized(&mut app, &mut frame, wide, Key::B, Modifiers::CTRL);
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(app.chrome.bookmarks.is_open());
+        let _ = render_test_output_sized(
+            &mut app,
+            &mut frame,
+            wide,
+            vec![egui::Event::Text("Merken".into())],
+        );
+        key_test_sized(&mut app, &mut frame, wide, Key::Enter, Modifiers::NONE);
+        assert!(!app.chrome.bookmarks.is_open());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        // Closing the bookmark add dialog with its button also returns focus.
+        key_test_sized(&mut app, &mut frame, wide, Key::B, Modifiers::CTRL);
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(app.chrome.bookmarks.is_open());
+        let close_label = app.i18n.tr("bookmark.close");
+        let output = render_test_output_sized(&mut app, &mut frame, wide, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        let close = nodes
+            .iter()
+            .find(|node| {
+                node.role == Role::Button
+                    && node.label.as_deref() == Some(close_label.as_str())
+                    && node.rect.is_some_and(|rect| rect.top() > 40.)
+            })
+            .and_then(|node| node.rect)
+            .expect("bookmark close button");
+        click_test_at_sized(
+            &mut app,
+            &mut frame,
+            wide,
+            close.center(),
+            egui::PointerButton::Primary,
+        );
+        assert!(!app.chrome.bookmarks.is_open());
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        // Overlay sidebar: Escape, close button, scrim click and choosing a TOC
+        // entry all return focus to the document.
+        let size = egui::vec2(640., 700.);
+        app.data.preferences.sidebar_open = true;
+        for _ in 0..3 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        assert!(app.sidebar_is_overlay());
+        key_test_sized(&mut app, &mut frame, size, Key::Escape, Modifiers::NONE);
+        assert!(!app.data.preferences.sidebar_open);
+        for _ in 0..2 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        app.data.preferences.sidebar_open = true;
+        for _ in 0..3 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        let close_label = app.i18n.tr("toc.close");
+        let output = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        let close = nodes
+            .iter()
+            .find(|node| {
+                node.role == Role::Button
+                    && node.label.as_deref() == Some(close_label.as_str())
+                    && node.rect.is_some()
+            })
+            .and_then(|node| node.rect)
+            .expect("overlay close button");
+        click_test_at_sized(
+            &mut app,
+            &mut frame,
+            size,
+            close.center(),
+            egui::PointerButton::Primary,
+        );
+        assert!(!app.data.preferences.sidebar_open);
+        for _ in 0..2 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        app.data.preferences.sidebar_open = true;
+        for _ in 0..3 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        click_test_at_sized(
+            &mut app,
+            &mut frame,
+            size,
+            egui::pos2(600., 400.),
+            egui::PointerButton::Primary,
+        );
+        assert!(!app.data.preferences.sidebar_open);
+        for _ in 0..2 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        app.data.preferences.sidebar_open = true;
+        for _ in 0..3 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        // Initial focus is the close button; three tabs reach the first TOC row.
+        for _ in 0..3 {
+            key_test_sized(&mut app, &mut frame, size, Key::Tab, Modifiers::NONE);
+        }
+        key_test_sized(&mut app, &mut frame, size, Key::Enter, Modifiers::NONE);
+        assert!(!app.data.preferences.sidebar_open);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.view.pending_chapter.is_some() {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+            assert!(Instant::now() < deadline, "chapter load timed out");
+        }
+        for _ in 0..2 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        assert!(
+            app.ctx.memory(|m| m.has_focus(chapter::document_id())),
+            "TOC choice returns focus to the loaded document"
+        );
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn settings_close_button_and_combo_escape_return_focus() {
+        use eframe::egui::accesskit::Role;
+        use egui::{Key, Modifiers};
+        let size = egui::vec2(1000., 720.);
+        let (mut app, root, mut frame) = test_app("settings-focus");
+        app.ctx.enable_accesskit();
+        open_fixture(&mut app, &mut frame);
+        app.chrome.open_settings();
+        for _ in 0..3 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        let back_label = app.i18n.tr("settings.back");
+        let output = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        let back = nodes
+            .iter()
+            .find(|node| {
+                node.role == Role::Button
+                    && node.label.as_deref() == Some(back_label.as_str())
+                    && node.rect.is_some()
+            })
+            .and_then(|node| node.rect)
+            .expect("settings back button");
+        click_test_at_sized(
+            &mut app,
+            &mut frame,
+            size,
+            back.center(),
+            egui::PointerButton::Primary,
+        );
+        assert!(!app.chrome.settings_open());
+        for _ in 0..3 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+
+        app.chrome.open_settings();
+        for _ in 0..3 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        let typography_label = app.i18n.tr("settings.typography");
+        let output = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        let tab = nodes
+            .iter()
+            .find(|node| {
+                node.role == Role::Button
+                    && node.label.as_deref() == Some(typography_label.as_str())
+                    && node.rect.is_some()
+            })
+            .and_then(|node| node.rect)
+            .expect("typography settings tab");
+        click_test_at_sized(
+            &mut app,
+            &mut frame,
+            size,
+            tab.center(),
+            egui::PointerButton::Primary,
+        );
+        for _ in 0..3 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        let mut reached_combo = false;
+        for _ in 0..40 {
+            let output = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+            let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+            if nodes
+                .iter()
+                .any(|node| node.focused && node.role == Role::ComboBox)
+            {
+                reached_combo = true;
+                break;
+            }
+            key_test_sized(&mut app, &mut frame, size, Key::Tab, Modifiers::NONE);
+        }
+        assert!(reached_combo, "Tab reaches the reading font combo box");
+        key_test_sized(&mut app, &mut frame, size, Key::Enter, Modifiers::NONE);
+        for _ in 0..2 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        assert!(egui::Popup::is_any_open(&app.ctx), "combo popup opens");
+        key_test_sized(&mut app, &mut frame, size, Key::Tab, Modifiers::NONE);
+        key_test_sized(&mut app, &mut frame, size, Key::Escape, Modifiers::NONE);
+        assert!(
+            app.chrome.settings_open(),
+            "Escape closes only the combo popup"
+        );
+        assert!(!egui::Popup::is_any_open(&app.ctx));
+        let output = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.focused && node.role == Role::ComboBox),
+            "focus returns to the combo box trigger"
+        );
+        key_test_sized(&mut app, &mut frame, size, Key::Escape, Modifiers::NONE);
+        assert!(!app.chrome.settings_open());
+        for _ in 0..3 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        assert!(app.ctx.memory(|m| m.has_focus(chapter::document_id())));
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shelf_context_menu_and_modal_block_global_shortcuts() {
+        use eframe::egui::accesskit::Role;
+        use egui::{Key, Modifiers};
+        let size = egui::vec2(1000., 700.);
+        let (mut app, root, mut frame) = test_app("shelf-menu");
+        app.ctx.enable_accesskit();
+        app.i18n = I18n::load(crate::model::LanguagePref::En, crate::model::Language::En);
+        app.refresh_shelf(vec![PathBuf::from("tests/fixtures/epub2_nested.epub")]);
+        settle_library(&mut app);
+        assert!(!app.entries.is_empty());
+        let title = app.entries[0].title.clone();
+        for _ in 0..3 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+
+        let mut focused_card = false;
+        for _ in 0..80 {
+            let output = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+            let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+            if nodes.iter().any(|node| {
+                node.focused
+                    && node.role == Role::Button
+                    && node
+                        .label
+                        .as_deref()
+                        .is_some_and(|label| label.contains(&title))
+            }) {
+                focused_card = true;
+                break;
+            }
+            key_test_sized(&mut app, &mut frame, size, Key::Tab, Modifiers::NONE);
+        }
+        assert!(focused_card, "shelf card must be reachable via Tab");
+
+        key_test_sized(&mut app, &mut frame, size, Key::F10, Modifiers::SHIFT);
+        assert!(
+            egui::Popup::is_any_open(&app.ctx),
+            "Shift+F10 opens card menu"
+        );
+        let _ = render_test_output_sized(
+            &mut app,
+            &mut frame,
+            size,
+            vec![key_event(Key::L, Modifiers::CTRL, true)],
+        );
+        assert!(!app.library_busy, "Ctrl+L must not start a library refresh");
+        assert!(egui::Popup::is_any_open(&app.ctx));
+        let _ = render_test_output_sized(
+            &mut app,
+            &mut frame,
+            size,
+            vec![key_event(Key::L, Modifiers::CTRL, false)],
+        );
+
+        key_test_sized(&mut app, &mut frame, size, Key::Escape, Modifiers::NONE);
+        assert!(!egui::Popup::is_any_open(&app.ctx));
+        key_test_sized(&mut app, &mut frame, size, Key::F10, Modifiers::SHIFT);
+        let output = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        let details = nodes
+            .iter()
+            .find(|node| node.role == Role::Button && node.label.as_deref() == Some("Book details"))
+            .and_then(|node| node.rect)
+            .expect("card menu offers details");
+        click_test_at_sized(
+            &mut app,
+            &mut frame,
+            size,
+            details.center(),
+            egui::PointerButton::Primary,
+        );
+        for _ in 0..3 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        assert!(
+            app.ctx.memory(|m| m.top_modal_layer().is_some()),
+            "details modal is open"
+        );
+        let _ = render_test_output_sized(
+            &mut app,
+            &mut frame,
+            size,
+            vec![key_event(Key::L, Modifiers::CTRL, true)],
+        );
+        assert!(!app.library_busy, "Ctrl+L must not run behind a modal");
+        let _ = render_test_output_sized(
+            &mut app,
+            &mut frame,
+            size,
+            vec![key_event(Key::L, Modifiers::CTRL, false)],
+        );
+        key_test_sized(&mut app, &mut frame, size, Key::Escape, Modifiers::NONE);
+        for _ in 0..3 {
+            let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        }
+        assert!(app.ctx.memory(|m| m.top_modal_layer().is_none()));
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

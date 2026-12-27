@@ -289,6 +289,45 @@ fn translations_substitute_placeholders_and_errors() {
 }
 
 #[test]
+fn sleep_timer_and_chapter_end_keys_exist_and_format_in_all_catalogs() {
+    let keys = [
+        "header.sleep_timer",
+        "header.sleep_remaining",
+        "header.sleep_minutes",
+        "header.sleep_cancel",
+        "header.sleep_done",
+        "header.sleep_chapter",
+        "header.sleep_chapter_short",
+        "header.sleep_chapter_active",
+        "header.sleep_chapter_done",
+    ];
+    for (pref, code) in [
+        (LanguagePref::En, "en"),
+        (LanguagePref::De, "de"),
+        (LanguagePref::Fr, "fr"),
+        (LanguagePref::Es, "es"),
+    ] {
+        let i18n = I18n::load(pref, Language::En);
+        for key in keys {
+            let text = i18n.tr(key);
+            assert_ne!(text, key, "{code}: untranslated {key}");
+            assert!(!text.trim().is_empty(), "{code}: empty {key}");
+        }
+        let remaining = i18n.tr_args("header.sleep_remaining", &[("time", "04:59")]);
+        assert!(remaining.contains("04:59"), "{code}: {remaining}");
+        assert!(!remaining.contains('{'), "{code}: {remaining}");
+        let minutes = i18n.tr_args("header.sleep_minutes", &[("minutes", "15")]);
+        assert!(minutes.contains("15"), "{code}: {minutes}");
+        assert!(!minutes.contains('{'), "{code}: {minutes}");
+        let chapter = i18n.tr("header.sleep_chapter");
+        assert!(
+            !chapter.contains('{'),
+            "{code}: unexpected placeholder in {chapter}"
+        );
+    }
+}
+
+#[test]
 fn missing_single_key_falls_back_to_english_then_to_the_key() {
     let original_fr = json_object(I18n::catalog_json(Language::Fr));
     let fallback_open = json_object(EN_JSON)
@@ -391,6 +430,10 @@ fn reading_comfort_keys_exist_and_format_in_all_catalogs() {
         "settings.mode.single",
         "settings.mode.double",
         "settings.auto_scroll",
+        "settings.auto_chapter",
+        "header.scroll_mode_only",
+        "header.scroll_faster",
+        "header.scroll_slower",
         "settings.auto_scroll_speed",
         "settings.auto_scroll_speed_value",
         "settings.profile_hint",
@@ -611,6 +654,7 @@ fn save_load_roundtrip_is_atomic_and_versioned() {
     // A second save replaces the file atomically and leaves no temp file.
     let mut changed = data.clone();
     changed.preferences.font_size = 16.0;
+    changed.preferences.auto_chapter = false;
     changed.preferences.theme = ThemePref::Light;
     changed.positions.insert(
         "book-c".into(),
@@ -692,6 +736,7 @@ fn partial_state_uses_field_defaults_and_clamps_limits() {
     let loaded = storage.load();
     assert_eq!(loaded.version, SETTINGS_VERSION);
     assert_eq!(loaded.preferences.font_size, 30.0);
+    assert!(loaded.preferences.auto_chapter);
     assert_eq!(loaded.preferences.line_height, 1.5);
     assert_eq!(loaded.preferences.max_column_width, 720.0);
     assert_eq!(loaded.preferences.margin, 24.0);

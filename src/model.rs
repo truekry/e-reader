@@ -729,6 +729,8 @@ pub struct Preferences {
     /// Auto-scroll speed in logical points per second (10..=300).
     #[serde(default = "default_auto_scroll_speed")]
     pub auto_scroll_speed: f32,
+    /// Continue past a chapter boundary without a separate chapter command.
+    pub auto_chapter: bool,
     /// Custom reading surface background; `None` keeps the theme colour.
     #[serde(default)]
     pub reader_bg_rgb: Option<[u8; 3]>,
@@ -778,6 +780,7 @@ impl Default for Preferences {
             letter_spacing: 0.0,
             auto_scroll: false,
             auto_scroll_speed: 40.0,
+            auto_chapter: true,
             reader_bg_rgb: None,
             reader_text_rgb: None,
         }

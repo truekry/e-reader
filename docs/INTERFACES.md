@@ -924,7 +924,7 @@ All keys currently in `assets/i18n/en.json` must exist in en/de/fr/es:
 - **Still open:** 0.9.0 roadmap check marks and acceptance are tracked
   separately; these interface notes do not claim tests or device acceptance.
 
-## 0.10.0 notes (current)
+## 0.10.0 notes
 
 - **State (`src/settings/mod.rs`):** `FINISHED_PROGRESS = 0.995`,
   `LIBRARY_TEXT_MAX = 80`, `LIBRARY_TAG_MAX = 40`, `LIBRARY_TAG_COUNT_MAX = 40`.
@@ -1061,6 +1061,99 @@ All keys currently in `assets/i18n/en.json` must exist in en/de/fr/es:
   workflow, code or roadmap changes are implied by these notes; 0.10 check
   marks and acceptance are tracked separately and no tests/GitHub results are
   claimed here.
+
+## 1.0.0-rc.1 notes (current)
+
+`1.0.0-rc.1` is a prerelease. `AppData.version` stays 1, `library.sqlite3` and the backup
+format are unchanged from 0.10.0, and a 0.10.0 profile loads without migration.
+The release ZIP excludes speech models and voices. See the
+[RC test report](TESTPROTOKOLL-1.0.0-rc.1.md) for results and open checks.
+
+- **Reading controls:** `Preferences.auto_chapter` defaults to `true` for
+  older profiles. It controls page and scroll boundary turns and normal
+  `Event::Finished` continuation. Explicit chapter navigation and continuing
+  after a chapter-end pause remain available. The chapter header toggles
+  `auto_scroll` in scroll mode. `chapter_slider` and volume shortcuts then
+  adjust speed; `begin_speech` turns off auto-scroll for every playback
+  source. `ReaderOutput.auto_scroll_finished` turns it off at the last
+  reachable boundary. Neither preference belongs to `ReadingProfile`.
+  `reflow_anchor` preserves a logical text position through repeated
+  pagination changes until navigation moves the viewport. The new controls use
+  `settings.auto_chapter`, `header.scroll_mode_only`, `header.scroll_faster`
+  and `header.scroll_slower` in all four catalogs.
+- **Shelf and settings:** the shelf has direct buttons for statistics, backup
+  and restore, and a labelled gear at all widths. Author names use text search;
+  the dedicated author filter and sort are gone. Appearance, typography and
+  pronunciation rules use two columns when space permits. The reset button
+  is centred in the settings bar.
+- **Chapter-end sleep (`src/tts/mod.rs`, `src/app/speech.rs`,
+  `src/ui/header.rs`, `src/ui/speech.rs`):** `SpeechUi.sleep_at_chapter_end:
+  bool` is exclusive with `sleep_deadline`. `start_sleep_chapter()` clears the
+  deadline and sets the flag; `start_sleep_timer(now, minutes)` clears the flag;
+  `cancel_sleep_timer()` clears both. The header sleep-timer menu adds
+  `header.sleep_chapter` ("Am Kapitelende stoppen") after the minute choices;
+  active state is labelled `header.sleep_chapter_short` with tooltip
+  `header.sleep_chapter_active` when space allows, and as a compact selected
+  timer icon with the localized tooltip/AccessKit name
+  `header.sleep_chapter_active` instead of the short label in narrow headers
+  (available width < 388 px, including 360×420 during active playback). When
+  `Event::Finished` arrives with chapter mode and a next chapter, the app calls
+  `pause_at_chapter_end()`: playback pauses only before the automatic chapter
+  change at the last sentence, `paused_at_chapter_end` is set, no chapter is
+  loaded and late worker events are ignored; notice `header.sleep_chapter_done`.
+  **Fortsetzen** starts the next readable chapter once via
+  `continue_with_next_chapter(..)`, consuming the one-shot mode; afterwards
+  normal automatic continuation applies. Selection/preview playback, the book
+  end and manual chapter changes stop normally; stop, manual chapter change,
+  jump and error clear the pause. Normal time timers keep their existing
+  deadline behaviour. In the header, chapter navigation buttons are shown when
+  `playback == Idle || available >= 450 px`; while playing in narrower windows
+  (including 360×420) they are hidden and chapters are changed via
+  Alt+Left/Right or Contents until the arrows return at sufficient width.
+- **Speech fragments (`src/tts/sentence.rs`, `src/reader/view.rs`):**
+  `is_speakable(text)` requires at least one alphanumeric character;
+  `block_sentences` skips punctuation-only fragments (isolated `"`, `„...“`,
+  ellipses, `" ...`), keeps neighbours' exact offsets and pauses and forces the
+  last remaining sentence to `Pause::Paragraph`. Punctuation-only blocks give no
+  sentences but count as a paragraph boundary for pauses (unlike decorative
+  dividers). `selection_sentences` uses the same filter, so a selection clipped
+  to punctuation only yields nothing while normal speech and Unicode stay
+  intact. New i18n keys (all four catalogs): `header.sleep_chapter`,
+  `header.sleep_chapter_short`, `header.sleep_chapter_active`,
+  `header.sleep_chapter_done`.
+- **Keyboard and Windows accessibility (`src/reader/view.rs`, `src/app.rs`,
+  `src/shelf.rs`, `src/shelf/chapter.rs`, `src/ui/bookmarks.rs`,
+  `src/ui/search.rs`, `src/ui/sidebar.rs`, `src/ui/widgets.rs`):**
+  The reading document is reachable with Tab. `focus_document_pending`
+  restores its keyboard focus after a chapter load. Links, footnotes and images are
+  Tab-focusable with visible focus rings and activate on Enter; Esc closes image
+  zoom. The accessible reading text exposes plain Unicode without synthetic
+  hyphenation or duplicated spread paragraphs. `ReaderView` adds
+  `select_all_text()`, `keyboard_selection_ready()`, `handle_selection_keys(ui)`
+  and `visible_anchor_screen()`; Ctrl+A selects the current chapter's readable
+  text, Ctrl+C copies; Shift+Left/Right moves by grapheme, Ctrl+Shift+Left/Right
+  by word, Shift+Up/Down by line, Shift+Home/End per block, Ctrl+Shift+Home/End
+  to chapter start/end. Shift+F10/Menu on the focused reading area or shelf card
+  opens the same menu as right-click, focuses the first item and returns focus
+  on Escape (`show_chapter_menu`, `context_menu_ui`); shelf cards open with
+  Enter/Space, carry localized accessible labels and support keyboard sorting,
+  filters, details/editor dialogs and focus return (`sync_popup_focus`,
+  `clear_popup_focus`, `defer_focus`, `apply_deferred_focus`). Bookmark rows
+  expose title + subtitle and focusable Rename/Delete `icon_button`s per row:
+  Tab/Shift+Tab reaches the row and icons, Enter opens rename or delete
+  confirmation, Enter confirms the name or deletion and Esc cancels (focus
+  returns to the row/neighbour); the right-click menu remains. In search, Tab
+  reaches the results toggle/list (Enter opens it) and hits are focusable with a
+  focus ring and activate with Enter. Escape closes the topmost popup/menu first
+  (for example a combo box or option list in Settings, restoring its trigger
+  focus via `restore_popup_focus`), then closes Settings and returns to the
+  document; dialogs/modals/fullscreen follow in that order. Alt+Shift+Left/Right
+  history is unchanged.
+- **Packaging/docs:** `docs/RELEASE-1.0.0-rc.1.md` is required by
+  `packaging/package.ps1` (`RELEASE-$version.md`); `packaging/README-portable.md`
+  (DE/EN/FR/ES) and `docs/EINSCHRAENKUNGEN.md` describe the prerelease
+  behaviour. Backup, restore and update instructions from 0.5.0 remain and now
+  cover 0.10.0/1.0.0-rc.1 with the previous version kept for return.
 
 ## Coordination rules during parallel work
 

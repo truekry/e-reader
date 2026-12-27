@@ -9,14 +9,14 @@ use eframe::egui::{
 };
 
 use crate::model::{
-    Action, LanguagePref, Preferences, ReadingFont, ReadingMode, ThemePref, AUTO_SCROLL_SPEED_MAX,
-    AUTO_SCROLL_SPEED_MIN, COLUMN_WIDTH_MAX, COLUMN_WIDTH_MIN, COVER_WIDTH_MAX, COVER_WIDTH_MIN,
-    FONT_SIZE_MAX, FONT_SIZE_MIN, LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX,
-    LINE_HEIGHT_MIN, MARGIN_MAX, MARGIN_MIN, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN,
+    Action, LanguagePref, Preferences, ReadingFont, ReadingMode, ThemePref, COLUMN_WIDTH_MAX,
+    COLUMN_WIDTH_MIN, COVER_WIDTH_MAX, COVER_WIDTH_MIN, FONT_SIZE_MAX, FONT_SIZE_MIN,
+    LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, MARGIN_MAX,
+    MARGIN_MIN, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN,
 };
 use crate::platform::{I18n, Palette};
 
-use super::widgets::{lerp_color, with_alpha, wrapped_label};
+use super::widgets::{button_surface, restore_popup_focus, with_alpha, wrapped_label};
 use super::{Chrome, ChromeState, HexField};
 
 const SWATCH_HEIGHT: f32 = 104.0;
@@ -214,43 +214,16 @@ fn tab_button_width(ui: &Ui, label: &str) -> f32 {
 
 const TAB_PAD_X: f32 = 12.0;
 
-/// Custom-painted category tab: measured width (so tabs wrap cleanly), animated
-/// selection fill, and a visible keyboard focus ring.
-fn tab_button(ui: &mut Ui, palette: &Palette, id: &str, label: &str, selected: bool) -> bool {
-    let t = ui.ctx().animate_bool_with_time(
-        ui.make_persistent_id(("settings-tab", id)),
-        selected,
-        0.12,
-    );
+fn choice_button(ui: &mut Ui, palette: &Palette, label: &str, selected: bool) -> bool {
     let width = tab_button_width(ui, label);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
     let activated = resp.clicked()
         || (resp.has_focus()
             && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)));
-    let hovered = resp.hovered();
-    let fill = if hovered && !selected {
-        lerp_color(palette.panel_alt, palette.accent, 0.18)
-    } else {
-        lerp_color(palette.panel_alt, palette.accent, t)
-    };
-    let border = if resp.has_focus() {
-        Stroke::new(
-            2.0,
-            if selected {
-                palette.on_accent
-            } else {
-                palette.accent
-            },
-        )
-    } else if selected || hovered {
-        Stroke::new(1.0, palette.accent)
-    } else {
-        Stroke::new(1.0, palette.border)
-    };
-    let fg = lerp_color(palette.text, palette.on_accent, t);
+    button_surface(ui, palette, rect, &resp, selected);
+    let fg = palette.text;
     let painter = ui.painter();
-    painter.rect(rect, 8.0, fill, border, StrokeKind::Inside);
     let galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(14.0), fg);
     let pos = pos2(
         rect.center().x - galley.size().x * 0.5,
@@ -258,33 +231,6 @@ fn tab_button(ui: &mut Ui, palette: &Palette, id: &str, label: &str, selected: b
     );
     painter.galley(pos, galley, fg);
     activated
-}
-
-/// Animated selectable button (language, reading font, defaults).
-fn choice_button(ui: &mut Ui, palette: &Palette, id: &str, label: &str, selected: bool) -> bool {
-    let t = ui.ctx().animate_bool_with_time(
-        ui.make_persistent_id(("settings-choice", id)),
-        selected,
-        0.12,
-    );
-    let fill = lerp_color(palette.panel_alt, palette.accent, t);
-    let fg = lerp_color(palette.text, palette.on_accent, t);
-    ui.scope(|ui| {
-        ui.visuals_mut().selection.bg_fill = fill;
-        ui.visuals_mut().selection.stroke = Stroke::new(1.5, fg);
-        if selected {
-            // Keep the keyboard focus ring visible on an accent-filled chip.
-            ui.visuals_mut().widgets.active.bg_stroke = Stroke::new(2.0, palette.on_accent);
-        }
-        ui.add(
-            Button::new(RichText::new(label).color(fg))
-                .selected(selected)
-                .frame(true)
-                .min_size(vec2(0.0, 30.0)),
-        )
-        .clicked()
-    })
-    .inner
 }
 
 /// Fixed horizontal navigation bar shared by all settings categories. Uses the
@@ -327,7 +273,7 @@ fn settings_bar(
     // Fixed bar height (32 px top row + tabs) so the panel is clickable on the
     // very first frame instead of waiting for a measured height pass.
     let tabs_h = rows.len() as f32 * TAB_HEIGHT + (rows.len().saturating_sub(1)) as f32 * TAB_GAP;
-    let inline = rows.len() == 1 && inner_w >= x + 400.0;
+    let inline = rows.len() == 1 && inner_w * 0.5 >= x + 165.0;
     let bar_h = 2.0 * v_margin + 32.0 + if inline { 0.0 } else { TAB_GAP + tabs_h };
     let frame = Frame::new()
         .fill(palette.panel)
@@ -342,12 +288,13 @@ fn settings_bar(
                 ui.spacing_mut().item_spacing.x = TAB_GAP;
                 for &tab in row {
                     let label = i18n.tr(tab.title_key());
-                    if tab_button(ui, palette, tab.title_key(), &label, tab == selected) {
+                    if choice_button(ui, palette, &label, tab == selected) {
                         *clicked_tab = Some(tab);
                     }
                 }
             };
             ui.horizontal(|ui| {
+                let center = ui.available_rect_before_wrap().center().x;
                 let back = ui.add(Button::new(i18n.tr("settings.back")).min_size(vec2(60.0, 32.0)));
                 if back.clicked() {
                     *close_clicked = true;
@@ -355,13 +302,12 @@ fn settings_bar(
                 if inline {
                     draw_tabs(ui, &rows[0]);
                 }
+                ui.add_space((center - 60.0 - ui.cursor().left()).max(0.0));
+                let reset_btn = ui.add_sized([120.0, 32.0], Button::new(i18n.tr("settings.reset")));
+                *reset = reset_btn
+                    .on_hover_text(i18n.tr("settings.reset_tooltip"))
+                    .clicked();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let reset_btn =
-                        ui.add(Button::new(i18n.tr("settings.reset")).min_size(vec2(0.0, 32.0)));
-                    let reset_btn = reset_btn.on_hover_text(i18n.tr("settings.reset_tooltip"));
-                    if reset_btn.clicked() {
-                        *reset = true;
-                    }
                     let title = Label::new(
                         RichText::new(i18n.tr("settings.title"))
                             .size(17.0)
@@ -534,6 +480,24 @@ pub(crate) fn show_settings_page(
 // Appearance: theme, language and highlight colour
 // ---------------------------------------------------------------------------
 
+fn settings_columns(
+    ui: &mut Ui,
+    prefs: &mut Preferences,
+    left: impl FnOnce(&mut Ui, &mut Preferences),
+    right: impl FnOnce(&mut Ui, &mut Preferences),
+) {
+    if ui.available_width() >= 1200.0 {
+        ui.columns(2, |cols| {
+            left(&mut cols[0], prefs);
+            right(&mut cols[1], prefs);
+        });
+    } else {
+        left(ui, prefs);
+        ui.add_space(12.0);
+        right(ui, prefs);
+    }
+}
+
 fn appearance_controls(
     ui: &mut Ui,
     prefs: &mut Preferences,
@@ -541,27 +505,32 @@ fn appearance_controls(
     palette: &Palette,
     chrome: &mut Chrome,
 ) {
-    let Preferences {
-        theme,
-        language,
-        highlight_rgb,
-        reader_bg_rgb,
-        reader_text_rgb,
-        ..
-    } = prefs;
-    panel(ui, palette, |ui| {
-        panel_title(ui, &i18n.tr("settings.language"), palette);
-        language_choices(ui, language, i18n, palette);
-    });
-    ui.add_space(12.0);
-    panel(ui, palette, |ui| {
-        panel_title(ui, &i18n.tr("settings.theme"), palette);
-        theme_swatches(ui, theme, i18n, palette);
-    });
-    ui.add_space(12.0);
-    highlight_panel(ui, highlight_rgb, i18n, palette, chrome);
-    ui.add_space(12.0);
-    reader_colors_panel(ui, reader_bg_rgb, reader_text_rgb, i18n, palette);
+    settings_columns(
+        ui,
+        prefs,
+        |ui, prefs| {
+            panel(ui, palette, |ui| {
+                panel_title(ui, &i18n.tr("settings.language"), palette);
+                language_choices(ui, &mut prefs.language, i18n, palette);
+            });
+            ui.add_space(12.0);
+            panel(ui, palette, |ui| {
+                panel_title(ui, &i18n.tr("settings.theme"), palette);
+                theme_swatches(ui, &mut prefs.theme, i18n, palette);
+            });
+        },
+        |ui, prefs| {
+            highlight_panel(ui, &mut prefs.highlight_rgb, i18n, palette, chrome);
+            ui.add_space(12.0);
+            reader_colors_panel(
+                ui,
+                &mut prefs.reader_bg_rgb,
+                &mut prefs.reader_text_rgb,
+                i18n,
+                palette,
+            );
+        },
+    );
 }
 
 /// Custom text and background colours for the reading surface only, with a
@@ -645,11 +614,16 @@ fn reader_color_row(
         ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
         ui.add(Label::new(RichText::new(label).color(palette.text)).selectable(false));
         let default_label = i18n.tr(id);
-        if choice_button(ui, palette, id, &default_label, value.is_none()) {
+        if choice_button(ui, palette, &default_label, value.is_none()) {
             *value = None;
         }
         let mut rgb = value.unwrap_or(default_rgb);
         let picker = ui.color_edit_button_srgb(&mut rgb);
+        restore_popup_focus(
+            ui.ctx(),
+            picker.id,
+            egui::Popup::is_id_open(ui.ctx(), picker.id.with("popup")),
+        );
         let picker = picker.on_hover_text(label);
         if picker.changed() {
             *value = Some(rgb);
@@ -691,19 +665,18 @@ fn highlight_panel(
         let hex_label_text = i18n.tr("settings.highlight_hex");
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-            if choice_button(
-                ui,
-                palette,
-                "settings.highlight_default",
-                &default_label,
-                highlight_rgb.is_none(),
-            ) {
+            if choice_button(ui, palette, &default_label, highlight_rgb.is_none()) {
                 *highlight_rgb = None;
                 edit.text.clear();
                 edit.value = None;
             }
             let mut rgb = highlight_rgb.unwrap_or(default_rgb);
             let picker = ui.color_edit_button_srgb(&mut rgb);
+            restore_popup_focus(
+                ui.ctx(),
+                picker.id,
+                egui::Popup::is_id_open(ui.ctx(), picker.id.with("popup")),
+            );
             picker.widget_info(|| WidgetInfo::labeled(Role::Button, true, picker_label.clone()));
             let picker = picker.on_hover_text(&picker_label);
             if picker.changed() {
@@ -828,7 +801,7 @@ fn theme_swatches(ui: &mut Ui, theme: &mut ThemePref, i18n: &I18n, palette: &Pal
                 };
                 let selected = *theme == value;
                 let label = i18n.tr(key);
-                if theme_swatch(ui, palette, key, &label, card_w, selected, value) && !selected {
+                if theme_swatch(ui, palette, &label, card_w, selected, value) && !selected {
                     *theme = value;
                 }
             }
@@ -839,54 +812,24 @@ fn theme_swatches(ui: &mut Ui, theme: &mut ThemePref, i18n: &I18n, palette: &Pal
 fn theme_swatch(
     ui: &mut Ui,
     palette: &Palette,
-    id: &str,
     label: &str,
     width: f32,
     selected: bool,
     value: ThemePref,
 ) -> bool {
-    let ctx = ui.ctx().clone();
-    let t = ctx.animate_bool_with_time(
-        ui.make_persistent_id(("settings-theme", id)),
-        selected,
-        0.14,
-    );
     let (rect, resp) = ui.allocate_exact_size(vec2(width, SWATCH_HEIGHT), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
     let activated = resp.clicked()
         || (resp.has_focus()
             && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)));
 
-    let hovered = resp.hovered();
-    let fill = if hovered && !selected {
-        lerp_color(palette.panel_alt, palette.selection, 0.35)
-    } else {
-        lerp_color(palette.panel_alt, palette.selection, t)
-    };
-    let border = if resp.has_focus() {
-        Stroke::new(2.0, palette.accent)
-    } else if selected {
-        Stroke::new(1.0 + t, palette.accent)
-    } else if hovered {
-        Stroke::new(1.0, palette.accent)
-    } else {
-        Stroke::new(1.0, palette.border)
-    };
-
+    button_surface(ui, palette, rect, &resp, selected);
     let painter = ui.painter();
-    painter.rect(rect, 11.0, fill, border, StrokeKind::Inside);
     let preview = Rect::from_min_max(
         pos2(rect.left() + 8.0, rect.top() + 8.0),
         pos2(rect.right() - 8.0, rect.top() + 64.0),
     );
     paint_swatch_preview(painter, preview, value);
-    if t > 0.01 {
-        let marker = pos2(preview.right() - 8.0, preview.top() + 8.0);
-        painter.circle_filled(marker, 5.0, palette.accent);
-        if t > 0.5 {
-            painter.circle_filled(marker, 1.8, palette.on_accent);
-        }
-    }
 
     let text_color = if selected {
         palette.text
@@ -991,7 +934,7 @@ fn language_choices(ui: &mut Ui, language: &mut LanguagePref, i18n: &I18n, palet
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         for (value, key) in OPTIONS {
             let label = i18n.tr(key);
-            if choice_button(ui, palette, key, &label, *language == value) {
+            if choice_button(ui, palette, &label, *language == value) {
                 *language = value;
             }
         }
@@ -1009,215 +952,207 @@ fn typography_controls(
     palette: &Palette,
     fonts: &[String],
 ) {
-    panel(ui, palette, |ui| {
-        panel_title(ui, &i18n.tr("settings.typography"), palette);
+    settings_columns(
+        ui,
+        prefs,
+        |ui, prefs| {
+            panel(ui, palette, |ui| {
+                panel_title(ui, &i18n.tr("settings.typography"), palette);
 
-        let label = ui.label(i18n.tr("settings.reading_font"));
-        let serif = i18n.tr("settings.font.serif");
-        let selected = prefs
-            .system_font
-            .as_ref()
-            .filter(|name| fonts.contains(name));
-        ComboBox::from_id_salt("reading-font")
-            .width(ui.available_width().min(360.0))
-            .selected_text(selected.unwrap_or(&serif))
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(prefs.system_font.is_none(), &serif)
-                    .clicked()
-                {
-                    prefs.system_font = None;
-                    prefs.reading_font = ReadingFont::Serif;
+                let label = ui.label(i18n.tr("settings.reading_font"));
+                let serif = i18n.tr("settings.font.serif");
+                let selected = prefs
+                    .system_font
+                    .as_ref()
+                    .filter(|name| fonts.contains(name));
+                let font_combo = ComboBox::from_id_salt("reading-font")
+                    .width(ui.available_width().min(360.0))
+                    .selected_text(selected.unwrap_or(&serif))
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(prefs.system_font.is_none(), &serif)
+                            .clicked()
+                        {
+                            prefs.system_font = None;
+                            prefs.reading_font = ReadingFont::Serif;
+                        }
+                        for name in fonts {
+                            if ui
+                                .selectable_label(prefs.system_font.as_ref() == Some(name), name)
+                                .clicked()
+                            {
+                                prefs.system_font = Some(name.clone());
+                                prefs.reading_font = ReadingFont::Serif;
+                            }
+                        }
+                    });
+                restore_popup_focus(
+                    ui.ctx(),
+                    font_combo.response.id,
+                    ComboBox::is_open(ui.ctx(), font_combo.response.id),
+                );
+                font_combo.response.labelled_by(label.id);
+                ui.add_space(4.0);
+
+                // Font size, 12..=40 in whole points.
+                let font_label = ui.label(i18n.tr("settings.font_size"));
+                let mut font_px = prefs.font_size.round() as i32;
+                let resp = ui
+                    .add(
+                        Slider::new(&mut font_px, FONT_SIZE_MIN as i32..=FONT_SIZE_MAX as i32)
+                            .custom_formatter(|n, _| format_font_size(i18n, n))
+                            .custom_parser(parse_leading_number),
+                    )
+                    .labelled_by(font_label.id);
+                if resp.changed() {
+                    prefs.font_size = font_px as f32;
                 }
-                for name in fonts {
-                    if ui
-                        .selectable_label(prefs.system_font.as_ref() == Some(name), name)
-                        .clicked()
-                    {
-                        prefs.system_font = Some(name.clone());
-                        prefs.reading_font = ReadingFont::Serif;
+
+                // Line height, 1.1..=2.0 in 0.05 steps.
+                let line_label = ui.label(i18n.tr("settings.line_height"));
+                let mut line_height = f64::from(prefs.line_height);
+                let resp = ui
+                    .add(
+                        Slider::new(
+                            &mut line_height,
+                            f64::from(LINE_HEIGHT_MIN)..=f64::from(LINE_HEIGHT_MAX),
+                        )
+                        .step_by(0.05)
+                        .custom_formatter(|n, _| format_line_height(i18n, n))
+                        .custom_parser(parse_leading_number),
+                    )
+                    .labelled_by(line_label.id);
+                if resp.changed() {
+                    prefs.line_height = (((line_height * 20.0).round() / 20.0) as f32)
+                        .clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX);
+                }
+            });
+
+            ui.add_space(12.0);
+            panel(ui, palette, |ui| {
+                panel_title(ui, &i18n.tr("settings.layout"), palette);
+
+                // Maximum column width, 400..=1000 in 10-point steps.
+                let column_label = ui.label(i18n.tr("settings.max_column_width"));
+                let mut column_width = prefs.max_column_width.round() as i32;
+                let resp = ui
+                    .add(
+                        Slider::new(
+                            &mut column_width,
+                            COLUMN_WIDTH_MIN as i32..=COLUMN_WIDTH_MAX as i32,
+                        )
+                        .step_by(10.0)
+                        .custom_formatter(|n, _| format_px(i18n, n))
+                        .custom_parser(parse_leading_number),
+                    )
+                    .labelled_by(column_label.id);
+                if resp.changed() {
+                    prefs.max_column_width = column_width as f32;
+                }
+
+                // Inner margin, 8..=64 in whole points.
+                let margin_label = ui.label(i18n.tr("settings.margin"));
+                let mut margin = prefs.margin.round() as i32;
+                let resp = ui
+                    .add(
+                        Slider::new(&mut margin, MARGIN_MIN as i32..=MARGIN_MAX as i32)
+                            .custom_formatter(|n, _| format_px(i18n, n))
+                            .custom_parser(parse_leading_number),
+                    )
+                    .labelled_by(margin_label.id);
+                if resp.changed() {
+                    prefs.margin = margin as f32;
+                }
+
+                let cover_label = ui.label(i18n.tr("settings.cover_width"));
+                let mut cover_width = prefs.cover_width.round() as i32;
+                let resp = ui
+                    .add(
+                        Slider::new(
+                            &mut cover_width,
+                            COVER_WIDTH_MIN as i32..=COVER_WIDTH_MAX as i32,
+                        )
+                        .custom_formatter(|n, _| format_px(i18n, n))
+                        .custom_parser(parse_leading_number),
+                    )
+                    .labelled_by(cover_label.id);
+                if resp.changed() {
+                    prefs.cover_width = cover_width as f32;
+                }
+            });
+        },
+        |ui, prefs| {
+            panel(ui, palette, |ui| {
+                panel_title(ui, &i18n.tr("settings.text_layout"), palette);
+                ui.checkbox(&mut prefs.justify, i18n.tr("settings.justify"));
+                ui.checkbox(&mut prefs.hyphenation, i18n.tr("settings.hyphenation"));
+
+                // Paragraph spacing, 0.5..=2.5 in 0.05 steps.
+                let spacing_label = ui.label(i18n.tr("settings.paragraph_spacing"));
+                let mut spacing = f64::from(prefs.paragraph_spacing);
+                let resp = ui
+                    .add(
+                        Slider::new(
+                            &mut spacing,
+                            f64::from(PARAGRAPH_SPACING_MIN)..=f64::from(PARAGRAPH_SPACING_MAX),
+                        )
+                        .step_by(0.05)
+                        .custom_formatter(|n, _| format_paragraph_spacing(i18n, n))
+                        .custom_parser(parse_leading_number),
+                    )
+                    .labelled_by(spacing_label.id);
+                if resp.changed() {
+                    prefs.paragraph_spacing = (((spacing * 20.0).round() / 20.0) as f32)
+                        .clamp(PARAGRAPH_SPACING_MIN, PARAGRAPH_SPACING_MAX);
+                }
+
+                // Extra letter spacing, 0.0..=4.0 in 0.1 steps.
+                let letter_label = ui.label(i18n.tr("settings.letter_spacing"));
+                let mut letter = f64::from(prefs.letter_spacing);
+                let resp = ui
+                    .add(
+                        Slider::new(
+                            &mut letter,
+                            f64::from(LETTER_SPACING_MIN)..=f64::from(LETTER_SPACING_MAX),
+                        )
+                        .step_by(0.1)
+                        .custom_formatter(|n, _| format_letter_spacing(i18n, n))
+                        .custom_parser(parse_leading_number),
+                    )
+                    .labelled_by(letter_label.id);
+                if resp.changed() {
+                    prefs.letter_spacing = (((letter * 10.0).round() / 10.0) as f32)
+                        .clamp(LETTER_SPACING_MIN, LETTER_SPACING_MAX);
+                }
+            });
+
+            ui.add_space(12.0);
+            panel(ui, palette, |ui| {
+                panel_title(ui, &i18n.tr("settings.reading_mode"), palette);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for (mode, key) in [
+                        (ReadingMode::Scroll, "settings.mode.scroll"),
+                        (ReadingMode::SinglePage, "settings.mode.single"),
+                        (ReadingMode::DoublePage, "settings.mode.double"),
+                    ] {
+                        let label = i18n.tr(key);
+                        if choice_button(ui, palette, &label, prefs.reading_mode == mode) {
+                            prefs.reading_mode = mode;
+                            if mode != ReadingMode::Scroll {
+                                prefs.auto_scroll = false;
+                            }
+                        }
                     }
-                }
-            })
-            .response
-            .labelled_by(label.id);
-        ui.add_space(4.0);
+                });
+                ui.add_space(6.0);
+                ui.checkbox(&mut prefs.auto_chapter, i18n.tr("settings.auto_chapter"));
+            });
 
-        // Font size, 12..=40 in whole points.
-        let font_label = ui.label(i18n.tr("settings.font_size"));
-        let mut font_px = prefs.font_size.round() as i32;
-        let resp = ui
-            .add(
-                Slider::new(&mut font_px, FONT_SIZE_MIN as i32..=FONT_SIZE_MAX as i32)
-                    .custom_formatter(|n, _| format_font_size(i18n, n))
-                    .custom_parser(parse_leading_number),
-            )
-            .labelled_by(font_label.id);
-        if resp.changed() {
-            prefs.font_size = font_px as f32;
-        }
-
-        // Line height, 1.1..=2.0 in 0.05 steps.
-        let line_label = ui.label(i18n.tr("settings.line_height"));
-        let mut line_height = f64::from(prefs.line_height);
-        let resp = ui
-            .add(
-                Slider::new(
-                    &mut line_height,
-                    f64::from(LINE_HEIGHT_MIN)..=f64::from(LINE_HEIGHT_MAX),
-                )
-                .step_by(0.05)
-                .custom_formatter(|n, _| format_line_height(i18n, n))
-                .custom_parser(parse_leading_number),
-            )
-            .labelled_by(line_label.id);
-        if resp.changed() {
-            prefs.line_height = (((line_height * 20.0).round() / 20.0) as f32)
-                .clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX);
-        }
-    });
-
-    ui.add_space(12.0);
-    panel(ui, palette, |ui| {
-        panel_title(ui, &i18n.tr("settings.layout"), palette);
-
-        // Maximum column width, 400..=1000 in 10-point steps.
-        let column_label = ui.label(i18n.tr("settings.max_column_width"));
-        let mut column_width = prefs.max_column_width.round() as i32;
-        let resp = ui
-            .add(
-                Slider::new(
-                    &mut column_width,
-                    COLUMN_WIDTH_MIN as i32..=COLUMN_WIDTH_MAX as i32,
-                )
-                .step_by(10.0)
-                .custom_formatter(|n, _| format_px(i18n, n))
-                .custom_parser(parse_leading_number),
-            )
-            .labelled_by(column_label.id);
-        if resp.changed() {
-            prefs.max_column_width = column_width as f32;
-        }
-
-        // Inner margin, 8..=64 in whole points.
-        let margin_label = ui.label(i18n.tr("settings.margin"));
-        let mut margin = prefs.margin.round() as i32;
-        let resp = ui
-            .add(
-                Slider::new(&mut margin, MARGIN_MIN as i32..=MARGIN_MAX as i32)
-                    .custom_formatter(|n, _| format_px(i18n, n))
-                    .custom_parser(parse_leading_number),
-            )
-            .labelled_by(margin_label.id);
-        if resp.changed() {
-            prefs.margin = margin as f32;
-        }
-
-        let cover_label = ui.label(i18n.tr("settings.cover_width"));
-        let mut cover_width = prefs.cover_width.round() as i32;
-        let resp = ui
-            .add(
-                Slider::new(
-                    &mut cover_width,
-                    COVER_WIDTH_MIN as i32..=COVER_WIDTH_MAX as i32,
-                )
-                .custom_formatter(|n, _| format_px(i18n, n))
-                .custom_parser(parse_leading_number),
-            )
-            .labelled_by(cover_label.id);
-        if resp.changed() {
-            prefs.cover_width = cover_width as f32;
-        }
-    });
-
-    ui.add_space(12.0);
-    panel(ui, palette, |ui| {
-        panel_title(ui, &i18n.tr("settings.text_layout"), palette);
-        ui.checkbox(&mut prefs.justify, i18n.tr("settings.justify"));
-        ui.checkbox(&mut prefs.hyphenation, i18n.tr("settings.hyphenation"));
-
-        // Paragraph spacing, 0.5..=2.5 in 0.05 steps.
-        let spacing_label = ui.label(i18n.tr("settings.paragraph_spacing"));
-        let mut spacing = f64::from(prefs.paragraph_spacing);
-        let resp = ui
-            .add(
-                Slider::new(
-                    &mut spacing,
-                    f64::from(PARAGRAPH_SPACING_MIN)..=f64::from(PARAGRAPH_SPACING_MAX),
-                )
-                .step_by(0.05)
-                .custom_formatter(|n, _| format_paragraph_spacing(i18n, n))
-                .custom_parser(parse_leading_number),
-            )
-            .labelled_by(spacing_label.id);
-        if resp.changed() {
-            prefs.paragraph_spacing = (((spacing * 20.0).round() / 20.0) as f32)
-                .clamp(PARAGRAPH_SPACING_MIN, PARAGRAPH_SPACING_MAX);
-        }
-
-        // Extra letter spacing, 0.0..=4.0 in 0.1 steps.
-        let letter_label = ui.label(i18n.tr("settings.letter_spacing"));
-        let mut letter = f64::from(prefs.letter_spacing);
-        let resp = ui
-            .add(
-                Slider::new(
-                    &mut letter,
-                    f64::from(LETTER_SPACING_MIN)..=f64::from(LETTER_SPACING_MAX),
-                )
-                .step_by(0.1)
-                .custom_formatter(|n, _| format_letter_spacing(i18n, n))
-                .custom_parser(parse_leading_number),
-            )
-            .labelled_by(letter_label.id);
-        if resp.changed() {
-            prefs.letter_spacing = (((letter * 10.0).round() / 10.0) as f32)
-                .clamp(LETTER_SPACING_MIN, LETTER_SPACING_MAX);
-        }
-    });
-
-    ui.add_space(12.0);
-    panel(ui, palette, |ui| {
-        panel_title(ui, &i18n.tr("settings.reading_mode"), palette);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            for (mode, key) in [
-                (ReadingMode::Scroll, "settings.mode.scroll"),
-                (ReadingMode::SinglePage, "settings.mode.single"),
-                (ReadingMode::DoublePage, "settings.mode.double"),
-            ] {
-                let label = i18n.tr(key);
-                if choice_button(ui, palette, key, &label, prefs.reading_mode == mode) {
-                    prefs.reading_mode = mode;
-                }
-            }
-        });
-        ui.add_space(6.0);
-        let scroll_mode = prefs.reading_mode == ReadingMode::Scroll;
-        ui.add_enabled(
-            scroll_mode,
-            egui::Checkbox::new(&mut prefs.auto_scroll, i18n.tr("settings.auto_scroll")),
-        );
-        let auto_label = ui.label(i18n.tr("settings.auto_scroll_speed"));
-        let mut speed = prefs.auto_scroll_speed.round() as i32;
-        let resp = ui
-            .add_enabled(
-                scroll_mode && prefs.auto_scroll,
-                Slider::new(
-                    &mut speed,
-                    AUTO_SCROLL_SPEED_MIN as i32..=AUTO_SCROLL_SPEED_MAX as i32,
-                )
-                .step_by(5.0)
-                .custom_formatter(|n, _| format_auto_scroll_speed(i18n, n))
-                .custom_parser(parse_leading_number),
-            )
-            .labelled_by(auto_label.id);
-        if resp.changed() {
-            prefs.auto_scroll_speed = speed as f32;
-        }
-    });
-
-    ui.add_space(4.0);
-    wrapped_label(ui, &i18n.tr("settings.profile_hint"), palette.muted, false);
+            ui.add_space(4.0);
+            wrapped_label(ui, &i18n.tr("settings.profile_hint"), palette.muted, false);
+        },
+    );
 }
 
 #[cfg(test)]
@@ -1587,12 +1522,11 @@ mod tests {
             "settings.mode.scroll",
             "settings.mode.single",
             "settings.mode.double",
-            "settings.auto_scroll",
-            "settings.auto_scroll_speed",
+            "settings.auto_chapter",
             "settings.profile_hint",
         ];
         for language in [Language::En, Language::De, Language::Fr, Language::Es] {
-            for width in [900.0_f32, 400.0] {
+            for width in [1600.0_f32, 900.0, 400.0] {
                 let ctx = egui::Context::default();
                 ctx.enable_accesskit();
                 let i18n = I18n::load(LanguagePref::System, language);

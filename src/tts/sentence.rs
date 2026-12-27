@@ -273,6 +273,12 @@ pub fn sentence_ranges(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// True when `text` has spoken content: at least one letter or number.
+/// Punctuation-only fragments such as an isolated quote are never synthesized.
+pub(crate) fn is_speakable(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
+}
+
 /// All sentences of one block's plain text with their original character ranges.
 pub(crate) fn block_sentences(block: usize, text: &str) -> Vec<Sentence> {
     let merged = sentence_byte_ranges(text);
@@ -294,13 +300,20 @@ pub(crate) fn block_sentences(block: usize, text: &str) -> Vec<Sentence> {
         } else {
             Pause::Paragraph
         };
+        let text = &text[start_byte..end_byte];
+        if !is_speakable(text) {
+            continue;
+        }
         out.push(Sentence {
             block,
             start,
             end,
-            text: text[start_byte..end_byte].to_owned(),
+            text: text.to_owned(),
             pause,
         });
+    }
+    if let Some(last) = out.last_mut() {
+        last.pause = Pause::Paragraph;
     }
     out
 }
@@ -377,6 +390,177 @@ mod tests {
             .into_iter()
             .map(|(start, end)| chars[start..end].iter().collect())
             .collect()
+    }
+
+    #[test]
+    fn is_speakable_accepts_words_numbers_and_rejects_punctuation_only() {
+        for text in ["Wort", "Äpfel", "L’été", "42", "3,50 €", "Öl 7", "„Grüße…“"] {
+            assert!(is_speakable(text), "speakable {text:?}");
+        }
+        for text in ["", " ", "\"", "„“", "« »", "…", "?!", "– –", "* * *"] {
+            assert!(!is_speakable(text), "not speakable {text:?}");
+        }
+    }
+
+    #[test]
+    fn isolated_quotes_around_ellipses_do_not_reach_speech() {
+        // Literal `" ...` after a line break: the isolated quote is dropped and
+        // both neighbors keep their exact offsets and pauses.
+        let text = "Er sagte:\n\" ...\nDann kam er.";
+        let sentences = block_sentences(1, text);
+        assert_eq!(
+            sentences
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Er sagte:", "Dann kam er."]
+        );
+        assert_eq!((sentences[0].start, sentences[0].end), (0, 9));
+        assert_eq!((sentences[1].start, sentences[1].end), (16, 28));
+        assert_eq!(sentences[0].pause, Pause::Line);
+        assert_eq!(sentences[1].pause, Pause::Paragraph);
+        let chars: Vec<char> = text.chars().collect();
+        for sentence in &sentences {
+            assert_eq!(
+                sentence.text,
+                chars[sentence.start..sentence.end]
+                    .iter()
+                    .collect::<String>()
+            );
+            assert!(is_speakable(&sentence.text));
+        }
+
+        // Inline `" ...` between two sentences.
+        let sentences = block_sentences(0, "Erster Satz. \" ... Zweiter Satz.");
+        assert_eq!(
+            sentences
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Erster Satz.", "Zweiter Satz."]
+        );
+        assert_eq!((sentences[0].start, sentences[0].end), (0, 12));
+        assert_eq!((sentences[1].start, sentences[1].end), (19, 32));
+        assert_eq!(sentences[0].pause, Pause::Sentence);
+        assert_eq!(sentences[1].pause, Pause::Paragraph);
+        assert!(block_sentences(0, "\" ...").is_empty());
+
+        // German/French quotation marks around the ellipsis marker.
+        for (text, expected) in [
+            (
+                "Er sagte:\n„ ...\nDann kam er.",
+                vec!["Er sagte:", "Dann kam er."],
+            ),
+            (
+                "Il dit :\n« ...\nPuis il partit.",
+                vec!["Il dit :", "Puis il partit."],
+            ),
+        ] {
+            assert_eq!(
+                block_sentences(0, text)
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect::<Vec<_>>(),
+                expected,
+                "text {text:?}"
+            );
+        }
+        for text in ["„...“", "« ... »", "\" ... \"", "»…«"] {
+            assert!(block_sentences(0, text).is_empty(), "quote-only {text:?}");
+        }
+
+        // Unicode ellipsis plus an isolated straight quote line.
+        let sentences = block_sentences(0, "Er sagte:\n\" …\nDann kam er.");
+        assert_eq!(
+            sentences
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Er sagte:", "Dann kam er."]
+        );
+        assert_eq!((sentences[0].start, sentences[0].end), (0, 9));
+        assert_eq!((sentences[1].start, sentences[1].end), (14, 26));
+        assert_eq!(sentences[0].pause, Pause::Line);
+        assert_eq!(sentences[1].pause, Pause::Paragraph);
+        for text in ["…", "\"…\"", "„…“"] {
+            assert!(block_sentences(0, text).is_empty(), "ellipsis {text:?}");
+        }
+
+        // Trailing isolated quote: the previous sentence becomes the last one.
+        let sentences = block_sentences(0, "Nur ein Satz. \"");
+        assert_eq!(
+            sentences
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Nur ein Satz."]
+        );
+        assert_eq!(sentences[0].pause, Pause::Paragraph);
+
+        // Negative control: direct speech around ellipses stays intact.
+        let sentences = block_sentences(0, "Er sagte: „Warte…“ Dann kam er.");
+        assert_eq!(
+            sentences
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Er sagte: „Warte…“", "Dann kam er."]
+        );
+        assert_eq!(sentences[0].pause, Pause::Sentence);
+        assert_eq!(sentences[1].pause, Pause::Paragraph);
+    }
+
+    #[test]
+    fn punctuation_only_lines_are_skipped_but_normal_text_stays_speakable() {
+        for line in ["\"", "“", "„“", "« »", "…", "?!", "– –", "* * *", "\" ..."] {
+            assert!(block_sentences(0, line).is_empty(), "symbol line {line:?}");
+        }
+
+        // Pure symbol lines between real sentences never swallow a neighbor.
+        let sentences = block_sentences(0, "Erster Satz.\n\"\n…\nZweiter Satz.");
+        assert_eq!(
+            sentences
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Erster Satz.", "Zweiter Satz."]
+        );
+        assert_eq!((sentences[0].start, sentences[0].end), (0, 12));
+        assert_eq!((sentences[1].start, sentences[1].end), (17, 30));
+        assert_eq!(sentences[0].pause, Pause::Line);
+        assert_eq!(sentences[1].pause, Pause::Paragraph);
+
+        // Negative control: direct speech, apostrophes, numbers and Unicode.
+        for (text, expected) in [
+            (
+                "Er sagte: „Hallo!“ Dann ging er.",
+                vec!["Er sagte: „Hallo!“", "Dann ging er."],
+            ),
+            (
+                "He said \"Hi.\" Then left.",
+                vec!["He said \"Hi.\"", "Then left."],
+            ),
+            (
+                "Il dit : « Bonjour mon ami ». Puis il partit.",
+                vec!["Il dit : « Bonjour mon ami ».", "Puis il partit."],
+            ),
+            (
+                "L’été à Paris coûte 3,50 €. C’est vrai !",
+                vec!["L’été à Paris coûte 3,50 €.", "C’est vrai !"],
+            ),
+        ] {
+            let sentences = block_sentences(0, text);
+            assert_eq!(
+                sentences
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect::<Vec<_>>(),
+                expected,
+                "text {text:?}"
+            );
+            assert!(sentences.iter().all(|s| is_speakable(&s.text)));
+            assert_eq!(sentences.last().unwrap().pause, Pause::Paragraph);
+        }
     }
 
     #[test]

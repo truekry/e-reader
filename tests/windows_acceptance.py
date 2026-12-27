@@ -186,22 +186,14 @@ def geometry(elements, tr):
 
     separators = [e for e in elements if e["type"] == "ControlType.Separator"]
     assert len(separators) == 1, f"sidebar separator missing: {separators}"
-    # 0.7 exposes the reader as ControlType.Document (Role::Document);
-    # 0.6 reported ControlType.Button, so accept both with the same bounds.
-    surfaces = [
-        e
-        for e in elements
-        if e["type"] in ("ControlType.Button", "ControlType.Document")
-        and e["w"] >= 300
-        and e["h"] >= 200
-    ]
-    assert len(surfaces) == 1, f"reader surface not unique: {surfaces}"
+    # The interactive document leaves the UIA tree while a dialog holds focus.
+    # Its first heading stays visible and must not move behind the overlay.
     return {
         "contents_tab": one(tr["bookmark.tab_contents"]),
         "bookmarks_tab": one(tr["bookmark.tab_bookmarks"]),
         "close_contents": one(tr["toc.close"]),
         "sidebar_boundary": rect(separators[0]),
-        "chapter_surface": rect(surfaces[0]),
+        "chapter_heading": one(BOOK_TITLE, "ControlType.Group"),
     }
 
 
@@ -260,6 +252,9 @@ def run_language(exe, env, data_dir, language, code):
         assert has_name(elements, tr["toc.close"]), "close contents button missing"
         assert has_name(elements, "1 / 3"), "chapter counter missing"
         baseline = geometry(elements, tr)
+        surfaces = [e for e in elements if e["type"] == "ControlType.Document"]
+        assert len(surfaces) == 1, f"reader surface not unique: {surfaces}"
+        surface = rect(surfaces[0])
 
         # Bookmark via the same command path as the context menu entry.
         post_key(hwnd, ord("B"))
@@ -272,6 +267,13 @@ def run_language(exe, env, data_dir, language, code):
             e["name"] == BOOK_TITLE or BOOK_EXCERPT in e["name"] for e in elements
         ), "bookmark confirmation lacks chapter/excerpt"
 
+        # A plain F belongs to the bookmark name until that dialog closes.
+        post_key(hwnd, win32con.VK_ESCAPE)
+        wait_ready(
+            proc, f"{language}: bookmark dialog did not close",
+            lambda els: not has_name(els, bookmark_added)
+            and any(e["type"] == "ControlType.Document" for e in els),
+        )
         # Search dialog opens as an overlay without moving sidebar or chapter.
         post_key(hwnd, ord("F"))
         hwnd, elements = wait_ready(
@@ -286,7 +288,6 @@ def run_language(exe, env, data_dir, language, code):
 
         edits = [e for e in elements if e["type"] == "ControlType.Edit"]
         assert len(edits) == 1, f"{language}: expected one search input: {edits}"
-        surface = opened["chapter_surface"]
         edit = edits[0]
         assert (
             edit["x"] < surface[0] + surface[2]
@@ -325,6 +326,12 @@ def run_language(exe, env, data_dir, language, code):
         after_results = geometry(elements, tr)
         assert_same_geometry(baseline, after_results, f"{language} results expanded")
         assert has_name(elements, "1 / 3"), "chapter counter changed with results"
+        post_key(hwnd, win32con.VK_ESCAPE)
+        wait_ready(
+            proc, f"{language}: reader did not return after search",
+            lambda els: not has_name(els, search_close)
+            and any(e["type"] == "ControlType.Document" and rect(e) == surface for e in els),
+        )
 
         close(proc, hwnd)
         proc = None

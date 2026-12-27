@@ -15,7 +15,9 @@ use crate::model::{
 };
 use crate::platform::{I18n, Palette};
 
-use super::widgets::{body_font, icon_button, lerp_color, scrim_color, wrapped_label, Icon};
+use super::widgets::{
+    body_font, button_surface, icon_button, lerp_color, scrim_color, wrapped_label, Icon,
+};
 use super::{Chrome, ChromeState};
 
 /// Whether the sidebar overlays the reader instead of docking beside it.
@@ -484,14 +486,11 @@ fn sidebar_tab_button(
     width: f32,
     pad_x: f32,
 ) -> bool {
-    let t = ui.ctx().animate_bool_with_time(
-        ui.make_persistent_id(("sidebar-tab-button", id)),
-        selected,
-        0.12,
-    );
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, TAB_HEIGHT), Sense::click());
+    let button_id = egui::Id::unique(("sidebar-tab-button", id));
+    let (rect, _) = ui.allocate_exact_size(vec2(width, TAB_HEIGHT), Sense::hover());
+    let resp = ui.interact(rect, button_id, Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
-    let fg = lerp_color(palette.text, palette.on_accent, t);
+    let fg = palette.text;
     let text_w = (rect.width() - 2.0 * pad_x).max(1.0);
     let mut job = LayoutJob::single_section(
         label.to_owned(),
@@ -517,28 +516,8 @@ fn sidebar_tab_button(
     let activated = resp.clicked()
         || (resp.has_focus()
             && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)));
-    let hovered = resp.hovered();
-    let fill = if hovered && !selected {
-        lerp_color(palette.panel_alt, palette.accent, 0.18)
-    } else {
-        lerp_color(palette.panel_alt, palette.accent, t)
-    };
-    let border = if resp.has_focus() {
-        Stroke::new(
-            2.0,
-            if selected {
-                palette.on_accent
-            } else {
-                palette.accent
-            },
-        )
-    } else if selected || hovered {
-        Stroke::new(1.0, palette.accent)
-    } else {
-        Stroke::new(1.0, palette.border)
-    };
+    button_surface(ui, palette, rect, &resp, selected);
     let painter = ui.painter();
-    painter.rect(rect, 8.0, fill, border, StrokeKind::Inside);
     let pos = pos2(
         rect.center().x - galley.size().x * 0.5,
         rect.center().y - galley.size().y * 0.5,
@@ -617,49 +596,18 @@ fn toc_nodes_ui(
         }
 
         if ui.is_rect_visible(row_rect) {
-            let radius = CornerRadius::same(7);
             let toggle_id = ui.make_persistent_id(("toc-toggle", key.as_str()));
             let ctx = ui.ctx().clone();
-            // Hover and disclosure motion are short and settle; active selection
-            // and focus rings are painted immediately.
-            let hover_t = ctx.animate_bool_with_time(
-                row_id.with("hover"),
-                !is_active && (row_resp.hovered() || row_resp.has_focus()),
-                0.12,
-            );
             let toggle_hot = toggle_resp.as_ref().is_some_and(|toggle| {
                 toggle.hovered() || toggle.has_focus() || toggle.is_pointer_button_down_on()
             });
             let painter = ui.painter();
-            if is_active {
-                painter.rect_filled(label_area, radius, palette.selection);
-            } else if hover_t > 0.0 {
-                painter.rect_filled(
-                    label_area,
-                    radius,
-                    lerp_color(palette.panel, palette.panel_alt, hover_t),
-                );
-            }
-            if is_active {
-                let bar = Rect::from_min_size(
-                    pos2(label_area.left() + 2.0, label_area.top() + 6.0),
-                    vec2(3.0, (label_area.height() - 12.0).max(4.0)),
-                );
-                painter.rect_filled(bar, CornerRadius::same(2), palette.accent);
-            }
+            button_surface(ui, palette, label_area, &row_resp, is_active);
             let text_pos = pos2(
                 label_area.left() + hpad,
                 row_rect.top() + ((row_h - text_h) / 2.0).max(vpad),
             );
             painter.galley(text_pos, galley, palette.text);
-            if row_resp.has_focus() {
-                painter.rect_stroke(
-                    label_area.shrink(0.5),
-                    radius,
-                    Stroke::new(1.5, palette.accent),
-                    StrokeKind::Inside,
-                );
-            }
             if let Some(toggle) = toggle_resp.as_ref() {
                 let toggle_t =
                     ctx.animate_bool_with_time(toggle_id.with("hover"), toggle_hot, 0.12);

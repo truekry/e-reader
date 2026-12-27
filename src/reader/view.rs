@@ -6,7 +6,7 @@
 //! reflowed layout is scrolled so that the line containing that offset is at
 //! the top of the viewport.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +22,9 @@ use crate::model::{
     ThemeMode,
 };
 use crate::platform::{shortcuts, Palette};
-use crate::tts::sentence::{block_sentences, sentence_index_at, Pause, Sentence};
+use crate::tts::sentence::{
+    block_sentences, is_speakable, sentence_index_at, sentence_ranges, Pause, Sentence,
+};
 
 use super::fonts;
 use super::image::decode_image_limited;
@@ -64,6 +66,7 @@ pub struct ReaderOutput {
     pub link_clicked: Option<Target>,
     pub prev_clicked: bool,
     pub next_clicked: bool,
+    pub auto_scroll_finished: bool,
     /// True for one frame when a requested fragment was not found.
     pub anchor_missing: bool,
     /// True for one frame when a saved position was invalid.
@@ -191,6 +194,8 @@ struct LaidBlock {
     /// Character count of the block's plain text; 0 for image blocks (their
     /// fallback galley is not part of `plain_text`).
     text_len: usize,
+    /// Plain block text without synthetic hyphenation; used for accessibility.
+    text: String,
     image: Option<LaidImage>,
     /// Accessible label (alt text or localized fallback) of an image block.
     alt: Option<String>,
@@ -220,6 +225,27 @@ impl LaidBlock {
             Some(offsets) => (offsets.layout_start(start), offsets.layout_start(end)),
             None => (start, end),
         }
+    }
+
+    /// Plain link text for a layout-text span, without synthetic hyphens.
+    fn link_label(&self, span: &LinkSpan) -> String {
+        let (start, end) = match &self.offsets {
+            Some(offsets) if span.start < span.end => match (
+                offsets.layout_to_plain.get(span.start),
+                offsets.layout_to_plain.get(span.end - 1),
+            ) {
+                (Some(&lo), Some(&hi)) => (lo, hi + 1),
+                _ => (span.start, span.end),
+            },
+            _ => (span.start, span.end),
+        };
+        self.text
+            .chars()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .collect::<String>()
+            .trim()
+            .to_owned()
     }
 }
 
@@ -463,6 +489,234 @@ fn page_snap(starts: &[f32], y: f32) -> f32 {
         .partition_point(|&start| start <= y + 0.5)
         .saturating_sub(1);
     starts[idx]
+}
+
+fn paint_focus_ring(painter: &egui::Painter, rect: Rect, palette: &Palette) {
+    if rect.width() > 0.5 && rect.height() > 0.5 {
+        painter.rect_stroke(
+            rect,
+            2.0,
+            Stroke::new(2.0, palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// Activate a focused link or image via keyboard without acting behind popups.
+fn focus_activate(ui: &Ui, response: &egui::Response) -> bool {
+    if !response.has_focus() || egui::Popup::is_any_open(ui.ctx()) {
+        return false;
+    }
+    ui.input_mut(|i| {
+        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            || i.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+    })
+}
+
+fn consume_plain_key(ui: &Ui, key: egui::Key) -> bool {
+    ui.input_mut(|input| {
+        let mut pressed = false;
+        input.events.retain(|event| match event {
+            egui::Event::Key {
+                key: event_key,
+                pressed: true,
+                modifiers,
+                ..
+            } if *event_key == key
+                && !modifiers.shift
+                && !modifiers.alt
+                && !modifiers.ctrl
+                && !modifiers.command
+                && !modifiers.mac_cmd =>
+            {
+                pressed = true;
+                false
+            }
+            _ => true,
+        });
+        pressed
+    })
+}
+
+fn emit_link(target: &LinkTarget, out: &mut ReaderOutput, footnote_click: &mut Option<Target>) {
+    if out.link_clicked.is_some() || footnote_click.is_some() {
+        return;
+    }
+    match target {
+        LinkTarget::Footnote(target) => *footnote_click = Some(target.clone()),
+        LinkTarget::Internal(target) => out.link_clicked = Some(target.clone()),
+        LinkTarget::External(_) => {}
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectionKeyAction {
+    Left { word: bool },
+    Right { word: bool },
+    Up,
+    Down,
+    BlockStart,
+    BlockEnd,
+    DocumentStart,
+    DocumentEnd,
+}
+
+fn selection_key_action(key: egui::Key, modifiers: egui::Modifiers) -> Option<SelectionKeyAction> {
+    if modifiers.alt || !modifiers.shift {
+        return None;
+    }
+    let ctrl = modifiers.ctrl || modifiers.command;
+    match (key, ctrl) {
+        (egui::Key::ArrowLeft, false) => Some(SelectionKeyAction::Left { word: false }),
+        (egui::Key::ArrowRight, false) => Some(SelectionKeyAction::Right { word: false }),
+        (egui::Key::ArrowLeft, true) => Some(SelectionKeyAction::Left { word: true }),
+        (egui::Key::ArrowRight, true) => Some(SelectionKeyAction::Right { word: true }),
+        (egui::Key::ArrowUp, false) => Some(SelectionKeyAction::Up),
+        (egui::Key::ArrowDown, false) => Some(SelectionKeyAction::Down),
+        (egui::Key::Home, false) => Some(SelectionKeyAction::BlockStart),
+        (egui::Key::End, false) => Some(SelectionKeyAction::BlockEnd),
+        (egui::Key::Home, true) => Some(SelectionKeyAction::DocumentStart),
+        (egui::Key::End, true) => Some(SelectionKeyAction::DocumentEnd),
+        _ => None,
+    }
+}
+
+fn grapheme_boundaries(text: &str) -> Vec<usize> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut out = vec![0usize];
+    let mut chars = 0usize;
+    for grapheme in text.graphemes(true) {
+        chars += grapheme.chars().count();
+        out.push(chars);
+    }
+    out
+}
+
+fn grapheme_prev(text: &str, offset: usize) -> usize {
+    let boundaries = grapheme_boundaries(text);
+    let idx = boundaries.partition_point(|&boundary| boundary < offset);
+    if idx == 0 {
+        0
+    } else {
+        boundaries[idx - 1]
+    }
+}
+
+fn grapheme_next(text: &str, offset: usize) -> usize {
+    let boundaries = grapheme_boundaries(text);
+    let idx = boundaries.partition_point(|&boundary| boundary <= offset);
+    boundaries
+        .get(idx)
+        .copied()
+        .unwrap_or_else(|| boundaries.last().copied().unwrap_or(0))
+}
+
+struct WordSegment {
+    start: usize,
+    end: usize,
+    alnum: bool,
+}
+
+fn word_segments(text: &str) -> Vec<WordSegment> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut pos = 0usize;
+    text.split_word_bounds()
+        .map(|segment| {
+            let start = pos;
+            pos += segment.chars().count();
+            WordSegment {
+                start,
+                end: pos,
+                alnum: segment.chars().any(char::is_alphanumeric),
+            }
+        })
+        .collect()
+}
+
+fn next_word_offset(text: &str, offset: usize) -> usize {
+    let segments = word_segments(text);
+    let len = text.chars().count();
+    if offset >= len {
+        return len;
+    }
+    let Some(idx) = segments
+        .iter()
+        .position(|segment| segment.start <= offset && offset < segment.end)
+    else {
+        return len;
+    };
+    segments[idx + 1..]
+        .iter()
+        .find(|segment| segment.alnum)
+        .map_or(len, |segment| segment.start)
+}
+
+fn prev_word_offset(text: &str, offset: usize) -> usize {
+    let len = text.chars().count();
+    let offset = offset.min(len);
+    if offset == 0 {
+        return 0;
+    }
+    let segments = word_segments(text);
+    let pos = offset - 1;
+    let Some(idx) = segments
+        .iter()
+        .position(|segment| segment.start <= pos && pos < segment.end)
+    else {
+        return 0;
+    };
+    if segments[idx].alnum && offset > segments[idx].start && offset <= segments[idx].end {
+        return segments[idx].start;
+    }
+    segments[..idx]
+        .iter()
+        .rev()
+        .find(|segment| segment.alnum)
+        .map_or(0, |segment| segment.start)
+}
+
+/// Row index, row y, row height and x offset (all in galley space) for a cursor.
+fn block_row_at(block: &LaidBlock, char_offset: usize) -> Option<(usize, f32, f32, f32)> {
+    let galley = block.galley.as_ref()?;
+    if galley.rows.is_empty() {
+        return None;
+    }
+    let layout_offset = match &block.offsets {
+        Some(offsets) => offsets.layout_start(char_offset),
+        None => char_offset.min(block.text_len),
+    };
+    let mut row_start = 0usize;
+    for (ri, row) in galley.rows.iter().enumerate() {
+        let glyphs = row.glyphs.len();
+        let count = row_char_count(row);
+        let at_row_end = layout_offset == row_start + glyphs
+            && (row.ends_with_newline || ri + 1 == galley.rows.len());
+        if layout_offset < row_start + glyphs || at_row_end {
+            let idx = layout_offset.saturating_sub(row_start).min(glyphs);
+            let x = if idx < glyphs {
+                let glyph = &row.glyphs[idx];
+                row.pos.x + glyph.pos.x
+            } else if glyphs > 0 {
+                let glyph = &row.glyphs[glyphs - 1];
+                row.pos.x + glyph.pos.x + glyph.advance_width
+            } else {
+                row.pos.x
+            };
+            return Some((ri, row.pos.y, row.size.y, x));
+        }
+        row_start += count;
+    }
+    let row = galley.rows.last()?;
+    let x = row.glyphs.last().map_or(row.pos.x, |glyph| {
+        row.pos.x + glyph.pos.x + glyph.advance_width
+    });
+    Some((galley.rows.len() - 1, row.pos.y, row.size.y, x))
+}
+
+fn block_row_span(block: &LaidBlock, char_offset: usize) -> Option<(f32, f32)> {
+    let (_, row_y, row_h, _) = block_row_at(block, char_offset)?;
+    let top = block.y + block.text_y + row_y;
+    Some((top, top + row_h))
 }
 
 /// Link hit rectangles of one block for rows intersecting the viewport.
@@ -1165,6 +1419,9 @@ pub struct ReaderView {
     /// Selected text range as `((first_block, start), (last_block, end))` in
     /// plain-text character offsets.
     pub(crate) selection: Option<((usize, usize), (usize, usize))>,
+    /// Fixed anchor and moving end of a keyboard selection in plain-text offsets.
+    keyboard_anchor: Option<(usize, usize)>,
+    keyboard_active: Option<(usize, usize)>,
     /// Text anchor captured while a primary drag is held, so scrolling during
     /// the drag keeps the selection start on the original text.
     drag_anchor: Option<(usize, usize)>,
@@ -1186,6 +1443,8 @@ pub struct ReaderView {
     layout: Option<ChapterLayout>,
     layout_key: Option<LayoutKey>,
     scroll: f32,
+    /// Keep the text target across reflows; a snapped page start loses the exact line.
+    reflow_anchor: Option<(usize, usize)>,
     viewport_h: f32,
     /// Furthest reachable scroll offset of the current layout/mode.
     max_scroll: f32,
@@ -1229,6 +1488,8 @@ impl ReaderView {
             footnote: None,
             chapter_step: None,
             selection: None,
+            keyboard_anchor: None,
+            keyboard_active: None,
             drag_anchor: None,
             search_hit: None,
             search_rect: None,
@@ -1243,6 +1504,7 @@ impl ReaderView {
             layout: None,
             layout_key: None,
             scroll: 0.0,
+            reflow_anchor: None,
             viewport_h: 0.0,
             max_scroll: 0.0,
             scroll_anim: None,
@@ -1301,6 +1563,8 @@ impl ReaderView {
         let text = &self.parsed.blocks[i].plain_text;
         if response.triple_clicked() {
             self.selection = Some(((i, 0), (i, text.chars().count())));
+            self.keyboard_anchor = None;
+            self.keyboard_active = None;
             self.drag_anchor = None;
         } else if response.double_clicked() {
             let mut start = 0;
@@ -1312,6 +1576,8 @@ impl ReaderView {
                 }
                 start = end;
             }
+            self.keyboard_anchor = None;
+            self.keyboard_active = None;
             self.drag_anchor = None;
         } else if response.dragged_by(egui::PointerButton::Primary) {
             let from = self.drag_anchor.unwrap_or_else(|| {
@@ -1323,8 +1589,12 @@ impl ReaderView {
             });
             let to = (i, offset);
             self.selection = (from != to).then_some((from.min(to), from.max(to)));
+            self.keyboard_anchor = None;
+            self.keyboard_active = None;
         } else if response.clicked() {
             self.selection = None;
+            self.keyboard_anchor = None;
+            self.keyboard_active = None;
             self.drag_anchor = None;
         }
     }
@@ -1344,10 +1614,382 @@ impl ReaderView {
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 
+    /// Select the whole readable text of the current chapter (keyboard select all).
+    pub(crate) fn select_all_text(&mut self) {
+        let Some(first) = self
+            .parsed
+            .blocks
+            .iter()
+            .position(|b| b.kind != BlockKind::Image && !b.plain_text.is_empty())
+        else {
+            return;
+        };
+        let Some(last) = self
+            .parsed
+            .blocks
+            .iter()
+            .rposition(|b| b.kind != BlockKind::Image && !b.plain_text.is_empty())
+        else {
+            return;
+        };
+        let end = self.parsed.blocks[last].plain_text.chars().count();
+        self.selection = Some(((first, 0), (last, end)));
+        self.keyboard_anchor = Some((first, 0));
+        self.keyboard_active = Some((last, end));
+        self.drag_anchor = None;
+    }
+
+    fn readable_block(&self, index: usize) -> bool {
+        self.parsed
+            .blocks
+            .get(index)
+            .is_some_and(|block| block.kind != BlockKind::Image && !block.plain_text.is_empty())
+    }
+
+    fn next_readable_block(&self, start: usize) -> Option<usize> {
+        (start..self.parsed.blocks.len()).find(|&index| self.readable_block(index))
+    }
+
+    fn prev_readable_block(&self, before: usize) -> Option<usize> {
+        (0..before.min(self.parsed.blocks.len()))
+            .rev()
+            .find(|&index| self.readable_block(index))
+    }
+
+    fn last_readable_block(&self) -> Option<usize> {
+        (0..self.parsed.blocks.len())
+            .rev()
+            .find(|&index| self.readable_block(index))
+    }
+
+    fn readable_position_valid(&self, (block, offset): (usize, usize)) -> bool {
+        self.readable_block(block) && offset <= self.parsed.blocks[block].plain_text.chars().count()
+    }
+
+    pub(crate) fn keyboard_selection_ready(&self) -> bool {
+        self.loaded && self.layout.is_some()
+    }
+
+    fn keyboard_endpoints(&self) -> Option<((usize, usize), (usize, usize))> {
+        if let (Some(anchor), Some(active)) = (self.keyboard_anchor, self.keyboard_active) {
+            let ordered = if anchor <= active {
+                (anchor, active)
+            } else {
+                (active, anchor)
+            };
+            let expected_selection = (ordered.0 != ordered.1).then_some((ordered.0, ordered.1));
+            if self.selection == expected_selection
+                && self.readable_position_valid(anchor)
+                && self.readable_position_valid(active)
+            {
+                return Some((anchor, active));
+            }
+        }
+        if let Some((first, last)) = self.selection {
+            if self.readable_position_valid(first) && self.readable_position_valid(last) {
+                return Some((first, last));
+            }
+        }
+        let pos = self.current_text()?;
+        self.readable_position_valid(pos).then_some((pos, pos))
+    }
+
+    fn move_selection_horizontal(
+        &self,
+        (block_index, offset): (usize, usize),
+        forward: bool,
+        word: bool,
+    ) -> (usize, usize) {
+        let Some(block) = self.parsed.blocks.get(block_index) else {
+            return (block_index, offset);
+        };
+        let text = &block.plain_text;
+        let len = text.chars().count();
+        let offset = offset.min(len);
+        if forward {
+            let next = if word {
+                next_word_offset(text, offset)
+            } else {
+                grapheme_next(text, offset)
+            };
+            if next > offset {
+                return (block_index, next);
+            }
+            if let Some(next_block) = self.next_readable_block(block_index + 1) {
+                let next_text = &self.parsed.blocks[next_block].plain_text;
+                let next_len = next_text.chars().count();
+                let target = if word {
+                    let target = next_word_offset(next_text, 0);
+                    if target == 0 {
+                        grapheme_next(next_text, 0).min(next_len)
+                    } else {
+                        target
+                    }
+                } else {
+                    grapheme_next(next_text, 0)
+                };
+                return (next_block, target);
+            }
+            (block_index, len)
+        } else {
+            let prev = if word {
+                prev_word_offset(text, offset)
+            } else {
+                grapheme_prev(text, offset)
+            };
+            if prev < offset {
+                return (block_index, prev);
+            }
+            if let Some(prev_block) = self.prev_readable_block(block_index) {
+                let prev_text = &self.parsed.blocks[prev_block].plain_text;
+                let prev_len = prev_text.chars().count();
+                let target = if word {
+                    prev_word_offset(prev_text, prev_len)
+                } else {
+                    grapheme_prev(prev_text, prev_len)
+                };
+                return (prev_block, target);
+            }
+            (block_index, 0)
+        }
+    }
+
+    fn move_selection_vertical(
+        &self,
+        (block_index, offset): (usize, usize),
+        down: bool,
+    ) -> (usize, usize) {
+        let Some(layout) = self.layout.as_ref() else {
+            return (block_index, offset);
+        };
+        let Some(block) = layout.blocks.get(block_index) else {
+            return (block_index, offset);
+        };
+        let Some((row_index, _, _, x_local)) = block_row_at(block, offset) else {
+            return (block_index, offset);
+        };
+        let desired_x = block.text_x + x_local;
+        let target_block;
+        let target_row;
+        if down {
+            let rows = block.galley.as_ref().map_or(0, |galley| galley.rows.len());
+            if row_index + 1 < rows {
+                target_block = block_index;
+                target_row = row_index + 1;
+            } else {
+                let Some(next_block) = self.next_readable_block(block_index + 1) else {
+                    return (block_index, offset);
+                };
+                target_block = next_block;
+                target_row = 0;
+            }
+        } else if row_index > 0 {
+            target_block = block_index;
+            target_row = row_index - 1;
+        } else {
+            let Some(prev_block) = self.prev_readable_block(block_index) else {
+                return (block_index, offset);
+            };
+            target_block = prev_block;
+            target_row = layout
+                .blocks
+                .get(prev_block)
+                .and_then(|block| block.galley.as_ref())
+                .map_or(0, |galley| galley.rows.len().saturating_sub(1));
+        }
+        let Some(target) = layout.blocks.get(target_block) else {
+            return (block_index, offset);
+        };
+        let Some(galley) = target.galley.as_ref() else {
+            return (block_index, offset);
+        };
+        let Some(row) = galley.rows.get(target_row) else {
+            return (block_index, offset);
+        };
+        let local_x = desired_x - target.text_x;
+        let cursor = galley.cursor_from_pos(Vec2::new(local_x, row.pos.y + row.size.y * 0.5));
+        (target_block, target.plain_offset(cursor.index.0))
+    }
+
+    fn keep_selection_end_visible(&mut self, (block_index, offset): (usize, usize)) {
+        let mode = self
+            .layout_key
+            .as_ref()
+            .map(|key| key.reading_mode)
+            .unwrap_or(ReadingMode::Scroll);
+        let viewport_h = self.viewport_h.max(1.0);
+        let target_scroll = {
+            let Some(layout) = self.layout.as_ref() else {
+                return;
+            };
+            let Some(block) = layout.blocks.get(block_index) else {
+                return;
+            };
+            let Some((top, bottom)) = block_row_span(block, offset) else {
+                return;
+            };
+            let mut target = self.scroll;
+            match mode {
+                ReadingMode::Scroll => {
+                    let margin = (viewport_h * 0.12).clamp(8.0, 48.0);
+                    let max_scroll = (layout.total_height - viewport_h).max(0.0);
+                    if top < target {
+                        target = top - margin;
+                    } else if bottom > target + viewport_h {
+                        target = bottom + margin - viewport_h;
+                    }
+                    target.clamp(0.0, max_scroll)
+                }
+                ReadingMode::SinglePage | ReadingMode::DoublePage => {
+                    let starts = layout.page_starts(viewport_h);
+                    if starts.is_empty() {
+                        return;
+                    }
+                    let current_page = starts
+                        .partition_point(|&start| start <= self.scroll + 0.5)
+                        .saturating_sub(1);
+                    let visible_last = if mode == ReadingMode::DoublePage {
+                        (current_page + 1).min(starts.len() - 1)
+                    } else {
+                        current_page
+                    };
+                    let target_page = starts
+                        .partition_point(|&start| start <= top + 0.5)
+                        .saturating_sub(1);
+                    if target_page < current_page || target_page > visible_last {
+                        starts[target_page]
+                    } else {
+                        self.scroll
+                    }
+                }
+            }
+        };
+        if (target_scroll - self.scroll).abs() > 0.5 {
+            self.scroll = target_scroll;
+            self.reflow_anchor = Some((block_index, offset));
+            self.scroll_anim = None;
+            self.follow_speech = false;
+            self.reveal_marked = false;
+        }
+    }
+
+    fn apply_keyboard_selection(&mut self, anchor: (usize, usize), active: (usize, usize)) {
+        self.keyboard_anchor = Some(anchor);
+        self.keyboard_active = Some(active);
+        let ordered = if anchor <= active {
+            (anchor, active)
+        } else {
+            (active, anchor)
+        };
+        self.selection = (ordered.0 != ordered.1).then_some((ordered.0, ordered.1));
+        self.drag_anchor = None;
+        self.keep_selection_end_visible(active);
+    }
+
+    /// Extend or shrink the selection from the document anchor with Shift keys.
+    pub(crate) fn handle_selection_keys(&mut self, ui: &Ui) -> bool {
+        if !self.keyboard_selection_ready() || self.zoom.is_some() || self.footnote.is_some() {
+            return false;
+        }
+        let Some((anchor, mut active)) = self.keyboard_endpoints() else {
+            return false;
+        };
+        let actions = ui.input_mut(|input| {
+            let mut actions = Vec::new();
+            input.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                if !*pressed {
+                    return true;
+                }
+                let Some(action) = selection_key_action(*key, *modifiers) else {
+                    return true;
+                };
+                actions.push(action);
+                false
+            });
+            actions
+        });
+        if actions.is_empty() {
+            return false;
+        }
+        for action in actions {
+            active = match action {
+                SelectionKeyAction::Left { word } => {
+                    self.move_selection_horizontal(active, false, word)
+                }
+                SelectionKeyAction::Right { word } => {
+                    self.move_selection_horizontal(active, true, word)
+                }
+                SelectionKeyAction::Up => self.move_selection_vertical(active, false),
+                SelectionKeyAction::Down => self.move_selection_vertical(active, true),
+                SelectionKeyAction::BlockStart => (active.0, 0),
+                SelectionKeyAction::BlockEnd => {
+                    let len = self
+                        .parsed
+                        .blocks
+                        .get(active.0)
+                        .map_or(0, |block| block.plain_text.chars().count());
+                    (active.0, len)
+                }
+                SelectionKeyAction::DocumentStart => self
+                    .next_readable_block(0)
+                    .map_or(active, |block| (block, 0)),
+                SelectionKeyAction::DocumentEnd => {
+                    self.last_readable_block().map_or(active, |block| {
+                        let len = self.parsed.blocks[block].plain_text.chars().count();
+                        (block, len)
+                    })
+                }
+            };
+        }
+        self.apply_keyboard_selection(anchor, active);
+        true
+    }
+
+    /// Screen position of the first visible text line for keyboard context menus.
+    pub(crate) fn visible_anchor_screen(&self) -> Option<Pos2> {
+        let (bi, offset) = self.visible_anchor()?;
+        let layout = self.layout.as_ref()?;
+        let block = layout.blocks.get(bi)?;
+        let row_y = if block.text_len > 0 {
+            layout.scroll_for_offset(bi, offset)
+        } else {
+            block.y
+        };
+        if let Some((_, origin)) = self.paged_origins.iter().find(|(rect, origin)| {
+            let page_start = rect.top() - origin.y;
+            row_y >= page_start - 0.5 && row_y <= page_start + rect.height() + 0.5
+        }) {
+            return Some(Pos2::new(
+                origin.x + block.x + block.text_x,
+                origin.y + row_y,
+            ));
+        }
+        if let Some((_, origin)) = self.paged_origins.first() {
+            return Some(Pos2::new(
+                origin.x + block.x + block.text_x,
+                origin.y + row_y,
+            ));
+        }
+        Some(Pos2::new(
+            self.article_origin.x + block.x + block.text_x,
+            self.article_origin.y + row_y,
+        ))
+    }
+
     /// Jump to `(block, char_offset)` (search hits, bookmarks, ...). A manual
     /// jump ends speech follow mode so a newly spoken sentence is highlighted
     /// but no longer pulls the view away from the chosen place.
     pub(crate) fn seek(&mut self, block: usize, char_offset: usize) {
+        self.reflow_anchor = Some((block, char_offset));
         self.follow_speech = false;
         self.reveal_marked = false;
         self.scroll_anim = None;
@@ -1362,6 +2004,7 @@ impl ReaderView {
 
     /// Scroll to a chapter fraction `0.0..=1.0` (1.0 = chapter end).
     pub fn seek_fraction(&mut self, fraction: f32) {
+        self.reflow_anchor = None;
         let fraction = if fraction.is_finite() {
             fraction.clamp(0.0, 1.0)
         } else {
@@ -1409,6 +2052,8 @@ impl ReaderView {
         self.footnote = None;
         self.chapter_step = None;
         self.selection = None;
+        self.keyboard_anchor = None;
+        self.keyboard_active = None;
         self.drag_anchor = None;
         self.search_hit = None;
         self.search_rect = None;
@@ -1423,6 +2068,7 @@ impl ReaderView {
         self.layout = None;
         self.layout_key = None;
         self.scroll = 0.0;
+        self.reflow_anchor = None;
         self.viewport_h = 0.0;
         self.max_scroll = 0.0;
         self.scroll_anim = None;
@@ -1462,6 +2108,8 @@ impl ReaderView {
         self.parsed = parsed;
         self.loaded = true;
         self.selection = None;
+        self.keyboard_anchor = None;
+        self.keyboard_active = None;
         self.drag_anchor = None;
         self.search_hit = None;
         self.search_rect = None;
@@ -1475,6 +2123,7 @@ impl ReaderView {
         self.layout = None;
         self.layout_key = None;
         self.scroll = 0.0;
+        self.reflow_anchor = None;
         self.viewport_h = 0.0;
         self.max_scroll = 0.0;
         self.scroll_anim = None;
@@ -1631,6 +2280,7 @@ impl ReaderView {
                 text_y: 0.0,
                 galley: None,
                 text_len: 0,
+                text: String::new(),
                 image: None,
                 alt: None,
                 marker: None,
@@ -1765,6 +2415,7 @@ impl ReaderView {
                 }
             }
 
+            lb.text = block.plain_text.clone();
             y = lb.y + lb.height + space_after(block.kind, body) * spacing;
             laid_blocks.push(lb);
         }
@@ -1849,6 +2500,8 @@ impl ReaderView {
             return out;
         }
         let just_started = self.needs_start;
+        let has_next = has_next && prefs.auto_chapter;
+        let has_prev = has_prev && prefs.auto_chapter;
         let reading_rect = ui.available_rect_before_wrap();
 
         // The enlarged-image overlay owns input while open and closes on
@@ -1882,7 +2535,8 @@ impl ReaderView {
                 });
             }
         }
-        let content_input = input_enabled && !modal;
+        let popup_open = egui::Popup::is_any_open(ui.ctx());
+        let content_input = input_enabled && !modal && !popup_open;
         let text_edit_focused = ui.ctx().text_edit_focused();
         let pointer_over_reader = Self::pointer_over_reader(ui, reading_rect);
         let (interaction_cancels, dt, raw_wheel, pointer_down) = ui.input(|i| {
@@ -1941,15 +2595,12 @@ impl ReaderView {
             self.scroll_anim = None;
             let old_at_end =
                 !self.needs_start && self.max_scroll > 0.0 && self.scroll >= self.max_scroll - 0.5;
-            // Capture the first visible text location of the old layout before
-            // changing typography, column geometry or the reading mode.
-            let old_pos = if self.needs_start {
-                None
-            } else {
-                self.layout
+            if !self.needs_start && !old_at_end && self.reflow_anchor.is_none() {
+                self.reflow_anchor = self
+                    .layout
                     .as_ref()
-                    .and_then(|l| l.position_at(self.scroll, self.viewport_h.max(reading_h)))
-            };
+                    .and_then(|l| l.position_at(self.scroll, self.viewport_h));
+            }
             let new_layout = self.build_layout(ui, &geom, prefs, palette, texts);
             let new_pages = if mode == ReadingMode::Scroll {
                 Vec::new()
@@ -1973,16 +2624,18 @@ impl ReaderView {
                         snap(fraction.clamp(0.0, 1.0) * new_max.max(0.0))
                     }
                     PendingScroll::Saved { block, char_offset } => {
+                        self.reflow_anchor = Some((block, char_offset));
                         snap(new_layout.scroll_for_offset(block, char_offset))
                     }
-                    PendingScroll::Anchor { block, .. } => {
+                    PendingScroll::Anchor { block, char_offset } => {
+                        self.reflow_anchor = Some((block, char_offset));
                         snap(new_layout.scroll_for_block_top(block))
                     }
                 }
+            } else if let Some((block, offset)) = self.reflow_anchor {
+                snap(new_layout.scroll_for_offset(block, offset))
             } else if old_at_end {
                 new_max
-            } else if let Some((block, offset)) = old_pos {
-                snap(new_layout.scroll_for_offset(block, offset))
             } else {
                 snap(self.scroll)
             };
@@ -2016,6 +2669,7 @@ impl ReaderView {
         if self.reveal_marked {
             if self.follow_speech {
                 if let Some(marked) = &self.marked {
+                    self.reflow_anchor = Some((marked.block, marked.start));
                     if mode == ReadingMode::Scroll {
                         if let Some(target) = self.reveal_target(marked, reading_h, max_scroll) {
                             self.scroll = target;
@@ -2064,6 +2718,7 @@ impl ReaderView {
         }
 
         self.paged_origins.clear();
+        let initial_scroll = self.scroll;
         // Scroll mode: fill the reading area so custom book colours cover the
         // chrome panel surface underneath.
         ui.painter()
@@ -2169,6 +2824,8 @@ impl ReaderView {
             if max_scroll <= 0.0 || self.scroll >= max_scroll - 0.5 {
                 if has_next && !self.turn_pending {
                     self.request_chapter_step(true, has_prev, has_next, &mut out);
+                } else if !has_next {
+                    out.auto_scroll_finished = true;
                 }
             } else {
                 let speed = prefs.auto_scroll_speed.clamp(10.0, 300.0);
@@ -2200,6 +2857,11 @@ impl ReaderView {
                 let col_left = ui.max_rect().left()
                     + ((ui.max_rect().width() - layout.col_width) * 0.5).max(0.0);
                 self.article_origin = Pos2::new(col_left, content_top);
+                let visible_rect = Rect::from_min_max(
+                    Pos2::new(col_left, content_top + view_top),
+                    Pos2::new(col_left + layout.col_width, content_top + view_bottom),
+                )
+                .intersect(ui.clip_rect());
 
                 ui.set_height(layout.total_height.max(1.0));
 
@@ -2250,17 +2912,40 @@ impl ReaderView {
                                 image_zoom_hit = Some((image.texture_id, rect.size()));
                             }
                         }
-                    }
-                    if let Some(alt) = &block.alt {
+                        if let Some(alt) = &block.alt {
+                            let visible = rect.intersect(visible_rect);
+                            if visible.width() > 0.5 && visible.height() > 0.5 {
+                                let id = ui.make_persistent_id(("reader-image", bi));
+                                let sense = if interactive {
+                                    Sense::focusable_noninteractive()
+                                } else {
+                                    Sense::hover()
+                                };
+                                let response = ui.interact(rect, id, sense);
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::Role::Image, true, alt)
+                                });
+                                if response.has_focus() {
+                                    paint_focus_ring(painter, rect, palette);
+                                }
+                                if interactive && focus_activate(ui, &response) {
+                                    image_zoom_hit = Some((image.texture_id, rect.size()));
+                                }
+                            }
+                        }
+                    } else if let Some(alt) = &block.alt {
                         let rect = Rect::from_min_size(
                             Pos2::new(col_left + block.x, content_top + block.y),
                             Vec2::new(block.width, block.height),
                         );
-                        let id = ui.make_persistent_id(("reader-image", bi));
-                        let response = ui.interact(rect, id, Sense::hover());
-                        response.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Image, true, alt)
-                        });
+                        let visible = rect.intersect(visible_rect);
+                        if visible.width() > 0.5 && visible.height() > 0.5 {
+                            let id = ui.make_persistent_id(("reader-image", bi));
+                            let response = ui.interact(rect, id, Sense::hover());
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Image, true, alt)
+                            });
+                        }
                     }
                     if let Some(marked) = marked {
                         if marked.block == bi {
@@ -2314,35 +2999,85 @@ impl ReaderView {
                             galley.clone(),
                             palette.text,
                         );
+                        if block.text_len > 0 && block.end_y() >= view_top && block.y <= view_bottom
+                        {
+                            let rect = Rect::from_min_size(
+                                Pos2::new(
+                                    col_left + block.text_x,
+                                    content_top + block.y + block.text_y,
+                                ),
+                                galley.size(),
+                            )
+                            .intersect(visible_rect);
+                            if rect.width() > 0.5 && rect.height() > 0.5 {
+                                let response = ui.interact(
+                                    rect,
+                                    ui.make_persistent_id(("reading-text", bi)),
+                                    Sense::hover(),
+                                );
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::Paragraph,
+                                        true,
+                                        block.text.as_str(),
+                                    )
+                                });
+                            }
+                        }
                     }
 
                     if interactive && !block.links.is_empty() {
-                        for hit in block_link_rects(block, view_top, view_bottom) {
-                            let rect = hit.rect.translate(Vec2::new(col_left, content_top));
-                            let id = ui.make_persistent_id((
-                                "reader-link",
-                                bi,
-                                hit.span_index,
-                                hit.row_index,
-                            ));
-                            let response = ui.interact(rect, id, Sense::hover());
-                            // External links are display-only: no action.
-                            match &hit.target {
-                                LinkTarget::Internal(target) | LinkTarget::Footnote(target) => {
-                                    if ui.rect_contains_pointer(rect)
-                                        && ui.input(|i| i.pointer.primary_clicked())
-                                        && out.link_clicked.is_none()
-                                        && footnote_click.is_none()
-                                    {
-                                        if matches!(&hit.target, LinkTarget::Footnote(_)) {
-                                            footnote_click = Some(target.clone());
-                                        } else {
-                                            out.link_clicked = Some(target.clone());
-                                        }
-                                    }
-                                    response.on_hover_cursor(CursorIcon::PointingHand);
+                        let hits = block_link_rects(block, view_top, view_bottom);
+                        let offset = Vec2::new(col_left, content_top);
+                        for (si, span) in block.links.iter().enumerate() {
+                            if !matches!(
+                                &span.target,
+                                LinkTarget::Internal(_) | LinkTarget::Footnote(_)
+                            ) {
+                                continue;
+                            }
+                            let span_hits: Vec<&LinkHit> =
+                                hits.iter().filter(|hit| hit.span_index == si).collect();
+                            if span_hits.is_empty() {
+                                continue;
+                            }
+                            for hit in &span_hits {
+                                let rect = hit.rect.translate(offset);
+                                let id = ui.make_persistent_id((
+                                    "reader-link",
+                                    bi,
+                                    hit.span_index,
+                                    hit.row_index,
+                                ));
+                                let response = ui.interact(rect, id, Sense::hover());
+                                if ui.rect_contains_pointer(rect)
+                                    && ui.input(|i| i.pointer.primary_clicked())
+                                {
+                                    emit_link(&hit.target, &mut out, &mut footnote_click);
                                 }
-                                _ => {}
+                                response.on_hover_cursor(CursorIcon::PointingHand);
+                            }
+                            let focus_rect = span_hits
+                                .iter()
+                                .map(|hit| hit.rect.translate(offset))
+                                .reduce(|a, b| a.union(b))
+                                .expect("span hits");
+                            let response = ui.interact(
+                                focus_rect,
+                                ui.make_persistent_id(("reader-link", bi, si)),
+                                Sense::focusable_noninteractive(),
+                            );
+                            let label = block.link_label(span);
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Link, true, label.as_str())
+                            });
+                            if response.has_focus() {
+                                for hit in &span_hits {
+                                    paint_focus_ring(painter, hit.rect.translate(offset), palette);
+                                }
+                            }
+                            if focus_activate(ui, &response) {
+                                emit_link(&span.target, &mut out, &mut footnote_click);
                             }
                         }
                     }
@@ -2358,6 +3093,9 @@ impl ReaderView {
                 self.follow_speech = false;
             }
             self.scroll = rendered_scroll;
+        }
+        if self.scroll != initial_scroll {
+            self.reflow_anchor = None;
         }
         self.viewport_h = output.inner_rect.height().max(1.0);
         if let Some(hit) = image_zoom_hit {
@@ -2468,10 +3206,8 @@ impl ReaderView {
             if page_up || line_up {
                 backward = true;
             }
-            let arrow_right =
-                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight));
-            let arrow_left =
-                ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft));
+            let arrow_right = consume_plain_key(ui, egui::Key::ArrowRight);
+            let arrow_left = consume_plain_key(ui, egui::Key::ArrowLeft);
             if arrow_right {
                 forward = true;
             }
@@ -2494,6 +3230,8 @@ impl ReaderView {
         let mut zoom_click: Option<(egui::TextureId, Vec2)> = None;
         let mut footnote_click: Option<Target> = None;
         let mut search_rect: Option<Rect> = None;
+        let mut seen_text: HashSet<usize> = HashSet::new();
+        let mut seen_links: HashSet<(usize, usize)> = HashSet::new();
         let mut origins: Vec<(Rect, Pos2)> = Vec::with_capacity(columns);
         for slot in 0..columns {
             let page = page_index + slot;
@@ -2528,6 +3266,8 @@ impl ReaderView {
                 &mut zoom_click,
                 &mut footnote_click,
                 &mut search_rect,
+                &mut seen_text,
+                &mut seen_links,
             );
         }
         self.paged_origins = origins;
@@ -2579,6 +3319,7 @@ impl ReaderView {
             let target = page_index + step;
             if target <= last_index {
                 self.scroll = page_starts[target];
+                self.reflow_anchor = None;
                 self.follow_speech = false;
                 self.reveal_marked = false;
             } else if has_next {
@@ -2587,12 +3328,14 @@ impl ReaderView {
         } else if backward && !forward {
             if page_index >= step {
                 self.scroll = page_starts[page_index - step];
+                self.reflow_anchor = None;
                 self.follow_speech = false;
                 self.reveal_marked = false;
             } else if has_prev {
                 self.request_chapter_step(false, has_prev, has_next, out);
             } else if page_index > 0 {
                 self.scroll = page_starts[0];
+                self.reflow_anchor = None;
                 self.follow_speech = false;
                 self.reveal_marked = false;
             }
@@ -2616,6 +3359,8 @@ impl ReaderView {
         zoom_click: &mut Option<(egui::TextureId, Vec2)>,
         footnote_click: &mut Option<Target>,
         search_rect: &mut Option<Rect>,
+        seen_text: &mut HashSet<usize>,
+        seen_links: &mut HashSet<(usize, usize)>,
     ) {
         let origin = Pos2::new(page_rect.left(), page_rect.top() - page_start);
         let view_top = page_start;
@@ -2678,8 +3423,24 @@ impl ReaderView {
                         *zoom_click = Some((image.texture_id, rect.size()));
                     }
                 }
-            }
-            if let Some(alt) = &block.alt {
+                if let Some(alt) = &block.alt {
+                    let id = ui.make_persistent_id(("reader-image", page, bi));
+                    let sense = if input_enabled {
+                        Sense::focusable_noninteractive()
+                    } else {
+                        Sense::hover()
+                    };
+                    let response = ui.interact(rect, id, sense);
+                    response
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, alt));
+                    if response.has_focus() {
+                        paint_focus_ring(&painter, rect, palette);
+                    }
+                    if input_enabled && focus_activate(ui, &response) {
+                        *zoom_click = Some((image.texture_id, rect.size()));
+                    }
+                }
+            } else if let Some(alt) = &block.alt {
                 let rect = Rect::from_min_size(
                     Pos2::new(origin.x + block.x, origin.y + block.y),
                     Vec2::new(block.width, block.height),
@@ -2733,14 +3494,20 @@ impl ReaderView {
                         galley.size(),
                     )
                     .intersect(page_clip);
-                    let response = ui.interact(
-                        rect,
-                        ui.make_persistent_id(("reading-text", page, bi)),
-                        Sense::hover(),
-                    );
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Paragraph, true, galley.text())
-                    });
+                    if rect.width() > 0.5 && rect.height() > 0.5 && seen_text.insert(bi) {
+                        let response = ui.interact(
+                            rect,
+                            ui.make_persistent_id(("reading-text", page, bi)),
+                            Sense::hover(),
+                        );
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::Paragraph,
+                                true,
+                                block.text.as_str(),
+                            )
+                        });
+                    }
                 }
                 painter.galley(
                     Pos2::new(origin.x + block.text_x, origin.y + block.y + block.text_y),
@@ -2749,35 +3516,62 @@ impl ReaderView {
                 );
             }
             if input_enabled && !block.links.is_empty() {
-                for hit in block_link_rects(block, view_top, view_bottom) {
-                    let rect = hit.rect.translate(origin.to_vec2()).intersect(page_clip);
-                    if rect.width() <= 0.5 || rect.height() <= 0.5 {
+                let hits = block_link_rects(block, view_top, view_bottom);
+                for (si, span) in block.links.iter().enumerate() {
+                    if !matches!(
+                        &span.target,
+                        LinkTarget::Internal(_) | LinkTarget::Footnote(_)
+                    ) {
                         continue;
                     }
-                    let id = ui.make_persistent_id((
-                        "reader-link",
-                        page,
-                        bi,
-                        hit.span_index,
-                        hit.row_index,
-                    ));
-                    let response = ui.interact(rect, id, Sense::hover());
-                    match &hit.target {
-                        LinkTarget::Internal(target) | LinkTarget::Footnote(target) => {
-                            if ui.rect_contains_pointer(rect)
-                                && ui.input(|i| i.pointer.primary_clicked())
-                                && out.link_clicked.is_none()
-                                && footnote_click.is_none()
-                            {
-                                if matches!(&hit.target, LinkTarget::Footnote(_)) {
-                                    *footnote_click = Some(target.clone());
-                                } else {
-                                    out.link_clicked = Some(target.clone());
-                                }
-                            }
-                            response.on_hover_cursor(CursorIcon::PointingHand);
+                    let hits: Vec<&LinkHit> =
+                        hits.iter().filter(|hit| hit.span_index == si).collect();
+                    let mut rects = Vec::new();
+                    for hit in hits {
+                        let rect = hit.rect.translate(origin.to_vec2()).intersect(page_clip);
+                        if rect.width() <= 0.5 || rect.height() <= 0.5 {
+                            continue;
                         }
-                        _ => {}
+                        rects.push(rect);
+                        let id = ui.make_persistent_id((
+                            "reader-link",
+                            page,
+                            bi,
+                            hit.span_index,
+                            hit.row_index,
+                        ));
+                        let response = ui.interact(rect, id, Sense::hover());
+                        if ui.rect_contains_pointer(rect)
+                            && ui.input(|i| i.pointer.primary_clicked())
+                        {
+                            emit_link(&hit.target, out, footnote_click);
+                        }
+                        response.on_hover_cursor(CursorIcon::PointingHand);
+                    }
+                    if rects.is_empty() || !seen_links.insert((bi, si)) {
+                        continue;
+                    }
+                    let focus_rect = rects
+                        .iter()
+                        .copied()
+                        .reduce(|a, b| a.union(b))
+                        .expect("link rects");
+                    let response = ui.interact(
+                        focus_rect,
+                        ui.make_persistent_id(("reader-link", page, bi, si)),
+                        Sense::focusable_noninteractive(),
+                    );
+                    let label = block.link_label(span);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Link, true, label.as_str())
+                    });
+                    if response.has_focus() {
+                        for rect in &rects {
+                            paint_focus_ring(&painter, *rect, palette);
+                        }
+                    }
+                    if focus_activate(ui, &response) {
+                        emit_link(&span.target, out, footnote_click);
                     }
                 }
             }
@@ -2969,6 +3763,12 @@ impl ReaderView {
             let text = speech_block_text(block);
             let sentences = block_sentences(block_idx, &text);
             if sentences.is_empty() && !text.trim().is_empty() {
+                // A punctuation-only block had raw sentences before speech
+                // filtering; keep the paragraph pause instead of treating it
+                // like a decorative divider.
+                if !sentence_ranges(&text).is_empty() {
+                    continue;
+                }
                 if let Some(previous) = out.last_mut() {
                     previous.pause = Pause::Sentence;
                 }
@@ -3044,6 +3844,9 @@ impl ReaderView {
                 } else {
                     Pause::Sentence
                 };
+                if !is_speakable(&clipped) {
+                    continue;
+                }
                 if let Some(previous) = out.last_mut() {
                     if previous.block != block_idx {
                         previous.pause = Pause::Paragraph;
@@ -3454,6 +4257,148 @@ mod tests {
             source: MouseWheelSource::Wheel,
             modifiers: Modifiers::NONE,
         }
+    }
+
+    fn key_event_with_modifiers(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn key_events(key: Key, modifiers: Modifiers) -> Vec<Event> {
+        vec![
+            key_event_with_modifiers(key, modifiers),
+            Event::Key {
+                key,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers,
+            },
+        ]
+    }
+
+    #[derive(Clone, Debug)]
+    struct AkNode {
+        role: egui::accesskit::Role,
+        label: String,
+        focused: bool,
+        rect: Option<Rect>,
+    }
+
+    fn ak_nodes(full: &egui::FullOutput) -> Vec<AkNode> {
+        let Some(update) = full.platform_output.accesskit_update.as_ref() else {
+            return Vec::new();
+        };
+        update
+            .nodes
+            .iter()
+            .map(|(id, node)| AkNode {
+                role: node.role(),
+                label: node.label().unwrap_or("").to_owned(),
+                focused: update.focus == *id,
+                rect: node.bounds().map(|b| {
+                    Rect::from_min_max(
+                        Pos2::new(b.x0 as f32, b.y0 as f32),
+                        Pos2::new(b.x1 as f32, b.y1 as f32),
+                    )
+                }),
+            })
+            .collect()
+    }
+
+    fn has_focus_ring(full: &egui::FullOutput, target: Rect, color: Color32) -> bool {
+        fn walk(shape: &egui::Shape, target: Rect, color: Color32) -> bool {
+            match shape {
+                egui::Shape::Rect(rect) => {
+                    rect.stroke.width >= 1.5
+                        && rect.stroke.color == color
+                        && (rect.rect.min - target.min).length() < 2.0
+                        && (rect.rect.max - target.max).length() < 2.0
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| walk(shape, target, color)),
+                _ => false,
+            }
+        }
+        full.shapes
+            .iter()
+            .any(|clipped| walk(&clipped.shape, target, color))
+    }
+
+    fn show_with_document(
+        rig: &mut Rig,
+        events: Vec<Event>,
+        popup_open: bool,
+    ) -> (ReaderOutput, egui::FullOutput) {
+        let i18n =
+            crate::platform::I18n::load(crate::model::LanguagePref::En, crate::model::Language::En);
+        if popup_open {
+            egui::Popup::open_id(&rig.ctx, egui::Id::unique("view-test-popup"));
+        }
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(rig.width, rig.height),
+            )),
+            max_texture_side: Some(8192),
+            events,
+            ..Default::default()
+        };
+        let mut out = ReaderOutput::default();
+        let view = &mut rig.view;
+        let prefs = &rig.prefs;
+        let palette = &rig.palette;
+        let texts = &rig.texts;
+        let ctx = &rig.ctx;
+        let (hp, hn, ie) = (rig.has_prev, rig.has_next, rig.input_enabled);
+        let mut full = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::shelf::chapter::gesture(ui, &i18n, view, &mut Vec::new());
+                out = view.show(ui, prefs, palette, texts, hp, hn, ie);
+            });
+        });
+        full.textures_delta.clear();
+        (out, full)
+    }
+
+    fn focus_document(rig: &mut Rig) {
+        rig.ctx
+            .memory_mut(|m| m.request_focus(crate::shelf::chapter::document_id()));
+    }
+
+    fn tab_to_focused(rig: &mut Rig, role: egui::accesskit::Role, label: &str) -> egui::FullOutput {
+        for _ in 0..40 {
+            let (_, full) = show_with_document(rig, key_events(Key::Tab, Modifiers::NONE), false);
+            if ak_nodes(&full)
+                .iter()
+                .any(|node| node.focused && node.role == role && node.label == label)
+            {
+                return full;
+            }
+        }
+        panic!("Tab did not reach {role:?} {label:?}");
+    }
+
+    fn selection_key(rig: &mut Rig, key: Key, modifiers: Modifiers) -> ReaderOutput {
+        show_with_document(rig, vec![key_event_with_modifiers(key, modifiers)], false).0
+    }
+
+    fn ctrl_shift() -> Modifiers {
+        Modifiers {
+            ctrl: true,
+            command: true,
+            shift: true,
+            ..Modifiers::NONE
+        }
+    }
+
+    fn focus_reading_document(rig: &mut Rig) {
+        focus_document(rig);
+        let _ = show_with_document(rig, Vec::new(), false);
     }
 
     fn repaint_delay(full: &egui::FullOutput) -> std::time::Duration {
@@ -5514,6 +6459,179 @@ mod tests {
     }
 
     #[test]
+    fn selection_omits_punctuation_only_fragments_and_keeps_neighbors() {
+        use crate::tts::sentence::Pause;
+        let body = r#"<p>Er sagte:<br/>" ...<br/>Dann kam er.</p><p>„ ...</p><p>« ...</p><p>"</p><p>Äpfel sind rot. „Grüße…“ Dann kam Öl.</p><p>He said "Hi." Then left.</p>"#;
+        let mut rig = Rig::synthetic(body, StartPosition::ChapterStart);
+        rig.height = 700.0;
+        rig.plain();
+        assert_eq!(rig.view.parsed.blocks.len(), 6);
+
+        let last = rig.view.parsed.blocks.len() - 1;
+        let last_len = rig.view.parsed.blocks[last].plain_text.chars().count();
+        rig.view.selection = Some(((0, 0), (last, last_len)));
+        let selected = rig.view.selection_sentences();
+        let expected = [
+            "Er sagte:",
+            "Dann kam er.",
+            "Äpfel sind rot.",
+            "„Grüße…“",
+            "Dann kam Öl.",
+            "He said \"Hi.\"",
+            "Then left.",
+        ];
+        assert_eq!(
+            selected.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            selected.iter().map(|s| s.pause).collect::<Vec<_>>(),
+            [
+                Pause::Line,
+                Pause::Paragraph,
+                Pause::Sentence,
+                Pause::Sentence,
+                Pause::Paragraph,
+                Pause::Sentence,
+                Pause::Paragraph,
+            ]
+        );
+        for sentence in &selected {
+            assert!(
+                crate::tts::sentence::is_speakable(&sentence.text),
+                "unspeakable selection segment {:?}",
+                sentence.text
+            );
+            let whole = speech_block_text(&rig.view.parsed.blocks[sentence.block]);
+            let chars: Vec<char> = whole.chars().collect();
+            let slice: String = chars[sentence.start..sentence.end].iter().collect();
+            assert_eq!(slice, sentence.text);
+        }
+        assert_eq!(
+            rig.view
+                .chapter_sentences()
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+
+        // Pure punctuation blocks produce no sentences when selected whole.
+        for block in [1usize, 2, 3] {
+            let len = rig.view.parsed.blocks[block].plain_text.chars().count();
+            rig.view.selection = Some(((block, 0), (block, len)));
+            assert!(
+                rig.view.selection_sentences().is_empty(),
+                "punctuation-only block {block}"
+            );
+        }
+
+        // Clipping a normal sentence to only its quote/ellipsis leaves nothing.
+        let mixed = 4usize;
+        let text = rig.view.parsed.blocks[mixed].plain_text.clone();
+        let chars: Vec<char> = text.chars().collect();
+        let quote = chars.iter().position(|&c| c == '„').unwrap();
+        let ellipsis = chars.iter().position(|&c| c == '…').unwrap();
+        assert_eq!(ellipsis, quote + 6);
+        for (start, end) in [
+            (quote, quote + 1),
+            (quote + 7, quote + 8),
+            (ellipsis, ellipsis + 2),
+        ] {
+            rig.view.selection = Some(((mixed, start), (mixed, end)));
+            assert!(
+                rig.view.selection_sentences().is_empty(),
+                "clipped fragment {start}..{end}"
+            );
+        }
+
+        // A clipped mixed-Unicode selection keeps its exact text and offsets.
+        let start = quote + 3;
+        let end = quote + 8;
+        rig.view.selection = Some(((mixed, start), (mixed, end)));
+        let selected = rig.view.selection_sentences();
+        assert_eq!(selected.len(), 1);
+        let sentence = &selected[0];
+        let expected_text: String = chars[start..end].iter().collect();
+        assert_eq!(expected_text, "üße…“");
+        assert_eq!(
+            (sentence.block, sentence.start, sentence.end),
+            (mixed, start, end)
+        );
+        assert_eq!(sentence.text, expected_text);
+        assert_eq!(sentence.pause, Pause::Paragraph);
+
+        // Clipped straight quote inside English direct speech is dropped too.
+        let english = 5usize;
+        let text = rig.view.parsed.blocks[english].plain_text.clone();
+        let first_quote = text.chars().position(|c| c == '"').unwrap();
+        rig.view.selection = Some(((english, first_quote), (english, first_quote + 1)));
+        assert!(rig.view.selection_sentences().is_empty());
+    }
+
+    #[test]
+    fn punctuation_only_blocks_keep_paragraph_pause_unlike_decorative_dividers() {
+        use crate::tts::sentence::Pause;
+        let body = r#"<p>Mid one.</p><p>" ...</p><p>„ …</p><p>« ... »</p><p>Mid two.</p><p>…</p>"#;
+        let mut rig = Rig::synthetic(body, StartPosition::ChapterStart);
+        rig.plain();
+        let sentences = rig.view.chapter_sentences();
+        assert_eq!(
+            sentences
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Mid one.", "Mid two."]
+        );
+        assert_eq!(sentences[0].pause, Pause::Paragraph);
+        assert_eq!(sentences[1].pause, Pause::Paragraph);
+
+        let last = rig.view.parsed.blocks.len() - 1;
+        let last_len = rig.view.parsed.blocks[last].plain_text.chars().count();
+        rig.view.selection = Some(((0, 0), (last, last_len)));
+        let selected = rig.view.selection_sentences();
+        assert_eq!(
+            selected.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
+            ["Mid one.", "Mid two."]
+        );
+        assert_eq!(selected[0].pause, Pause::Paragraph);
+        assert_eq!(selected[1].pause, Pause::Paragraph);
+
+        // Following blocks after a skipped punctuation block stay intact.
+        let body = r#"<p>Alpha.</p><p>" ...</p><p>Beta. Gamma.</p><p>Delta!</p>"#;
+        let mut rig = Rig::synthetic(body, StartPosition::ChapterStart);
+        rig.plain();
+        let sentences = rig.view.chapter_sentences();
+        assert_eq!(
+            sentences
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Alpha.", "Beta.", "Gamma.", "Delta!"]
+        );
+        assert_eq!(sentences[0].pause, Pause::Paragraph);
+        assert_eq!(sentences[1].pause, Pause::Sentence);
+        assert_eq!(sentences[2].pause, Pause::Paragraph);
+        assert_eq!(sentences[3].pause, Pause::Paragraph);
+
+        // Real decorative dividers keep the existing Sentence demotion.
+        let body = "<p>Alpha.</p><p>- - -</p><p>Beta.</p><p>***</p><p>Gamma.</p>";
+        let mut rig = Rig::synthetic(body, StartPosition::ChapterStart);
+        rig.plain();
+        let sentences = rig.view.chapter_sentences();
+        assert_eq!(
+            sentences
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Alpha.", "Beta.", "Gamma."]
+        );
+        assert_eq!(sentences[0].pause, Pause::Sentence);
+        assert_eq!(sentences[1].pause, Pause::Sentence);
+        assert_eq!(sentences[2].pause, Pause::Paragraph);
+    }
+
+    #[test]
     fn speech_sentences_start_with_full_sentence_at_visible_anchor() {
         let first = "Opening sentence.";
         let second = "Second sentence with Dr. Smith in it keeps going with enough extra words to wrap across several lines of the reading column so that the visible anchor definitely lies well inside this sentence and not in the one before it.";
@@ -6670,7 +7788,17 @@ mod tests {
         let anchor_visible = |rig: &Rig, anchor: (usize, usize)| {
             let layout = rig.layout();
             let y = layout.scroll_for_offset(anchor.0, anchor.1);
-            y >= rig.view.scroll - 0.5 && y <= rig.view.scroll + rig.view.viewport_h + 0.5
+            let end = if rig.prefs.reading_mode == ReadingMode::DoublePage {
+                let pages = layout.page_starts(rig.view.viewport_h);
+                let second = pages.partition_point(|&start| start <= rig.view.scroll + 0.5);
+                pages
+                    .get(second + 1)
+                    .copied()
+                    .unwrap_or(layout.total_height)
+            } else {
+                rig.view.scroll + rig.view.viewport_h
+            };
+            y >= rig.view.scroll - 0.5 && y < end + 0.5
         };
         assert!(anchor_visible(&rig, anchor));
 
@@ -6682,7 +7810,6 @@ mod tests {
         );
         assert!(rig.view.viewport_h <= rig.height + 0.5);
 
-        let anchor = rig.view.visible_anchor().expect("page anchor");
         rig.prefs.reading_mode = ReadingMode::DoublePage;
         rig.plain();
         assert!(
@@ -6690,7 +7817,6 @@ mod tests {
             "double page keeps the place visible"
         );
 
-        let anchor = rig.view.visible_anchor().expect("spread anchor");
         rig.prefs.font_size = 28.0;
         rig.plain();
         assert!(
@@ -6698,7 +7824,6 @@ mod tests {
             "font size keeps the place visible"
         );
 
-        let anchor = rig.view.visible_anchor().expect("font anchor");
         rig.width = 660.0;
         rig.plain();
         assert!(
@@ -6706,13 +7831,77 @@ mod tests {
             "window width keeps the place visible"
         );
 
-        let anchor = rig.view.visible_anchor().expect("width anchor");
         rig.prefs.reading_mode = ReadingMode::Scroll;
         rig.plain();
         assert!(
             anchor_visible(&rig, anchor),
             "returning to scroll keeps the place visible"
         );
+    }
+
+    #[test]
+    fn repeated_reflow_keeps_the_original_search_hit_visible() {
+        let mut rig = Rig::synthetic(&long_story_body(30), StartPosition::ChapterStart);
+        rig.width = 560.;
+        rig.height = 640.;
+        rig.plain();
+        rig.view.seek(6, 137);
+        rig.view.search_hit = Some((6, 137, 140));
+        for mode in [
+            ReadingMode::Scroll,
+            ReadingMode::SinglePage,
+            ReadingMode::DoublePage,
+            ReadingMode::Scroll,
+            ReadingMode::DoublePage,
+        ] {
+            rig.prefs.reading_mode = mode;
+            rig.plain();
+            let rect = rig.view.search_rect.expect("hit in view");
+            assert!(
+                rect.top() >= -0.5 && rect.bottom() <= rig.height + 0.5,
+                "{mode:?} {rect:?}"
+            );
+        }
+        rig.width = 1000.;
+        rig.height = 720.;
+        rig.prefs.reading_font = ReadingFont::Sans;
+        rig.prefs.font_size = 26.;
+        rig.prefs.line_height = 1.7;
+        rig.prefs.max_column_width = 700.;
+        rig.plain();
+        assert!(rig.view.search_rect.is_some());
+        rig.show(vec![key_event(Key::ArrowRight)]);
+        rig.plain();
+        let next = rig.view.visible_anchor().unwrap();
+        rig.prefs.reading_mode = ReadingMode::Scroll;
+        rig.plain();
+        assert!((rig.layout().scroll_for_offset(next.0, next.1) - rig.view.scroll).abs() <= 0.5);
+    }
+
+    #[test]
+    fn disabling_chapter_changes_stops_auto_scroll_and_page_turns_at_the_boundary() {
+        let mut rig = Rig::synthetic("<p>Ende.</p>", StartPosition::ChapterStart);
+        rig.has_next = true;
+        rig.has_prev = true;
+        rig.prefs.auto_chapter = false;
+        rig.prefs.auto_scroll = true;
+        rig.plain();
+        let out = rig.show(vec![]).0;
+        assert!(out.auto_scroll_finished && !out.next_clicked);
+        rig.prefs.auto_scroll = false;
+        for mode in [
+            ReadingMode::Scroll,
+            ReadingMode::SinglePage,
+            ReadingMode::DoublePage,
+        ] {
+            rig.prefs.reading_mode = mode;
+            rig.plain();
+            for key in [Key::PageDown, Key::PageUp] {
+                let out = rig.show(vec![key_event(key)]).0;
+                assert!(!out.next_clicked && !out.prev_clicked);
+                assert_eq!(rig.view.take_chapter_step(), None);
+            }
+        }
     }
 
     #[test]
@@ -7054,6 +8243,520 @@ mod tests {
         assert!(rig.view.zoom.is_some());
         let _ = rig.click(Pos2::new(rig.width * 0.5, rig.height * 0.5));
         assert!(rig.view.zoom.is_none(), "click closes the image");
+    }
+
+    #[test]
+    fn reading_text_role_uses_plain_unicode_without_hyphen_or_spread_duplicates() {
+        let word = "Donaudampfschifffahrtsgesellschaft";
+        let body = format!(
+            "<h2>Über Öl</h2><p>Grüße aus Köln: {word} und Äpfel.</p><p>Letzter Absatz mit schönen Wörtern.</p>"
+        );
+        let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
+        rig.ctx.enable_accesskit();
+        rig.width = 360.0;
+        rig.height = 700.0;
+        rig.prefs.hyphenation = true;
+        let (_, full) = rig.show(Vec::new());
+        let paragraphs: Vec<String> = ak_nodes(&full)
+            .into_iter()
+            .filter(|node| node.role == egui::accesskit::Role::Paragraph)
+            .map(|node| node.label)
+            .collect();
+        let expected: Vec<String> = rig
+            .view
+            .parsed
+            .blocks
+            .iter()
+            .filter(|block| block.kind != BlockKind::Image && !block.plain_text.is_empty())
+            .map(|block| block.plain_text.clone())
+            .collect();
+        assert_eq!(
+            paragraphs, expected,
+            "scroll reading order and plain Unicode text"
+        );
+        assert!(
+            paragraph_texts_have_hyphens(rig.layout()),
+            "hyphenation must be active for this test"
+        );
+        assert!(
+            paragraphs.iter().any(|text| text.contains(word)),
+            "no artificial hyphenation in accessible text: {paragraphs:?}"
+        );
+        assert!(paragraphs.iter().all(|text| !text.contains('\n')));
+
+        // A paragraph spanning both columns of a spread is exposed only once.
+        let long = format!(
+            "Langer Absatz mit Öl und Grüßen. {}",
+            "Satzinhalt ".repeat(120)
+        );
+        let mut spread = Rig::synthetic(&format!("<p>{long}</p>"), StartPosition::ChapterStart);
+        spread.ctx.enable_accesskit();
+        spread.width = 360.0;
+        spread.height = 300.0;
+        spread.prefs.reading_mode = ReadingMode::DoublePage;
+        spread.prefs.hyphenation = true;
+        let (_, full) = spread.show(Vec::new());
+        let starts = spread.layout().page_starts(spread.height);
+        assert!(starts.len() >= 3, "test needs multiple pages: {starts:?}");
+        let paragraphs: Vec<String> = ak_nodes(&full)
+            .into_iter()
+            .filter(|node| node.role == egui::accesskit::Role::Paragraph)
+            .map(|node| node.label)
+            .collect();
+        assert_eq!(
+            paragraphs,
+            vec![spread.view.parsed.blocks[0].plain_text.clone()],
+            "double page must not duplicate a spanning paragraph or leak hyphenation"
+        );
+    }
+
+    fn paragraph_texts_have_hyphens(layout: &ChapterLayout) -> bool {
+        layout.blocks.iter().any(|block| {
+            block
+                .galley
+                .as_ref()
+                .is_some_and(|galley| galley.text().contains("-\n"))
+        })
+    }
+
+    #[test]
+    fn links_and_footnotes_are_keyboard_focusable_with_ring_and_enter() {
+        for mode in [ReadingMode::Scroll, ReadingMode::SinglePage] {
+            let body = "<p>Text mit <a href='#ziel'>Öllicht</a> und <a href='#fn1' epub:type='noteref'>1</a> Hinweis.</p><p id='ziel'>Ziel.</p>";
+            let mut rig = Rig::synthetic(body, StartPosition::ChapterStart);
+            rig.ctx.enable_accesskit();
+            rig.width = 360.0;
+            rig.height = 600.0;
+            rig.prefs.reading_mode = mode;
+            rig.plain();
+            focus_document(&mut rig);
+            let (_, warm) = show_with_document(&mut rig, Vec::new(), false);
+            let nodes = ak_nodes(&warm);
+            let links: Vec<&AkNode> = nodes
+                .iter()
+                .filter(|node| node.role == egui::accesskit::Role::Link)
+                .collect();
+            assert_eq!(
+                links
+                    .iter()
+                    .map(|node| node.label.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["Öllicht", "1"],
+                "{mode:?}: visible links keep reading order"
+            );
+            let full = tab_to_focused(&mut rig, egui::accesskit::Role::Link, "Öllicht");
+            let focused = ak_nodes(&full)
+                .into_iter()
+                .find(|node| node.focused)
+                .expect("focused link");
+            let rect = focused.rect.expect("link bounds");
+            assert!(
+                has_focus_ring(&full, rect, rig.palette.accent),
+                "{mode:?}: focused link must draw accent ring around {rect:?}"
+            );
+            let (out, _) = show_with_document(
+                &mut rig,
+                vec![key_event_with_modifiers(Key::Enter, Modifiers::NONE)],
+                false,
+            );
+            assert_eq!(
+                out.link_clicked,
+                Some(Target::new("OEBPS/text/ch.xhtml", Some("ziel".into()))),
+                "{mode:?}: Enter activates internal link"
+            );
+            let _ = show_with_document(&mut rig, Vec::new(), false);
+            let _ = tab_to_focused(&mut rig, egui::accesskit::Role::Link, "1");
+            let (out, _) = show_with_document(
+                &mut rig,
+                vec![key_event_with_modifiers(Key::Enter, Modifiers::NONE)],
+                false,
+            );
+            assert!(
+                out.link_clicked.is_none(),
+                "{mode:?}: footnote does not navigate"
+            );
+            assert_eq!(
+                rig.view.take_footnote(),
+                Some(Target::new("OEBPS/text/ch.xhtml", Some("fn1".into()))),
+                "{mode:?}: Enter opens footnote"
+            );
+        }
+    }
+
+    #[test]
+    fn image_zoom_is_keyboard_focusable_with_alt_text_ring_and_enter() {
+        for mode in [ReadingMode::Scroll, ReadingMode::SinglePage] {
+            let mut rig = Rig::sample(1, StartPosition::ChapterStart);
+            rig.ctx.enable_accesskit();
+            rig.width = 360.0;
+            rig.height = 600.0;
+            rig.prefs.reading_mode = mode;
+            focus_document(&mut rig);
+            let _ = show_with_document(&mut rig, Vec::new(), false);
+            let image_block = rig
+                .layout()
+                .blocks
+                .iter()
+                .position(|block| block.image.is_some())
+                .expect("sample image block");
+            let target_y = rig.layout().blocks[image_block].y;
+            if mode == ReadingMode::Scroll {
+                let max_scroll = (rig.layout().total_height - rig.view.viewport_h).max(0.0);
+                rig.view.scroll = target_y.min(max_scroll);
+            } else {
+                let starts = rig.layout().page_starts(rig.view.viewport_h.max(1.0));
+                let page = starts
+                    .partition_point(|&start| start <= target_y + 0.5)
+                    .saturating_sub(1);
+                rig.view.scroll = starts[page];
+            }
+            let (_, warm) = show_with_document(&mut rig, Vec::new(), false);
+            let alt = rig.layout().blocks[image_block]
+                .alt
+                .clone()
+                .expect("image alt text");
+            let image_nodes: Vec<AkNode> = ak_nodes(&warm)
+                .into_iter()
+                .filter(|node| node.role == egui::accesskit::Role::Image && node.label == alt)
+                .collect();
+            assert_eq!(
+                image_nodes.len(),
+                1,
+                "{mode:?}: image exposes alt text once: {image_nodes:?}"
+            );
+            let full = tab_to_focused(&mut rig, egui::accesskit::Role::Image, &alt);
+            let focused = ak_nodes(&full)
+                .into_iter()
+                .find(|node| node.focused)
+                .expect("focused image");
+            let rect = focused.rect.expect("image bounds");
+            assert!(
+                has_focus_ring(&full, rect, rig.palette.accent),
+                "{mode:?}: focused image must draw accent ring around {rect:?}"
+            );
+            let _ = show_with_document(
+                &mut rig,
+                vec![key_event_with_modifiers(Key::Enter, Modifiers::NONE)],
+                false,
+            );
+            assert!(rig.view.zoom.is_some(), "{mode:?}: Enter enlarges image");
+        }
+    }
+
+    #[test]
+    fn keyboard_activation_does_not_fire_behind_popups() {
+        let body = "<p>Text mit <a href='#ziel'>Öllicht</a>.</p><p id='ziel'>Ziel.</p>";
+        let mut rig = Rig::synthetic(body, StartPosition::ChapterStart);
+        rig.ctx.enable_accesskit();
+        rig.width = 360.0;
+        rig.height = 600.0;
+        rig.plain();
+        focus_document(&mut rig);
+        let _ = show_with_document(&mut rig, Vec::new(), false);
+        let _ = tab_to_focused(&mut rig, egui::accesskit::Role::Link, "Öllicht");
+        let (out, _) = show_with_document(
+            &mut rig,
+            vec![key_event_with_modifiers(Key::Enter, Modifiers::NONE)],
+            true,
+        );
+        assert!(out.link_clicked.is_none(), "popup blocks link activation");
+    }
+
+    #[test]
+    fn keyboard_selection_moves_by_grapheme_and_word_across_paragraphs() {
+        let first = "Öl e\u{0301}lig ist schön.";
+        let second = "Zweiter Absatz mit Äpfeln.";
+        let body = format!("<p>{first}</p><p>{second}</p>");
+        let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
+        rig.width = 520.0;
+        rig.height = 400.0;
+        rig.plain();
+        focus_reading_document(&mut rig);
+        assert_eq!(rig.view.visible_anchor(), Some((0, 0)));
+        let parsed_before = rig.view.parsed.clone();
+
+        selection_key(&mut rig, Key::ArrowRight, Modifiers::SHIFT);
+        assert_eq!(rig.view.selected_text().as_deref(), Some("Ö"));
+        selection_key(&mut rig, Key::ArrowRight, Modifiers::SHIFT);
+        selection_key(&mut rig, Key::ArrowRight, Modifiers::SHIFT);
+        assert_eq!(rig.view.selected_text().as_deref(), Some("Öl "));
+        selection_key(&mut rig, Key::ArrowRight, Modifiers::SHIFT);
+        assert_eq!(
+            rig.view.selected_text().as_deref(),
+            Some("Öl e\u{0301}"),
+            "combining mark stays with its grapheme"
+        );
+        assert_eq!(rig.view.selection, Some(((0, 0), (0, 5))));
+        selection_key(&mut rig, Key::ArrowLeft, Modifiers::SHIFT);
+        assert_eq!(rig.view.selected_text().as_deref(), Some("Öl "));
+        selection_key(&mut rig, Key::ArrowLeft, Modifiers::SHIFT);
+        selection_key(&mut rig, Key::ArrowLeft, Modifiers::SHIFT);
+        selection_key(&mut rig, Key::ArrowLeft, Modifiers::SHIFT);
+        assert_eq!(
+            rig.view.selected_text(),
+            None,
+            "selection collapses at block start"
+        );
+
+        selection_key(&mut rig, Key::End, Modifiers::SHIFT);
+        assert_eq!(rig.view.selected_text().as_deref(), Some(first));
+        selection_key(&mut rig, Key::Home, Modifiers::SHIFT);
+        assert_eq!(rig.view.selected_text(), None);
+
+        selection_key(&mut rig, Key::ArrowRight, ctrl_shift());
+        assert_eq!(
+            rig.view.selected_text().as_deref(),
+            Some("Öl "),
+            "word selection stops before the next word"
+        );
+        selection_key(&mut rig, Key::ArrowRight, ctrl_shift());
+        assert_eq!(
+            rig.view.selected_text().as_deref(),
+            Some("Öl e\u{0301}lig "),
+            "word selection includes combining marks and trailing space"
+        );
+        selection_key(&mut rig, Key::ArrowLeft, ctrl_shift());
+        assert_eq!(rig.view.selected_text().as_deref(), Some("Öl "));
+
+        // Shift+End then Shift+Right continues into the next paragraph.
+        selection_key(&mut rig, Key::End, Modifiers::SHIFT);
+        selection_key(&mut rig, Key::ArrowRight, Modifiers::SHIFT);
+        assert_eq!(
+            rig.view.selected_text().as_deref(),
+            Some(format!("{first}\n\nZ").as_str())
+        );
+        selection_key(&mut rig, Key::Home, Modifiers::SHIFT);
+        assert_eq!(rig.view.selection, Some(((0, 0), (1, 0))));
+        assert_eq!(rig.view.selected_text().as_deref(), Some(first));
+
+        // Backwards across a paragraph boundary selects the previous grapheme/word.
+        let tail = "Fülltext ".repeat(40);
+        let back_body = format!("<p>{first}</p><p>{second}</p><p>{tail}</p>");
+        let mut back = Rig::synthetic(
+            &back_body,
+            StartPosition::Saved {
+                block: 1,
+                char_offset: 0,
+            },
+        );
+        back.width = 360.0;
+        back.height = 150.0;
+        back.plain();
+        focus_reading_document(&mut back);
+        assert_eq!(back.view.visible_anchor(), Some((1, 0)));
+        selection_key(&mut back, Key::ArrowLeft, Modifiers::SHIFT);
+        assert_eq!(back.view.selected_text().as_deref(), Some("."));
+        selection_key(&mut back, Key::ArrowLeft, Modifiers::SHIFT);
+        assert_eq!(back.view.selected_text().as_deref(), Some("n."));
+
+        let mut back_word = Rig::synthetic(
+            &back_body,
+            StartPosition::Saved {
+                block: 1,
+                char_offset: 0,
+            },
+        );
+        back_word.width = 360.0;
+        back_word.height = 150.0;
+        back_word.plain();
+        focus_reading_document(&mut back_word);
+        selection_key(&mut back_word, Key::ArrowLeft, ctrl_shift());
+        assert_eq!(back_word.view.selected_text().as_deref(), Some("schön."));
+
+        assert_eq!(
+            rig.view.parsed, parsed_before,
+            "selection never edits book text"
+        );
+        let sentences_before = {
+            let mut original = Rig::synthetic(&body, StartPosition::ChapterStart);
+            original.plain();
+            original.view.chapter_sentences()
+        };
+        assert_eq!(
+            rig.view.chapter_sentences(),
+            sentences_before,
+            "speech sentence offsets stay unchanged"
+        );
+    }
+
+    #[test]
+    fn keyboard_selection_handles_lines_block_edges_and_autoscroll() {
+        let first = "Erster langer Absatz mit Öl, Grüßen und schönen Wörtern, der über mehrere Zeilen umbrechen muss, damit Auswahl per Auf und Ab sowie Bildlauf geprüft werden kann. Noch mehr Text.";
+        let second = "Zweiter Absatz mit Äpfeln und Birnen.";
+        let third = "Dritter Absatz am Ende.";
+        let body = format!("<p>{first}</p><p>{second}</p><p>{third}</p>");
+        let expected_all = format!("{first}\n\n{second}\n\n{third}");
+
+        let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
+        rig.width = 360.0;
+        rig.height = 240.0;
+        rig.plain();
+        focus_reading_document(&mut rig);
+        let rows = rig.layout().blocks[0]
+            .galley
+            .as_ref()
+            .expect("galley")
+            .rows
+            .len();
+        assert!(rows >= 3, "paragraph must wrap over lines: {rows}");
+        let scroll_before = rig.view.scroll;
+        selection_key(&mut rig, Key::ArrowRight, Modifiers::SHIFT);
+        let after_first = rig.view.selection.expect("selection");
+        selection_key(&mut rig, Key::ArrowDown, Modifiers::SHIFT);
+        let after_down = rig.view.selection.expect("line selection");
+        assert!(
+            after_down.1 .1 > after_first.1 .1 || after_down.1 .0 > after_first.1 .0,
+            "Shift+Down moves the active end to the next visual line"
+        );
+        assert_eq!(
+            rig.view.scroll, scroll_before,
+            "visible line does not scroll yet"
+        );
+        for _ in 0..40 {
+            selection_key(&mut rig, Key::ArrowDown, Modifiers::SHIFT);
+            if rig
+                .view
+                .selection
+                .is_some_and(|selection| selection.1 .0 == 2)
+            {
+                break;
+            }
+        }
+        assert!(
+            rig.view
+                .selection
+                .is_some_and(|selection| selection.1 .0 == 2),
+            "Shift+Down crosses into the third paragraph"
+        );
+        selection_key(&mut rig, Key::End, Modifiers::SHIFT);
+        let selected = rig.view.selected_text().expect("multi-paragraph selection");
+        assert_eq!(selected, expected_all);
+        assert!(rig.view.scroll > 0.0, "active end scrolls into view");
+        let end = rig.view.selection.expect("selection end").1;
+        let layout = rig.view.layout.as_ref().expect("layout");
+        let (top, bottom) = block_row_span(&layout.blocks[end.0], end.1).expect("row span");
+        assert!(
+            top >= rig.view.scroll - 0.5 && bottom <= rig.view.scroll + rig.view.viewport_h + 0.5,
+            "active end must stay visible: span={top}..{bottom} scroll={} viewport={}",
+            rig.view.scroll,
+            rig.view.viewport_h
+        );
+        selection_key(&mut rig, Key::Home, Modifiers::SHIFT);
+        assert_eq!(
+            rig.view.selection.expect("selection").1,
+            (2, 0),
+            "Shift+Home selects back to the paragraph start"
+        );
+        assert_eq!(
+            rig.view.selected_text().as_deref(),
+            Some(format!("{first}\n\n{second}").as_str())
+        );
+        selection_key(&mut rig, Key::End, Modifiers::SHIFT);
+        assert_eq!(
+            rig.view.selected_text().as_deref(),
+            Some(expected_all.as_str())
+        );
+        selection_key(&mut rig, Key::ArrowUp, Modifiers::SHIFT);
+        let shorter = rig.view.selected_text().expect("selection after Up");
+        assert!(shorter.chars().count() < selected.chars().count());
+
+        // Paged modes keep the moving end visible and selection correct.
+        for mode in [ReadingMode::SinglePage, ReadingMode::DoublePage] {
+            let mut paged = Rig::synthetic(&body, StartPosition::ChapterStart);
+            paged.width = 360.0;
+            paged.height = 300.0;
+            paged.prefs.reading_mode = mode;
+            paged.plain();
+            focus_reading_document(&mut paged);
+            selection_key(&mut paged, Key::End, ctrl_shift());
+            assert_eq!(
+                paged.view.selected_text().as_deref(),
+                Some(expected_all.as_str()),
+                "{mode:?}: Ctrl+Shift+End selects to chapter end"
+            );
+            assert!(
+                paged.view.scroll > 0.0,
+                "{mode:?}: last page scrolls into view"
+            );
+            let end_block = paged.view.selection.expect("selection").1 .0;
+            let end_offset = paged.view.selection.expect("selection").1 .1;
+            let layout = paged.view.layout.as_ref().expect("layout");
+            let (top, bottom) =
+                block_row_span(&layout.blocks[end_block], end_offset).expect("row span");
+            assert!(
+                paged.view.paged_origins.iter().any(|(rect, origin)| {
+                    let page_start = rect.top() - origin.y;
+                    top >= page_start - 0.5 && bottom <= page_start + rect.height() + 0.5
+                }),
+                "{mode:?}: active end visible on current page"
+            );
+        }
+    }
+
+    #[test]
+    fn keyboard_selection_ignores_text_field_menu_and_clears_on_chapter_change() {
+        // Focused text field and open menu must not leak keys into reader selection.
+        let body = "<p>Öl und Licht.</p><p>Zweiter Absatz.</p>";
+        let mut rig = Rig::synthetic(body, StartPosition::ChapterStart);
+        rig.width = 520.0;
+        rig.height = 400.0;
+        rig.plain();
+        focus_reading_document(&mut rig);
+        selection_key(&mut rig, Key::ArrowRight, Modifiers::SHIFT);
+        assert!(rig.view.selection.is_some());
+        let parsed = rig.view.parsed.clone();
+        rig.view.set_chapter(
+            "test-book",
+            "OEBPS/text/ch2.xhtml",
+            parsed,
+            ImagePayload::new(),
+            StartPosition::ChapterStart,
+        );
+        assert_eq!(rig.view.selection, None);
+        assert_eq!(rig.view.keyboard_anchor, None);
+        assert_eq!(rig.view.keyboard_active, None);
+        rig.view.clear();
+        assert_eq!(rig.view.keyboard_anchor, None);
+        assert_eq!(rig.view.keyboard_active, None);
+
+        // Alt+Shift+Left stays available for history navigation.
+        let mut history = Rig::synthetic(body, StartPosition::ChapterStart);
+        history.width = 520.0;
+        history.height = 400.0;
+        history.plain();
+        focus_reading_document(&mut history);
+        let alt_shift = Modifiers {
+            alt: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let _ = show_with_document(
+            &mut history,
+            vec![key_event_with_modifiers(Key::ArrowLeft, alt_shift)],
+            false,
+        );
+        assert_eq!(history.view.selection, None);
+        assert_eq!(history.view.keyboard_anchor, None);
+        assert_eq!(history.view.keyboard_active, None);
+
+        // Alt+Shift+Left also leaves paged navigation untouched for history.
+        let mut paged = Rig::synthetic(&long_story_body(9), StartPosition::ChapterStart);
+        paged.width = 520.0;
+        paged.height = 420.0;
+        paged.prefs.reading_mode = ReadingMode::SinglePage;
+        paged.plain();
+        focus_reading_document(&mut paged);
+        let page = paged.view.scroll;
+        let _ = show_with_document(
+            &mut paged,
+            vec![key_event_with_modifiers(Key::ArrowLeft, alt_shift)],
+            false,
+        );
+        assert_eq!(
+            paged.view.scroll, page,
+            "history shortcut does not turn pages"
+        );
+        assert_eq!(paged.view.selection, None);
     }
 
     #[test]
