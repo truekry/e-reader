@@ -157,8 +157,8 @@ impl ReaderApp {
         }
         let local = self.reader.chapter_progress();
         let progress = self.nav.progress(book.chapter_idx, local);
-        let fraction = progress.map_or_else(
-            || (book.chapter_idx as f32 + local) / chapters.len() as f32,
+        let fraction = progress.map_or(
+            (book.chapter_idx as f32 + local) / chapters.len() as f32,
             |p| p.0,
         );
         let painter = ui.painter();
