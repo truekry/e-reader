@@ -16,7 +16,50 @@ fn import_files(db: &Path, paths: Vec<PathBuf>) -> Result<LibraryResult, ReaderE
             errors.push((file_name_of(&path), error));
         }
     }
-    Ok(LibraryResult::Refresh(library::list(db)?, errors))
+    Ok(LibraryResult::Refresh {
+        entries: library::list(db)?,
+        errors,
+        languages: library::languages(db)?,
+    })
+}
+
+/// Keep existing named collections, add names introduced by books, and drop a
+/// collection explicitly removed from a book unless another book still uses it.
+fn merge_collections(data: &mut AppData, removed: &[String]) {
+    let mut ordered: Vec<String> = Vec::new();
+    for name in &data.collections {
+        let explicitly_removed = removed.iter().any(|old| old.eq_ignore_ascii_case(name))
+            && !data.library.values().any(|record| {
+                record
+                    .collections
+                    .iter()
+                    .any(|used| used.eq_ignore_ascii_case(name))
+            });
+        if explicitly_removed
+            || ordered
+                .iter()
+                .any(|known: &String| known.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
+        ordered.push(name.clone());
+    }
+    for record in data.library.values() {
+        for name in &record.collections {
+            if !ordered.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+                ordered.push(name.clone());
+            }
+        }
+    }
+    data.collections = ordered;
+}
+
+fn protected_recovery_path(error: &ReaderError) -> Option<&str> {
+    error
+        .params
+        .get("recovery_path")
+        .map(String::as_str)
+        .filter(|path| !path.is_empty())
 }
 
 fn export_name(title: &str, extension: &str) -> String {
@@ -59,6 +102,10 @@ impl ReaderApp {
     }
 
     pub(super) fn refresh_shelf(&mut self, paths: Vec<PathBuf>) {
+        if self.persist_locked {
+            self.show_recovery_error();
+            return;
+        }
         if self.storage.read_only()
             && paths.is_empty()
             && !self.storage.data_dir().join("library.sqlite3").exists()
@@ -69,7 +116,14 @@ impl ReaderApp {
     }
 
     pub(super) fn command(&mut self, command: Command) {
+        if self.persist_locked {
+            self.show_recovery_error();
+            return;
+        }
         match command {
+            Command::Backup => self.start_backup_operation(false),
+            Command::Restore => self.start_backup_operation(true),
+            Command::Organize(id, organization) => self.organize_book(id, organization),
             Command::Import => self.run_library(|db| match file_dialog().pick_files() {
                 Some(paths) => import_files(db, paths),
                 None => Ok(LibraryResult::Done),
@@ -137,12 +191,234 @@ impl ReaderApp {
         }
     }
 
+    fn start_backup_operation(&mut self, restore: bool) {
+        if self.persist_locked {
+            self.show_recovery_error();
+            return;
+        }
+        if self.library_busy
+            || self.chrome.speech.saving
+            || self.chrome.speech.command.is_some()
+            || self.dialog_in_flight
+        {
+            self.show_notice(Notice::key(0, Severity::Warning, "backup.busy"));
+            return;
+        }
+        if self.storage.read_only() {
+            self.storage_notice_once();
+            return;
+        }
+        if restore
+            && (self.view.book.is_some()
+                || self.view.opening.is_some()
+                || self.view.pending_chapter.is_some()
+                || self.editor.is_some())
+        {
+            self.library_error = Some(self.i18n.tr("backup.restore_shelf_only"));
+            return;
+        }
+        self.stop_speech();
+        self.capture_reader_position();
+        self.sync_bookmarks();
+        if let Err(error) = self.persist_checked() {
+            self.library_error = Some(self.i18n.error(&error));
+            if self.storage.read_only() {
+                self.storage_notice_once();
+            }
+            return;
+        }
+        let confirm = if restore {
+            self.i18n.tr("backup.confirm_restore")
+        } else {
+            String::new()
+        };
+        self.run_library(move |db| backup::choose(db, restore, &confirm));
+    }
+
+    fn organize_book(&mut self, id: String, organization: Organization) {
+        if id.trim().is_empty() || id.contains('\0') {
+            return;
+        }
+        if self.persist_locked {
+            self.show_recovery_error();
+            return;
+        }
+        let previous = self
+            .data
+            .library
+            .get(&id)
+            .map(|record| record.collections.clone())
+            .unwrap_or_default();
+        self.data
+            .library
+            .entry(id.clone())
+            .or_default()
+            .apply_organization(&organization);
+        let current = self
+            .data
+            .library
+            .get(&id)
+            .map(|record| record.collections.clone())
+            .unwrap_or_default();
+        let removed: Vec<String> = previous
+            .into_iter()
+            .filter(|name| !current.iter().any(|kept| kept.eq_ignore_ascii_case(name)))
+            .collect();
+        merge_collections(&mut self.data, &removed);
+        self.data.sanitize();
+        if self.persist_checked().is_err() {
+            self.storage_notice_once();
+        }
+        self.shelf.invalidate();
+        self.ctx.request_repaint();
+    }
+
+    fn apply_book_languages(&mut self, languages: &BTreeMap<String, String>) -> bool {
+        let mut changed = false;
+        for entry in &self.entries {
+            let language = languages
+                .get(&entry.id)
+                .map(|code| code.trim())
+                .filter(|code| !code.is_empty());
+            let record = self.data.library.get(&entry.id);
+            let needs_language =
+                language.is_some() && record.is_none_or(|record| record.language.trim().is_empty());
+            let needs_opened =
+                entry.last_read > 0 && record.is_none_or(|record| record.opened == 0);
+            if !needs_language && !needs_opened {
+                continue;
+            }
+            let record = self.data.library.entry(entry.id.clone()).or_default();
+            if needs_language {
+                if let Some(language) = language {
+                    record.language = language.to_owned();
+                    changed = true;
+                }
+            }
+            if needs_opened && record.opened == 0 {
+                record.opened = entry.last_read;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn finish_restore(&mut self, staged: PathBuf) {
+        if self.persist_locked {
+            self.show_recovery_error();
+            return;
+        }
+        let profile_dir = self.storage.data_dir().to_path_buf();
+        if self.storage.read_only() {
+            backup::discard_staged_restore(&profile_dir, &staged);
+            self.storage_notice_once();
+            return;
+        }
+        if self.library_busy || self.chrome.speech.saving || self.chrome.speech.command.is_some() {
+            backup::discard_staged_restore(&profile_dir, &staged);
+            self.show_notice(Notice::key(0, Severity::Warning, "backup.busy"));
+            return;
+        }
+        let closed = self.view.book.is_none()
+            && self.view.opening.is_none()
+            && self.view.pending_chapter.is_none()
+            && self.view.open_error.is_none()
+            && self.editor.is_none();
+        if !closed {
+            backup::discard_staged_restore(&profile_dir, &staged);
+            self.library_error = Some(self.i18n.tr("backup.restore_shelf_only"));
+            return;
+        }
+        if let Err(error) = backup::install(&profile_dir, &staged) {
+            if protected_recovery_path(&error).is_some() {
+                self.persist_locked = true;
+                self.recovery_error = Some(error);
+                self.position_due = None;
+                self.prefs_due = None;
+                self.show_recovery_error();
+                return;
+            }
+            backup::discard_staged_restore(&profile_dir, &staged);
+            self.library_error = Some(self.i18n.error(&error));
+            return;
+        }
+        self.reload_after_restore();
+        self.show_notice(Notice::key(0, Severity::Info, "notice.restore_done"));
+    }
+
+    fn reload_after_restore(&mut self) {
+        self.stop_speech();
+        self.speech_seq = self.speech_seq.wrapping_add(1);
+        self.open_seq = self.open_seq.wrapping_add(1);
+        self.chapter_seq = self.chapter_seq.wrapping_add(1);
+        while self.rx.try_recv().is_ok() {}
+
+        let old = std::mem::take(&mut self.chrome);
+        self.chrome.system_fonts = old.system_fonts;
+        self.chrome.speech = old.speech;
+        self.chrome.speech.rules.clear();
+        self.chrome.speech.dictionary_error = None;
+        self.chrome.speech.saving = false;
+        self.chrome.speech.command = None;
+        self.chrome.speech.active_voice_id = None;
+        self.chrome.speech.playback = crate::tts::Playback::Idle;
+        self.chrome.speech.cancel_sleep_timer();
+
+        self.data = self.storage.load();
+        self.stats.reset();
+        self.persist_locked = false;
+        self.recovery_error = None;
+        self.i18n = I18n::load(self.data.preferences.language, self.system_lang);
+        self.palette_apply_pending = false;
+        self.font_apply_pending = false;
+        self.refresh_palette();
+
+        self.editor = None;
+        self.nav.reset();
+        self.view = ViewState::default();
+        self.reader = ReaderView::new();
+        self.position_override = None;
+        self.pending_speech = None;
+        self.speech_manual = false;
+        self.retry_action = None;
+        self.pending_anchor_notice = false;
+        self.toc_pin = None;
+        self.toc_pin_position = None;
+        self.pending_toc_pin = None;
+        self.position_due = None;
+        self.prefs_due = None;
+        self.library_error = None;
+        self.dialog_in_flight = false;
+
+        self.chrome.speech.dictionary_error = None;
+        self.dictionary_job(None);
+        self.load_reading_font();
+
+        self.shelf = Shelf::default();
+        self.entries.clear();
+        self.refresh_shelf(Vec::new());
+    }
+
     pub(super) fn finish_library(&mut self, result: Result<LibraryResult, ReaderError>) {
         self.library_busy = false;
         match result {
-            Ok(LibraryResult::Refresh(entries, errors)) => {
+            Ok(LibraryResult::BackupSaved) => {
+                self.show_notice(Notice::key(0, Severity::Info, "notice.backup_saved"));
+            }
+            Ok(LibraryResult::RestoreReady(staged)) => self.finish_restore(staged),
+            Ok(LibraryResult::Refresh {
+                entries,
+                errors,
+                languages,
+            }) => {
                 self.shelf.invalidate();
                 self.entries = entries;
+                if self.apply_book_languages(&languages)
+                    && !self.persist_locked
+                    && self.persist_checked().is_err()
+                {
+                    self.storage_notice_once();
+                }
                 if !errors.is_empty() {
                     self.library_error = Some(
                         errors
@@ -165,12 +441,23 @@ impl ReaderApp {
             Ok(LibraryResult::Deleted(id)) => {
                 self.shelf.invalidate();
                 self.entries.retain(|e| e.id != id);
+                let removed_collections = self
+                    .data
+                    .library
+                    .remove(&id)
+                    .map(|record| record.collections);
+                let removed_record = removed_collections.is_some();
+                if let Some(removed_collections) = removed_collections {
+                    merge_collections(&mut self.data, &removed_collections);
+                    self.data.sanitize();
+                }
                 let removed_bookmarks = self.data.bookmarks.remove(&id).is_some();
                 let removed_position = self.data.positions.remove(&id).is_some();
                 let removed_voice = self.data.book_voices.remove(&id).is_some();
                 let removed_speech = self.data.speech_positions.remove(&id).is_some();
                 let removed_profile = self.data.reading_profiles.remove(&id).is_some();
-                if removed_position
+                if removed_record
+                    || removed_position
                     || removed_bookmarks
                     || removed_voice
                     || removed_speech
@@ -195,6 +482,10 @@ impl ReaderApp {
     }
 
     pub(super) fn edit_current_chapter(&mut self) {
+        if self.persist_locked {
+            self.show_recovery_error();
+            return;
+        }
         if self.storage.read_only() {
             self.storage_notice_once();
             return;
@@ -224,6 +515,11 @@ impl ReaderApp {
     }
 
     pub(super) fn show_chapter_editor(&mut self, ui: &mut egui::Ui) {
+        if self.persist_locked {
+            self.editor = None;
+            self.show_recovery_error();
+            return;
+        }
         let (Some(editor), Some(book)) = (&mut self.editor, &self.view.book) else {
             return;
         };
@@ -307,6 +603,7 @@ impl ReaderApp {
         if let Some(command) = self.shelf.show(
             ui,
             &self.entries,
+            &self.data,
             self.i18n.language(),
             busy || self.library_busy,
             self.data.preferences.cover_width,
@@ -350,5 +647,59 @@ impl ReaderApp {
         let mut actions = Vec::new();
         self.chrome.show_settings_only(ui, &state, &mut actions);
         actions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::BookRecord;
+
+    #[test]
+    fn merge_collections_preserves_global_entries_and_removes_explicit_ones() {
+        let mut data = AppData {
+            collections: (0..60).map(|i| format!("c{i:02}")).collect(),
+            ..AppData::default()
+        };
+        data.library.insert(
+            "book".into(),
+            BookRecord {
+                collections: vec!["c00".into(), "Neu".into()],
+                ..BookRecord::default()
+            },
+        );
+        merge_collections(&mut data, &[]);
+        assert_eq!(data.collections.len(), 61);
+        assert_eq!(data.collections[0], "c00");
+        assert_eq!(data.collections.last().map(String::as_str), Some("Neu"));
+        data.sanitize();
+        assert_eq!(data.collections.len(), 61);
+
+        data.library
+            .get_mut("book")
+            .unwrap()
+            .collections
+            .retain(|name| name != "Neu");
+        merge_collections(&mut data, &["Neu".into()]);
+        assert!(!data.collections.iter().any(|name| name == "Neu"));
+        assert_eq!(data.collections.len(), 60, "unrelated entries stay");
+    }
+
+    #[test]
+    fn protected_recovery_path_uses_the_structured_param_only() {
+        let protected = ReaderError::io("manual recovery may be required")
+            .with_param("recovery_path", "C:\\data\\e-reader-previous-1");
+        assert_eq!(
+            protected_recovery_path(&protected),
+            Some("C:\\data\\e-reader-previous-1")
+        );
+        let detail_only = ReaderError::io(
+            "previous profile files remain in C:\\data\\e-reader-previous-1; manual recovery may be required",
+        );
+        assert_eq!(protected_recovery_path(&detail_only), None);
+        assert_eq!(
+            protected_recovery_path(&protected.with_param("recovery_path", "")),
+            None
+        );
     }
 }

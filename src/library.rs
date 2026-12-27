@@ -8,6 +8,7 @@
 //! - `Entry::id` is always the SHA-256 of the original imported file bytes,
 //!   even after conversion to EPUB or later edits.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,10 @@ CREATE TABLE IF NOT EXISTS files (
     id TEXT PRIMARY KEY NOT NULL REFERENCES books(id) ON DELETE CASCADE,
     original BLOB NOT NULL,
     current BLOB
+);
+CREATE TABLE IF NOT EXISTS book_language (
+    id TEXT PRIMARY KEY NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    language TEXT NOT NULL
 )";
 
 /// One book of the library.
@@ -136,6 +141,7 @@ pub fn import(db: &Path, path: &Path) -> Result<String, ReaderError> {
     let current = converted.as_ref().unwrap_or(&original);
     let book = EpubBook::open_bytes(current.clone())?;
     let title = book.index().title.clone();
+    let language = normalized_language(&book);
     let (author, description, cover, chapters) = crate::edition::inspect(&book, current)?;
     let words = count_words(&chapters);
     let added = now_secs();
@@ -161,8 +167,85 @@ pub fn import(db: &Path, path: &Path) -> Result<String, ReaderError> {
         params![id, original, converted],
     )
     .map_err(db_err)?;
+    if !language.is_empty() {
+        tx.execute(
+            "INSERT OR REPLACE INTO book_language(id, language) VALUES (?1, ?2)",
+            params![id.as_str(), language.as_str()],
+        )
+        .map_err(db_err)?;
+    }
     tx.commit().map_err(db_err)?;
     Ok(id)
+}
+
+fn normalized_language(book: &EpubBook) -> String {
+    book.language()
+        .map(|code| code.trim().to_ascii_lowercase())
+        .filter(|code| !code.is_empty() && code.len() <= 32)
+        .unwrap_or_default()
+}
+
+/// Language codes of the stored books by id; books without metadata are absent.
+/// A manually chosen language in `state.json` takes precedence over this value.
+///
+/// Books imported before 0.10 have no `book_language` row yet; each such book is
+/// read once and stored (an empty row marks "checked, no language"), so later
+/// scans only query the small table. Unreadable books are skipped that way and
+/// never hide the rest of the library.
+pub fn languages(db: &Path) -> Result<BTreeMap<String, String>, ReaderError> {
+    let mut conn = connect(db)?;
+    let pending: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT b.id FROM books b
+                 LEFT JOIN book_language l ON l.id = b.id
+                 WHERE l.id IS NULL ORDER BY b.id",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(db_err)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?
+    };
+    if !pending.is_empty() {
+        let mut found = Vec::with_capacity(pending.len());
+        for id in pending {
+            let bytes: Option<Vec<u8>> = conn
+                .query_row(
+                    "SELECT coalesce(current, original) FROM files WHERE id = ?1",
+                    [id.as_str()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db_err)?;
+            let language = bytes
+                .and_then(|bytes| EpubBook::open_bytes(bytes).ok())
+                .map(|book| normalized_language(&book))
+                .unwrap_or_default();
+            found.push((id, language));
+        }
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        for (id, language) in found {
+            tx.execute(
+                "INSERT OR IGNORE INTO book_language(id, language) VALUES (?1, ?2)",
+                params![id.as_str(), language.as_str()],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+    }
+    let mut stmt = conn
+        .prepare("SELECT id, language FROM book_language WHERE language <> ''")
+        .map_err(db_err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(db_err)?;
+    rows.collect::<rusqlite::Result<BTreeMap<_, _>>>()
+        .map_err(db_err)
 }
 
 /// Open the stored EPUB and mark the book as read now.
@@ -661,6 +744,91 @@ mod tests {
         assert!(save(&db, orphan).is_err());
         assert_eq!(list(&db).expect("list").len(), 1);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_records_language_and_delete_removes_it() {
+        let dir = work_dir("language");
+        let db = dir.join("library.db");
+        let id = import(&db, &fixture("epub2_nested.epub")).expect("import");
+        let imported = languages(&db).expect("languages");
+        assert_eq!(imported.get(&id).map(String::as_str), Some("de"));
+
+        // Re-importing keeps the language row.
+        import(&db, &fixture("epub2_nested.epub")).expect("re-import");
+        assert_eq!(languages(&db).expect("languages").len(), 1);
+
+        delete(&db, &id).expect("delete");
+        assert!(languages(&db).expect("languages").is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pre_0_10_library_migrates_language_once_and_tolerates_unreadable_book() {
+        let dir = work_dir("language-migrate");
+        let db = dir.join("library.db");
+        let id = import(&db, &fixture("epub2_nested.epub")).expect("import");
+
+        // Simulate a 0.9 database: no language table and an unreadable extra book.
+        let raw = Connection::open(&db).unwrap();
+        raw.execute("DROP TABLE book_language", []).unwrap();
+        raw.execute(
+            "INSERT INTO books
+                 (id, title, author, description, format, words, added, last_read, cover)
+             VALUES ('broken', 'Broken', '', '', 'epub', 0, 1, 0, NULL)",
+            [],
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO files(id, original, current) VALUES ('broken', ?1, NULL)",
+            params![b"not an epub".to_vec()],
+        )
+        .unwrap();
+        drop(raw);
+
+        let migrated = languages(&db).expect("migrate languages");
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(migrated.get(&id).map(String::as_str), Some("de"));
+
+        // Both books have a marker row: the valid one with the language, the
+        // unreadable one empty so it is not parsed again.
+        let raw = Connection::open(&db).unwrap();
+        let broken: Option<String> = raw
+            .query_row(
+                "SELECT language FROM book_language WHERE id = 'broken'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(broken.as_deref(), Some(""));
+        let valid: String = raw
+            .query_row(
+                "SELECT language FROM book_language WHERE id = ?1",
+                [id.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(valid, "de");
+
+        // A later scan reads only book_language, not the stored book bytes.
+        raw.execute(
+            "UPDATE files SET original = ?1, current = NULL WHERE id = ?2",
+            params![b"zurueckgesetzt".to_vec(), id.as_str()],
+        )
+        .unwrap();
+        drop(raw);
+        let again = languages(&db).expect("second languages");
+        assert_eq!(again.len(), 1);
+        assert_eq!(again.get(&id).map(String::as_str), Some("de"));
+        assert!(!again.contains_key("broken"));
+
+        // The unreadable book stays usable for the rest of the library.
+        assert_eq!(list(&db).expect("list").len(), 2);
+        delete(&db, &id).expect("delete");
+        let left = languages(&db).expect("languages after delete");
+        assert!(left.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

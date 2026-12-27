@@ -1,7 +1,7 @@
 //! Coordinator: window integration, background jobs, reading state and
 //! persistence. Owned by the coordinator.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -20,14 +20,16 @@ use crate::reader::{
     self, parse_chapter, ImagePayload, ParsedChapter, ReaderOutput, ReaderTexts, ReaderView,
     StartPosition,
 };
-use crate::settings::{AppData, Storage};
+use crate::settings::{AppData, Organization, Storage};
 use crate::shelf::chapter::{self, Editor};
 use crate::shelf::{Command, Shelf};
 use crate::ui::{Chrome, ChromeState, Phase};
+mod backup;
 mod collection;
 mod fullscreen;
 mod navigation;
 mod speech;
+mod statistics;
 mod titlebar;
 use collection::file_dialog;
 
@@ -60,7 +62,13 @@ struct ChapterLoad {
 }
 
 enum LibraryResult {
-    Refresh(Vec<Entry>, Vec<(String, ReaderError)>),
+    BackupSaved,
+    RestoreReady(PathBuf),
+    Refresh {
+        entries: Vec<Entry>,
+        errors: Vec<(String, ReaderError)>,
+        languages: BTreeMap<String, String>,
+    },
     ChapterSaved(Box<OpenedBookData>),
     Saved,
     Deleted(String),
@@ -259,6 +267,7 @@ pub struct ReaderApp {
     speech_manual: bool,
     reader: ReaderView,
     view: ViewState,
+    stats: statistics::Tracker,
     notice: Option<Notice>,
     next_notice_id: u64,
     storage_notice_shown: bool,
@@ -276,6 +285,10 @@ pub struct ReaderApp {
     pending_toc_pin: Option<String>,
     position_due: Option<Instant>,
     prefs_due: Option<Instant>,
+    /// A failed restore may leave the profile partially swapped; old in-memory
+    /// state must never overwrite it on save or drop until manual recovery.
+    persist_locked: bool,
+    recovery_error: Option<ReaderError>,
     last_focus: bool,
     /// Last raw system theme reported by the windowing backend, so only actual
     /// changes override the registry check.
@@ -342,6 +355,7 @@ impl ReaderApp {
             speech_manual: false,
             reader: ReaderView::new(),
             view: ViewState::default(),
+            stats: statistics::Tracker::default(),
             notice: None,
             next_notice_id: 1,
             storage_notice_shown: false,
@@ -357,6 +371,8 @@ impl ReaderApp {
             pending_toc_pin: None,
             position_due: None,
             prefs_due: None,
+            persist_locked: false,
+            recovery_error: None,
             last_focus: false,
             last_raw_theme: None,
         };
@@ -488,13 +504,45 @@ impl ReaderApp {
     fn persist(&mut self) {
         self.position_due = None;
         self.prefs_due = None;
+        if self.persist_locked {
+            return;
+        }
         if self.storage.read_only() {
             self.storage_notice_once();
             return;
         }
-        if self.storage.save(&self.data).is_err() {
+        if self.persist_checked().is_err() {
             self.storage_notice_once();
         }
+    }
+
+    /// Write the full state now and report failure; used before snapshots and
+    /// for user edits that must not silently stay memory-only.
+    fn persist_checked(&mut self) -> Result<(), ReaderError> {
+        self.position_due = None;
+        self.prefs_due = None;
+        if self.persist_locked || self.storage.read_only() {
+            return Err(ReaderError::new(ErrorKind::SettingsSave));
+        }
+        self.storage.save(&self.data)
+    }
+
+    pub(super) fn show_recovery_error(&mut self) {
+        if !self.persist_locked {
+            return;
+        }
+        // Keep pending speech/dictionary commands from writing to the locked profile.
+        self.chrome.speech.command = None;
+        self.chrome.speech.dictionary_error = Some("tts.dictionary_write");
+        let path = self
+            .recovery_error
+            .as_ref()
+            .and_then(|error| error.params.get("recovery_path"))
+            .map_or("", String::as_str);
+        self.library_error = Some(
+            self.i18n
+                .tr_args("backup.recovery_required", &[("path", path)]),
+        );
     }
 
     fn save_due(&mut self, now: Instant) {
@@ -786,6 +834,10 @@ impl ReaderApp {
     }
 
     fn open_dialog(&mut self) {
+        if self.persist_locked {
+            self.show_recovery_error();
+            return;
+        }
         if self.dialog_in_flight {
             return;
         }
@@ -800,12 +852,17 @@ impl ReaderApp {
     }
 
     fn request_open(&mut self, path: PathBuf) {
+        if self.persist_locked {
+            self.show_recovery_error();
+            return;
+        }
         if self.library_busy || self.shelf.editing() || self.editor.is_some() {
             return;
         }
         self.stop_speech();
         self.save_reading_now();
         self.position_override = None;
+        self.stats.reset_chapter_view();
         self.open_seq += 1;
         self.chapter_seq += 1;
         self.view.pending_chapter = None;
@@ -898,7 +955,13 @@ impl ReaderApp {
         if let Some(book_id) = &book_id {
             self.apply_book_voice(book_id, book_language.as_deref());
             self.apply_book_profile(book_id);
+            let record = self.data.library.entry(book_id.clone()).or_default();
+            if record.opened == 0 {
+                record.opened = statistics::unix_now();
+                self.prefs_due = Some(Instant::now() + PREFS_SAVE_DELAY);
+            }
         }
+        self.stats.start_chapter(Instant::now());
         let new_font = self.current_preferences().system_font;
         let new_embedded = self
             .view
@@ -963,6 +1026,7 @@ impl ReaderApp {
         }
         self.stop_speech();
         self.save_reading_now();
+        self.stats.reset_chapter_view();
         self.chapter_seq += 1;
         let seq = self.chapter_seq;
         let index = req.index;
@@ -1017,6 +1081,7 @@ impl ReaderApp {
             self.show_notice(Notice::key(0, Severity::Warning, "notice.anchor_missing"));
         }
         self.position_due = None;
+        self.stats.start_chapter(Instant::now());
         self.finish_pending_speech();
     }
 
@@ -1179,6 +1244,7 @@ impl ReaderApp {
             } else if self.pending_speech.take().is_some() {
                 self.chrome.speech.cancel_sleep_timer();
             }
+            self.stats.reset_chapter_view();
             self.reader.seek(pos.block, pos.char_offset);
         } else {
             self.request_chapter(ChapterRequest {
@@ -1229,6 +1295,7 @@ impl ReaderApp {
                 self.chrome.speech.active_voice_id = None;
                 self.open_seq += 1;
                 self.chapter_seq += 1;
+                self.stats.reset_chapter_view();
                 self.view = ViewState::default();
                 self.reader = ReaderView::new();
                 self.load_reading_font();
@@ -1602,9 +1669,19 @@ impl eframe::App for ReaderApp {
         for action in actions {
             self.handle_action(action);
         }
+        if self.persist_locked
+            && matches!(
+                self.chrome.speech.command,
+                Some(crate::tts::Command::Save(_))
+            )
+        {
+            self.chrome.speech.command = None;
+            self.show_recovery_error();
+        }
         self.handle_speech();
 
         let now = Instant::now();
+        self.update_reading_stats(&ctx, now);
         self.update_sleep_timer(now);
         if self.capture_reader_position() {
             self.position_due = Some(now + POSITION_SAVE_DELAY);
@@ -2511,6 +2588,561 @@ mod tests {
         app.finish_library(Ok(LibraryResult::Deleted("gone".into())));
         assert!(!app.data.reading_profiles.contains_key("gone"));
         assert!(app.data.reading_profiles.contains_key("kept"));
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn organize_keeps_progress_and_dates_and_tracks_collections() {
+        use crate::settings::{BookRecord, Organization};
+        let (mut app, root, _frame) = test_app("organize");
+        let id = "book-1".to_string();
+        app.data.library.insert(
+            id.clone(),
+            BookRecord {
+                progress: 0.42,
+                opened: 100,
+                finished: 200,
+                favorite: false,
+                genre: String::new(),
+                series: String::new(),
+                series_index: 0,
+                language: String::new(),
+                tags: Vec::new(),
+                collections: vec!["Alt".into()],
+            },
+        );
+        app.data.library.insert(
+            "book-2".into(),
+            BookRecord {
+                collections: vec!["Alt".into()],
+                ..BookRecord::default()
+            },
+        );
+        app.data.collections = vec!["Alt".into()];
+
+        let edited = Organization {
+            favorite: true,
+            genre: "Fantasy".into(),
+            series: "Reihe".into(),
+            series_index: 3,
+            language: "fr".into(),
+            tags: vec!["episch".into()],
+            collections: vec!["Sommer".into()],
+        };
+        app.command(Command::Organize(id.clone(), edited.clone()));
+        let record = app.data.library.get(&id).unwrap();
+        assert_eq!(record.progress, 0.42);
+        assert_eq!(record.opened, 100);
+        assert_eq!(record.finished, 200);
+        assert_eq!(record.organization(), edited);
+        assert!(app.data.collections.iter().any(|name| name == "Sommer"));
+        assert!(app.data.collections.iter().any(|name| name == "Alt"));
+        let saved = app.storage.load();
+        assert_eq!(saved.library.get(&id), Some(record));
+        assert!(saved.collections.iter().any(|name| name == "Sommer"));
+
+        // Removing the collection from its last user removes it from the named list.
+        app.command(Command::Organize(
+            id.clone(),
+            Organization {
+                collections: Vec::new(),
+                ..edited
+            },
+        ));
+        assert!(app.data.library[&id].collections.is_empty());
+        assert!(app.data.collections.iter().any(|name| name == "Alt"));
+        assert!(!app.data.collections.iter().any(|name| name == "Sommer"));
+        app.command(Command::Organize("book-2".into(), Organization::default()));
+        assert!(app.data.collections.is_empty());
+        assert_eq!(app.data.library[&id].progress, 0.42);
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refresh_applies_book_language_only_when_manual_unset() {
+        use crate::settings::{BookRecord, ReadingStatus};
+        let (mut app, root, _frame) = test_app("languages");
+        let db = app.storage.data_dir().join("library.sqlite3");
+        let id = library::import(&db, &PathBuf::from("tests/fixtures/epub2_nested.epub")).unwrap();
+
+        // Simulate old 0.9 data: no language table, an opened book without
+        // language metadata and never-opened imported book.
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        raw.execute("DROP TABLE book_language", []).unwrap();
+        raw.execute(
+            "INSERT INTO books
+                 (id, title, author, description, format, words, added, last_read, cover)
+             VALUES ('legacy-nolang', 'Ohne Sprache', '', '', 'epub', 10, 1, 1_700_000_055, NULL)",
+            [],
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO files (id, original, current) VALUES ('legacy-nolang', ?1, NULL)",
+            rusqlite::params![b"not an epub".to_vec()],
+        )
+        .unwrap();
+        drop(raw);
+
+        app.refresh_shelf(Vec::new());
+        settle_library(&mut app);
+        assert!(app.library_error.is_none());
+        let unread = &app.data.library[&id];
+        assert_eq!(unread.language, "de");
+        assert_eq!(unread.opened, 0);
+        assert_eq!(unread.progress, 0.0);
+        assert_eq!(unread.finished, 0);
+        assert_eq!(unread.status(), ReadingStatus::Unread);
+        let legacy = &app.data.library["legacy-nolang"];
+        assert_eq!(legacy.language, "");
+        assert_eq!(legacy.opened, 1_700_000_055);
+        assert_eq!(legacy.progress, 0.0);
+        assert_eq!(legacy.finished, 0);
+        assert_eq!(legacy.status(), ReadingStatus::Reading);
+
+        // Existing manual language, opened, progress and finished are kept.
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        raw.execute(
+            "UPDATE books SET last_read = 1_700_000_099 WHERE id = ?1",
+            [id.as_str()],
+        )
+        .unwrap();
+        drop(raw);
+        app.data.library.insert(
+            id.clone(),
+            BookRecord {
+                progress: 0.3,
+                opened: 11,
+                finished: 22,
+                language: "fr".into(),
+                ..BookRecord::default()
+            },
+        );
+        app.refresh_shelf(Vec::new());
+        settle_library(&mut app);
+        assert_eq!(app.data.library[&id].language, "fr");
+        assert_eq!(app.data.library[&id].opened, 11);
+        assert_eq!(app.data.library[&id].finished, 22);
+        assert_eq!(app.data.library[&id].progress, 0.3);
+
+        // An empty language is filled from the book metadata.
+        app.data.library.get_mut(&id).unwrap().language.clear();
+        app.refresh_shelf(Vec::new());
+        settle_library(&mut app);
+        assert_eq!(app.data.library[&id].language, "de");
+        assert_eq!(app.data.library[&id].opened, 11);
+        assert_eq!(app.data.library[&id].finished, 22);
+        assert_eq!(app.storage.load().library[&id].language, "de");
+
+        // Pre-0.10 library without language rows migrates on refresh, no re-import.
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        raw.execute("DROP TABLE book_language", []).unwrap();
+        drop(raw);
+        app.data.library.remove(&id);
+        app.refresh_shelf(Vec::new());
+        settle_library(&mut app);
+        assert_eq!(app.data.library[&id].language, "de");
+        assert_eq!(app.data.library[&id].opened, 1_700_000_099);
+        assert_eq!(app.data.library[&id].progress, 0.0);
+        assert_eq!(app.data.library[&id].finished, 0);
+        assert_eq!(app.data.library[&id].status(), ReadingStatus::Reading);
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deleting_book_removes_library_record_collections_and_maps() {
+        use crate::settings::BookRecord;
+        let (mut app, root, _frame) = test_app("delete-record");
+        let id = "gone".to_string();
+        let position = ReadingPosition {
+            book_id: id.clone(),
+            chapter: "ch.xhtml".into(),
+            block: 1,
+            char_offset: 2,
+        };
+        app.data.library.insert(
+            id.clone(),
+            BookRecord {
+                favorite: true,
+                collections: vec!["Solo".into()],
+                ..BookRecord::default()
+            },
+        );
+        app.data.collections = vec!["Solo".into()];
+        app.data
+            .library
+            .insert("kept".into(), BookRecord::default());
+        app.data.positions.insert(id.clone(), position.clone());
+        app.data.bookmarks.insert(id.clone(), Vec::new());
+        app.data.book_voices.insert(id.clone(), "voice".into());
+        app.data.speech_positions.insert(id.clone(), position);
+        app.data
+            .reading_profiles
+            .insert(id.clone(), ReadingProfile::default());
+
+        app.finish_library(Ok(LibraryResult::Deleted(id.clone())));
+        assert!(!app.data.library.contains_key(&id));
+        assert!(app.data.library.contains_key("kept"));
+        assert!(!app.data.positions.contains_key(&id));
+        assert!(!app.data.bookmarks.contains_key(&id));
+        assert!(!app.data.book_voices.contains_key(&id));
+        assert!(!app.data.speech_positions.contains_key(&id));
+        assert!(!app.data.reading_profiles.contains_key(&id));
+        assert!(app.data.collections.is_empty());
+        let saved = app.storage.load();
+        assert!(!saved.library.contains_key(&id));
+        assert!(saved.library.contains_key("kept"));
+        assert!(!saved.positions.contains_key(&id));
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_reloads_all_state_and_ignores_stale_workers_and_saves() {
+        use crate::model::{LanguagePref, ReadingFont, ThemePref};
+        use crate::settings::{BookRecord, ReadingStats};
+        use crate::tts::dictionary::{self, Rule};
+        let (mut app, root, _frame) = test_app("restore");
+        app.data.preferences.font_size = 14.0;
+        app.data.library.insert("old".into(), BookRecord::default());
+        app.persist();
+
+        let staged = root.join("e-reader-restore-test");
+        std::fs::create_dir_all(&staged).unwrap();
+        let staged_db = staged.join("library.sqlite3");
+        let id = library::import(
+            &staged_db,
+            &PathBuf::from("tests/fixtures/epub3_two_ids.epub"),
+        )
+        .unwrap();
+        let chapter = library::open(&staged_db, &id).unwrap().index().chapters[0]
+            .path
+            .clone();
+        let mut restored = AppData::default();
+        restored.preferences.language = LanguagePref::Fr;
+        restored.preferences.reading_font = ReadingFont::Serif;
+        restored.preferences.font_size = 28.0;
+        restored.preferences.theme = ThemePref::Sepia;
+        restored.stats = ReadingStats {
+            reading_seconds: 1234,
+            words_read: 567,
+        };
+        restored.library.insert(
+            id.clone(),
+            BookRecord {
+                progress: 0.65,
+                opened: 1_700_000_000,
+                finished: 0,
+                favorite: true,
+                genre: "Roman".into(),
+                series: "Reihe".into(),
+                series_index: 3,
+                language: "de".into(),
+                tags: vec!["Tag".into()],
+                collections: vec!["Sommer".into()],
+            },
+        );
+        restored.collections = vec!["Sommer".into()];
+        restored.positions.insert(
+            id.clone(),
+            ReadingPosition {
+                book_id: id.clone(),
+                chapter: chapter.clone(),
+                block: 1,
+                char_offset: 0,
+            },
+        );
+        restored
+            .book_voices
+            .insert(id.clone(), "voice-restored".into());
+        restored.speech_positions.insert(
+            id.clone(),
+            ReadingPosition {
+                book_id: id.clone(),
+                chapter,
+                block: 0,
+                char_offset: 0,
+            },
+        );
+        restored
+            .reading_profiles
+            .insert(id.clone(), ReadingProfile::default());
+        restored.sanitize();
+        let mut state_bytes = serde_json::to_vec_pretty(&restored).unwrap();
+        state_bytes.push(b'\n');
+        std::fs::write(staged.join("state.json"), state_bytes).unwrap();
+        let rules = vec![Rule {
+            language: None,
+            phrase: "Test".into(),
+            spoken: "Testwort".into(),
+            case_sensitive: false,
+        }];
+        dictionary::save(&staged, &rules).unwrap();
+
+        app.position_due = Some(Instant::now());
+        app.prefs_due = Some(Instant::now());
+        app.library_error = Some("old error".into());
+        let old_open_seq = app.open_seq;
+        let old_chapter_seq = app.chapter_seq;
+        let stale_book =
+            EpubBook::open(&PathBuf::from("tests/fixtures/epub2_nested.epub")).unwrap();
+        let stale_open = open_book_worker(stale_book, &app.data.positions).unwrap();
+
+        app.finish_library(Ok(LibraryResult::RestoreReady(staged)));
+        assert!(app.library_error.is_none(), "{:?}", app.library_error);
+        assert_eq!(app.data, restored);
+        assert_eq!(app.i18n.language(), crate::model::Language::Fr);
+        assert_eq!(
+            app.palette,
+            Palette::for_preferences(ThemeMode::Sepia, restored.preferences.highlight_rgb)
+        );
+        assert!(app.position_due.is_none() && app.prefs_due.is_none());
+        assert_ne!(app.open_seq, old_open_seq);
+        assert_ne!(app.chapter_seq, old_chapter_seq);
+        assert!(matches!(
+            app.notice.as_ref().map(|notice| &notice.message),
+            Some(NoticeMessage::Key("notice.restore_done"))
+        ));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.library_busy || app.chrome.speech.saving {
+            app.handle_worker_results();
+            assert!(Instant::now() < deadline, "restored reload timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.handle_worker_results();
+        assert!(app.entries.iter().any(|entry| entry.id == id));
+        assert!(!app.entries.iter().any(|entry| entry.id == "old"));
+        assert_eq!(app.chrome.speech.rules, rules);
+        assert!(app.chrome.speech.dictionary_error.is_none());
+
+        // A late worker result from before the restore must be ignored.
+        app.tx
+            .send(WorkerResult::BookOpened {
+                seq: old_open_seq,
+                path: PathBuf::from("stale.epub"),
+                result: Ok(Box::new(stale_open)),
+            })
+            .unwrap();
+        app.handle_worker_results();
+        assert!(app.view.book.is_none());
+        assert!(app.library_error.is_none());
+
+        // A late save callback only writes restored data, never the old profile.
+        app.save_due(Instant::now() + Duration::from_secs(5));
+        let saved = app.storage.load();
+        assert_eq!(saved.stats, restored.stats);
+        assert_eq!(saved.library, restored.library);
+        assert!(saved.positions.contains_key(&id));
+        assert!(!saved.positions.contains_key("old"));
+        let state_path = app.storage.path().unwrap().to_path_buf();
+        let dir = app.storage.data_dir().to_path_buf();
+        let restored_state_bytes = std::fs::read(&state_path).unwrap();
+        let previous = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.is_dir()
+                    && path.file_name().is_some_and(|name| {
+                        name.to_string_lossy().starts_with("e-reader-previous-")
+                    })
+            })
+            .expect("previous profile folder");
+        let previous_state = std::fs::read(previous.join("state.json")).unwrap();
+
+        // Ordinary install failure (sidecar): clean only our own staging folder,
+        // keep sidecar, foreign file, previous profile and live profile intact.
+        let foreign = dir.join("keep.txt");
+        std::fs::write(&foreign, b"keep").unwrap();
+        let sidecar = dir.join("library.sqlite3-journal");
+        std::fs::write(&sidecar, b"journal").unwrap();
+        let staged_sidecar = root.join("e-reader-restore-sidecar");
+        std::fs::create_dir(&staged_sidecar).unwrap();
+        for name in ["state.json", "library.sqlite3", "pronunciation.json"] {
+            if dir.join(name).is_file() {
+                std::fs::copy(dir.join(name), staged_sidecar.join(name)).unwrap();
+            }
+        }
+        let db_bytes = std::fs::read(dir.join("library.sqlite3")).unwrap();
+        app.finish_library(Ok(LibraryResult::RestoreReady(staged_sidecar.clone())));
+        let sidecar_error = app.library_error.clone().expect("sidecar install error");
+        assert!(
+            sidecar_error.contains("active SQLite sidecar"),
+            "{sidecar_error}"
+        );
+        assert!(!app.persist_locked);
+        assert!(
+            !staged_sidecar.exists(),
+            "own restore staging must be cleaned"
+        );
+        assert!(sidecar.is_file(), "active sidecar must stay for recovery");
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"keep");
+        assert_eq!(
+            std::fs::read(previous.join("state.json")).unwrap(),
+            previous_state
+        );
+        assert_eq!(std::fs::read(&state_path).unwrap(), restored_state_bytes);
+        assert_eq!(
+            std::fs::read(dir.join("library.sqlite3")).unwrap(),
+            db_bytes
+        );
+        app.library_error = None;
+
+        drop(app);
+        assert_eq!(
+            std::fs::read(&state_path).unwrap(),
+            restored_state_bytes,
+            "drop must not write any previous state after a successful restore"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn locked_profile_is_not_overwritten_by_save_or_drop() {
+        use crate::tts::dictionary::Rule;
+        let (mut app, root, mut frame) = test_app("persist-lock");
+        app.data.preferences.font_size = 21.0;
+        app.persist();
+        let state_path = app.storage.path().unwrap().to_path_buf();
+        let db = app.storage.data_dir().join("library.sqlite3");
+        let fixture = PathBuf::from("tests/fixtures/epub2_nested.epub");
+        let id = library::import(&db, &fixture).unwrap();
+        let entry = library::list(&db).unwrap()[0].clone();
+        app.refresh_shelf(Vec::new());
+        settle_library(&mut app);
+        let entries_before = app.entries.len();
+        let before = std::fs::read(&state_path).unwrap();
+        let db_before = std::fs::read(&db).unwrap();
+        let dict_path = app
+            .storage
+            .data_dir()
+            .join(crate::tts::dictionary::FILE_NAME);
+
+        app.persist_locked = true;
+        let recovery_path = "C:/data/e-reader-previous-1";
+        app.recovery_error = Some(
+            ReaderError::io("manual recovery may be required")
+                .with_param("recovery_path", recovery_path),
+        );
+        app.data.preferences.font_size = 42.0;
+        app.position_due = Some(Instant::now());
+        app.prefs_due = Some(Instant::now());
+
+        // Direct dictionary write path is blocked as well.
+        app.dictionary_job(Some(vec![Rule::default()]));
+        assert!(!app.chrome.speech.saving);
+        assert!(!dict_path.exists());
+
+        // No profile command, import, open (date), edit or dictionary save may run.
+        app.command(Command::Import);
+        app.command(Command::Open(id.clone()));
+        app.command(Command::Delete(id.clone()));
+        app.command(Command::Edit(id.clone()));
+        app.command(Command::Save(entry.clone()));
+        app.command(Command::Organize(id.clone(), Organization::default()));
+        app.command(Command::Backup);
+        app.command(Command::Restore);
+        app.refresh_shelf(vec![fixture.clone()]);
+        app.request_open(fixture.clone());
+        app.open_dialog();
+        app.edit_current_chapter();
+        app.chrome.speech.dictionary_error = None;
+        app.chrome.speech.command = Some(crate::tts::Command::Save(vec![Rule::default()]));
+        app.handle_speech();
+        assert!(app.chrome.speech.command.is_none());
+        assert!(!dict_path.exists());
+        app.chrome.speech.dictionary_error = None;
+        app.chrome.speech.command = Some(crate::tts::Command::Save(vec![Rule::default()]));
+        render_test_frame(&mut app, &mut frame, Vec::new());
+        assert!(!app.library_busy);
+        assert!(app.editor.is_none());
+        assert!(!app.dialog_in_flight);
+        assert!(app.view.opening.is_none());
+        assert!(app.chrome.speech.command.is_none());
+        assert_eq!(app.entries.len(), entries_before);
+        assert_eq!(library::list(&db).unwrap()[0].last_read, entry.last_read);
+        assert_eq!(std::fs::read(&db).unwrap(), db_before);
+        assert!(!dict_path.exists());
+        let expected = app
+            .i18n
+            .tr_args("backup.recovery_required", &[("path", recovery_path)]);
+        assert_eq!(app.library_error.as_deref(), Some(expected.as_str()));
+        assert_eq!(std::fs::read(&state_path).unwrap(), before);
+
+        app.persist();
+        assert!(app.persist_checked().is_err());
+        assert_eq!(std::fs::read(&state_path).unwrap(), before);
+        app.position_due = Some(Instant::now());
+        app.prefs_due = Some(Instant::now());
+        drop(app);
+        assert_eq!(std::fs::read(&state_path).unwrap(), before);
+        assert!(!dict_path.exists());
+        assert_eq!(std::fs::read(&db).unwrap(), db_before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_requires_closed_book_and_failed_install_keeps_profile() {
+        let (mut app, root, _frame) = test_app("restore-guard");
+        app.data.preferences.font_size = 17.0;
+        app.persist();
+        let staged = root.join("e-reader-restore-invalid");
+        std::fs::create_dir_all(&staged).unwrap();
+
+        app.finish_library(Ok(LibraryResult::RestoreReady(staged.clone())));
+        assert!(
+            !staged.exists(),
+            "ordinary install error cleans own staging"
+        );
+        assert!(!app.persist_locked);
+        assert!(app.library_error.is_some());
+        assert_eq!(app.data.preferences.font_size, 17.0);
+        assert!(!matches!(
+            app.notice.as_ref().map(|notice| &notice.message),
+            Some(NoticeMessage::Key("notice.restore_done"))
+        ));
+
+        let path = PathBuf::from("tests/fixtures/epub2_nested.epub");
+        let book = EpubBook::open(&path).unwrap();
+        app.finish_open(path, open_book_worker(book, &app.data.positions).unwrap());
+        app.library_error = None;
+        let staged_open = root.join("e-reader-restore-open");
+        std::fs::create_dir(&staged_open).unwrap();
+        std::fs::write(staged_open.join("state.json"), b"{}").unwrap();
+        app.finish_library(Ok(LibraryResult::RestoreReady(staged_open.clone())));
+        let expected = app.i18n.tr("backup.restore_shelf_only");
+        assert_eq!(app.library_error.as_deref(), Some(expected.as_str()));
+        assert!(!staged_open.exists(), "rejected staging is cleaned up");
+        assert!(app.view.book.is_some());
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn backup_commands_do_not_start_with_read_only_storage() {
+        let root = std::env::temp_dir().join(format!(
+            "reader-readonly-backup-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("e-reader"), b"blocked").unwrap();
+        let ctx = egui::Context::default();
+        let storage = Storage::with_paths(&root, Some(&root));
+        assert!(storage.read_only());
+        let mut app = ReaderApp::with_storage(ctx, storage, None);
+        assert!(matches!(
+            app.notice.as_ref().map(|notice| &notice.message),
+            Some(NoticeMessage::Key("notice.read_only_storage"))
+        ));
+        app.command(Command::Backup);
+        assert!(!app.library_busy);
+        app.command(Command::Restore);
+        assert!(!app.library_busy);
         drop(app);
         std::fs::remove_dir_all(root).unwrap();
     }

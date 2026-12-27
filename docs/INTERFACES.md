@@ -732,7 +732,7 @@ All keys currently in `assets/i18n/en.json` must exist in en/de/fr/es:
 - **Still open:** 0.8.0 feature check marks and test protocol are tracked
   separately; do not infer test status from these interface notes.
 
-## 0.9.0 notes (current)
+## 0.9.0 notes
 
 - **Shared model (`src/model.rs`):** `ThemePref::Sepia` and
   `ThemeMode::Sepia`; `ReadingMode { Scroll, SinglePage, DoublePage }`
@@ -923,6 +923,144 @@ All keys currently in `assets/i18n/en.json` must exist in en/de/fr/es:
   The ZIP still does not bundle speech models/tokenizers/voices.
 - **Still open:** 0.9.0 roadmap check marks and acceptance are tracked
   separately; these interface notes do not claim tests or device acceptance.
+
+## 0.10.0 notes (current)
+
+- **State (`src/settings/mod.rs`):** `FINISHED_PROGRESS = 0.995`,
+  `LIBRARY_TEXT_MAX = 80`, `LIBRARY_TAG_MAX = 40`, `LIBRARY_TAG_COUNT_MAX = 40`.
+  `ReadingStatus { Unread, Reading, Read }` derives from a record:
+  `Read` if `finished > 0 || progress >= FINISHED_PROGRESS`, else `Reading` if
+  `opened > 0 || progress > 0`, else `Unread`. `BookRecord` (serde default)
+  holds `progress`, `opened`, `finished`, `favorite`, `genre`, `series`,
+  `series_index`, `language`, `tags`, `collections`; `Organization` holds the
+  editable subset; `apply_organization` keeps progress and dates.
+  `ReadingStats { reading_seconds, words_read }` with `words_per_minute()`
+  (`None` under 60 s, else `words*60/seconds` rounded, clamped to `u32`).
+  `clean_library_text`/`clean_library_name` flatten control chars, trim, cap
+  length (names drop empty/overlong, text truncates). `AppData` adds
+  `library: BTreeMap<String, BookRecord>`, `collections: Vec<String>`,
+  `stats: ReadingStats`; schema `version` remains 1, missing fields default,
+  unknown fields are ignored. `sanitize()` clamps progress/dates/series index
+  (≤9999), cleans text/names, dedupes names case-insensitively, caps 40 tags/
+  collections per book, retains only known global collections, caps stats at
+  `u64::MAX / 2`. `finished_books()` counts records with `finished > 0` or
+  status `Read` once. Deleting a book removes its record and updates
+  collections; global stats stay.
+- **Library (`src/library.rs`):** optional table `book_language(id TEXT PK
+  REFERENCES books(id) ON DELETE CASCADE, language TEXT)`. `import` stores
+  trimmed lowercase `dc:language` (≤32 chars). `languages(db)` lazily creates/
+  fills rows for pre-0.10 books once (reads `coalesce(current, original)`;
+  unreadable/empty → empty marker), returns non-empty map. Manual non-empty
+  `BookRecord.language` wins (applied on shelf refresh). Pre-0.10 migration
+  also adopts a proven positive `books.last_read` as an already performed open
+  when the record has no `opened` (`opened == 0` → `opened = last_read`),
+  independently of language metadata/readability; such books derive status
+  `Reading` ("In Bearbeitung"), while `last_read <= 0` stays `Unread`
+  ("Ungelesen"). No progress, finish, time, words or WPM are estimated from
+  earlier reading. Backups from 0.9 without the table are valid.
+- **Backup (`src/app/backup.rs`):** managed files are exactly
+  `library.sqlite3`, `state.json`, optional `pronunciation.json`. Limits:
+  archive and DB 2 GiB, state and dictionary 16 MiB, max 3 entries. Backup:
+  `VACUUM INTO` DB snapshot + state (+ optional dictionary) in temp
+  `e-reader-backup-work-*` in the chosen folder, then ZIP
+  `e-reader-backup-<pid>-<nanos>-<counter>.zip` (DB Stored, JSON Deflated),
+  temp removed. Restore: pick `.zip`, confirmation message, extract to
+  `e-reader-restore-*` next to profile dir, full validation (entry names,
+  no encrypted/dir/link/duplicate entries, size limits, state version 1 and
+  deserialization, dictionary loadable, SQLite integrity/foreign keys/schema;
+  `book_language` optional; no views/triggers/orphans), then
+  `install(dir, staged)` moves old managed files to
+  `e-reader-previous-<pid>-<nanos>-<counter>` next to profile dir, swaps in new
+  managed files only, leaves foreign entries; existing SQLite sidecars
+  (`-journal`, `-wal`, `-shm`) abort before changes; failure rolls back. Only
+  after a successful swap does `e-reader-previous-*` hold the complete previous
+  profile. If the rollback remains incomplete, `install` returns an I/O error
+  carrying the structured parameter `recovery_path` = path of that previous
+  folder (not detected by message text; `protected_recovery_path` reads only
+  `params["recovery_path"]`, non-empty). Zip entries other than the managed
+  names are rejected. Profile folder must be writable; operations refuse while
+  `library_busy`, `speech.saving`, pending speech command or `dialog_in_flight`.
+- **App flow (`src/app.rs`, `src/app/collection.rs`,
+  `src/app/statistics.rs`):** new `Command::Backup`, `Command::Restore`,
+  `Command::Organize(id, Organization)`. `start_backup_operation` checks busy
+  and read-only, refuses restore unless no book/opening/pending chapter/editor
+  is open (`backup.restore_shelf_only`), flushes state via `persist_checked`,
+  then runs `backup::choose`; backup shows `notice.backup_saved`, restore
+  installs and calls `reload_after_restore` (clears wraps/seq/UI, reloads
+  `AppData`, i18n, palette, dictionary, shelf; shows `notice.restore_done`).
+  On `backup::install` failure with `recovery_path`, `finish_restore` sets
+  `persist_locked = true`, stores `recovery_error`, clears `position_due` /
+  `prefs_due` and calls `show_recovery_error()` (`library_error` from
+  `backup.recovery_required` with `{path}`, pending speech command cleared);
+  then `persist`, `persist_checked`, commands, shelf refresh/open, chapter
+  editor, backup/restore and organize are blocked until restart, so the mixed
+  profile is not overwritten automatically. Manual recovery first secures and
+  inspects all affected folders (data dir, reported `e-reader-previous-*`, any
+  `e-reader-restore-*`) and must not overwrite blindly.
+  `organize_book` persists immediately, syncs named collections, sanitizes.
+  Shelf refresh applies language metadata only where record language is empty
+  and adopts positive SQLite `last_read` as `opened` where `opened == 0`
+  (independent of language availability).
+  `Tracker` (`src/app/statistics.rs`) sets `last_activity` on any raw input
+  (including pointer motion). While `sample.active` is true and the previous
+  update was effective-active (`was_active`), it credits seconds from
+  `last_frame` to `min(now, last_activity + IDLE_LIMIT)` (120 s), keeping
+  fractional ns in `remainder_ns`; a longer gap therefore still credits the
+  active part up to the limit once. `paused_gap = now - last_activity >
+  IDLE_LIMIT` is checked
+  before the current input refreshes `last_activity`; on a paused gap no further
+  time, words or progress are credited and the chapter view (anchor, progress,
+  armed) is reset, so the return itself only sets a new starting point and
+  counts no skipped words. `active` means window focused, book loaded, not
+  opening/pending chapter, library idle, and no overlay (editor, settings,
+  tools, nav dialog/note, zoom, library error, dialog in flight, any popup);
+  inactive/overlay time counts neither time nor words and resets the chapter
+  view. `playback_paused` is `speech.playback == Playback::Paused`;
+  `effective_active = active && (!playback_paused || manual_reading)`.
+  `manual_reading` is set while paused, active and `read_input` (key/button/
+  wheel, not pointer motion); it persists through the pause and is cleared when
+  playback is not paused or `active` is false. The triggering input clears the
+  old anchor and counts nothing; following updates resume time and words.
+  Words use `WordAnchor { block, char_offset, byte_offset }`: `words_between`
+  counts whitespace-separated words only in the traversed forward text range
+  (across blocks); identical/backward moves or > `MAX_READ_WORDS_STEP` (500)
+  return `None` (0 words, no subtraction), while the new anchor is still
+  adopted so later reading counts normally. Chapter start/change, open,
+  inactivity and ineffective activity clear the anchor; the first active update
+  only sets it, with no recount from chapter start (`word_position` is gone).
+  Progress is accepted while effective active from weighted nav progress;
+  immediate 1.0 of a short chapter without `read_input` or at chapter start is
+  ignored; forward delta > `MAX_PROGRESS_STEP` (0.35) without `read_input`
+  doesn't arm; any `read_input` arms; `chapter_armed`, anchor and progress reset
+  on chapter change. `record.finished` set once to Unix seconds when progress ≥
+  `FINISHED_PROGRESS`. Changes mark `prefs_due`. Deleting a book removes record/
+  collections/positions/bookmarks/voices/speech positions/reading profiles;
+  stats remain.
+- **Shelf (`src/shelf.rs`):** header `⋯` menu (`more`) has `statistics`,
+  `backup`, `restore` (disabled while busy). Search covers title/author/series/
+  genre/tags/collections; filters `author` (exact ci), `language` (exact ci),
+  `status`, `collection` (ci), `favorites_only` combine AND and are transient;
+  sort adds `SortKey::Series` (series alphabetical, numbered volumes ascending,
+  unnumbered after numbered, empty series last) and `LastRead`. Details dialog
+  has `Organization` section (favorite checkbox, genre, series + volume
+  DragValue 0..=9999, language, comma-separated tags, collection checkboxes +
+  new collection/add, `save_organization` enabled only when dirty, day matches
+  limits); details info adds status+percent, language, series·volume, genre.
+  Card/cover show favorite star, progress bar, `"X % · date"` meta; accessible
+  label includes status, percent, favorite, last-read. Statistics modal shows
+  `stats_time` (`format_duration`: `X Std. Y Min.` / `X Min.` / `X s`),
+  `stats_speed` (`N Wörter/Min.`, `—` under 60 s), `stats_completed` (count).
+  UI labels are stored in the localized `T` tables inside `shelf.rs` (DE/EN/
+  FR/ES), not in JSON catalogs. JSON catalogs add `notice.backup_saved`,
+  `notice.restore_done`, `backup.confirm_restore`, `backup.busy`,
+  `backup.restore_shelf_only`, `backup.recovery_required` (`{path}`);
+  `error.limit_exceeded` now says "Die Datei …".
+- **Packaging/docs:** `docs/RELEASE-0.10.0.md`,
+  `packaging/README-portable.md` (DE/EN/FR/ES library/backup/update/return),
+  and `docs/EINSCHRAENKUNGEN.md` describe 0.10 behaviour and limits. No
+  workflow, code or roadmap changes are implied by these notes; 0.10 check
+  marks and acceptance are tracked separately and no tests/GitHub results are
+  claimed here.
 
 ## Coordination rules during parallel work
 

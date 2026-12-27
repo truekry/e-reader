@@ -462,6 +462,88 @@ fn reading_comfort_keys_exist_and_format_in_all_catalogs() {
     assert_eq!(en.tr("settings.theme.sepia"), "Sepia");
 }
 
+#[test]
+fn backup_keys_exist_and_format_in_all_catalogs() {
+    use e_reader::model::ErrorKind;
+    let keys = [
+        "notice.backup_saved",
+        "notice.restore_done",
+        "backup.confirm_restore",
+        "backup.busy",
+        "backup.restore_shelf_only",
+    ];
+    for (pref, code) in [
+        (LanguagePref::En, "en"),
+        (LanguagePref::De, "de"),
+        (LanguagePref::Fr, "fr"),
+        (LanguagePref::Es, "es"),
+    ] {
+        let raw = match code {
+            "en" => EN_JSON,
+            "de" => I18n::catalog_json(Language::De),
+            "fr" => I18n::catalog_json(Language::Fr),
+            "es" => I18n::catalog_json(Language::Es),
+            _ => unreachable!(),
+        };
+        let catalog = json_object(raw);
+        let i18n = I18n::load(pref, Language::En);
+        for key in keys {
+            let translated = catalog
+                .get(key)
+                .and_then(|value| value.as_str())
+                .unwrap_or_else(|| panic!("{code}.json: missing {key}"));
+            assert!(!translated.trim().is_empty(), "{code}.json: empty {key}");
+            assert_ne!(translated, key, "{code}.json: raw key {key}");
+            let text = i18n.tr(key);
+            assert_eq!(text, translated, "{code}: {key} fell back");
+            assert!(
+                !text.contains('{'),
+                "{code}: unreplaced placeholder in {key}: {text}"
+            );
+        }
+        let confirm = i18n.tr("backup.confirm_restore");
+        assert!(
+            confirm.contains("e-reader-previous-*"),
+            "{code}: previous profile folder missing in backup.confirm_restore: {confirm}"
+        );
+
+        let zip = i18n.error(
+            &ReaderError::new(ErrorKind::InvalidArchive).with_param("detail", "kaputtes ZIP"),
+        );
+        assert_ne!(zip, "error.invalid_archive", "{code}: raw ZIP error key");
+        assert!(
+            zip.contains("ZIP"),
+            "{code}: ZIP error not translated: {zip}"
+        );
+        assert!(
+            !zip.contains('{'),
+            "{code}: unreplaced placeholder in error.invalid_archive: {zip}"
+        );
+
+        let limit = i18n.error(&ReaderError::limit("32 MiB"));
+        assert_ne!(limit, "error.limit_exceeded", "{code}: raw limit error key");
+        assert!(
+            limit.contains("32 MiB"),
+            "{code}: limit placeholder missing: {limit}"
+        );
+        assert!(
+            !limit.contains('{'),
+            "{code}: unreplaced placeholder in error.limit_exceeded: {limit}"
+        );
+
+        let io = i18n.error(&ReaderError::io("Zugriff verweigert"));
+        assert_ne!(io, "error.io", "{code}: raw IO error key");
+        assert!(
+            io.contains("Zugriff verweigert"),
+            "{code}: IO detail missing: {io}"
+        );
+        assert!(
+            !io.contains('{'),
+            "{code}: unreplaced placeholder in error.io: {io}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Settings and storage
 // ---------------------------------------------------------------------------

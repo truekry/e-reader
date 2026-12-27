@@ -110,5 +110,155 @@
   Zum Kopieren alle Instanzen schließen. Gleichzeitiges Bearbeiten desselben
   Buchs in mehreren Instanzen kann Änderungen überschreiben.
 - Die lokale Bibliothek ist unverschlüsselt. Löschen im Regal entfernt die
-  gespeicherten Fassungen, die Quelldatei bleibt bestehen. Vor Updates den
-  Ordner `data` sichern.
+  gespeicherten Fassungen sowie Lesestelle, Lesezeichen, Stimme,
+  Hörposition, Leseprofil und Bibliotheksdatensatz des Buchs; die Quelldatei
+  bleibt bestehen. Bereits gezählte Lesezeit und Wörter bleiben in der globalen
+  Statistik erhalten. Vor Updates den Ordner `data` sichern.
+- Bibliothek und Organisation: Favorit, Genre, Buchreihe, Bandnummer, Sprache,
+  Schlagwörter und Sammlungen werden nur lokal in `state.json` gespeichert,
+  nicht in EPUB-Dateien geschrieben und – außer der Sprache – nicht aus
+  EPUB-Metadaten befüllt. Genre, Buchreihe und Sprache sind Freitext (maximal 80
+  Zeichen, Steuerzeichen werden zu Leerzeichen, getrimmt); Schlagwörter und
+  Sammlungsnamen sind maximal 40 Zeichen lang, werden ohne Rücksicht auf
+  Groß-/Kleinschreibung entdoppelt und je Buch auf 40 begrenzt. Die
+  Sammlungsliste selbst ist nicht begrenzt; eine Sammlung verschwindet daraus,
+  sobald kein Buch sie mehr trägt. Die Bandnummer reicht von 0 bis 9999 (0 =
+  ohne Nummer; ohne Nummer sortieren nach nummerierten Bänden). Der Lesestatus
+  wird nur aus Fortschritt und Öffnungsdaten abgeleitet und ist nicht manuell
+  setzbar: **Ungelesen** ohne erstes Öffnen und ohne Fortschritt, **In
+  Bearbeitung** nach dem ersten Öffnen oder bei Fortschritt über 0, **Gelesen**
+  ab 99,5 % Fortschritt oder nach einem einmaligen Abschluss; „Gelesen“ bleibt
+  auch bei späterem erneutem Öffnen erhalten. Filter (Autor, Sprache, Status,
+  Sammlung, Favoriten), Suche und Sortierung gelten nur für die laufende
+  Sitzung und werden nicht gespeichert. Die Suche findet Titel, Autor,
+  Buchreihe, Genre, Schlagwörter und Sammlungen, nicht Beschreibung oder
+  Sprache. Autor- und Sprachfilter vergleichen ohne Rücksicht auf
+  Groß-/Kleinschreibung exakt; alle aktiven Filter wirken zusammen.
+- Sprache und Stand älterer Bücher: Beim ersten Regal-Abgleich nach dem Update
+  wird die Tabelle `book_language` in `library.sqlite3` angelegt und für jedes
+  Buch ohne Eintrag einmalig die gespeicherte Fassung (bearbeitet, sonst
+  Original) gelesen; gespeichert wird der getrimmte, kleingeschriebene
+  `dc:language`-Wert bis 32 Zeichen oder ein leerer Marker (auch bei nicht
+  lesbarem Buch), damit spätere Abgleiche nicht erneut lesen. Eine bereits in
+  `state.json` eingetragene Sprache hat Vorrang; Bücher ohne Metadatenangabe
+  oder nicht lesbare Bücher erhalten keinen Sprachwert. Es gibt keine Prüfung
+  gegen eine ISO-Liste. Unabhängig davon wird ein belegtes positives `last_read`
+  aus der SQLite-Tabelle `books` bei bestehenden Büchern aus 0.5.0–0.9.0 als
+  bereits erfolgte Öffnung übernommen (`opened = last_read`), sofern noch kein
+  `opened` existiert – auch ohne Sprachmetadaten. Dadurch erscheinen solche
+  Bücher als **In Bearbeitung** statt **Ungelesen** und widersprechen nicht dem
+  angezeigten „Zuletzt gelesen“-Datum. Bücher ohne belegte Öffnung
+  (`last_read <= 0`) bleiben **Ungelesen**. Fortschritt, Abschlusszeitpunkt,
+  Lesezeit, Wörter und Lesegeschwindigkeit werden für früheres Lesen nicht
+  geschätzt. Bücher aus 0.5.0–0.9.0 behalten alle übrigen Daten; Organisation,
+  Sammlungen und Statistik beginnen leer, der Fortschritt startet bei 0.
+- Statistik: Erfasst werden nur die globalen Summen `reading_seconds` und
+  `words_read` sowie je Buch der Fortschritt mit Öffnungs- und
+  Abschlusszeitpunkt; es gibt keine Aufschlüsselung nach Tag oder Buch, keinen
+  Zurücksetzen-Befehl und keine getrennte Erfassung von Lesen und Vorlesen.
+  Die Lesefläche gilt nur als aktiv, wenn das Fenster den Fokus hat, ein Buch
+  geöffnet und vollständig geladen ist, die Bibliothek nicht beschäftigt ist
+  und kein Overlay offen ist (Kapiteleditor, Einstellungen, Werkzeuge,
+  Gehe-zu-Dialog, Notiz, Bildzoom, Bibliotheksfehler, laufender Dialog oder
+  geöffnetes Popup/Menü). Bei Fokusverlust, geöffnetem Menü, Editor oder Popup
+  zählen weder Zeit noch Wörter; die kapitelinterne Lesestelle wird dabei
+  verworfen und beim Zurückkehren nur neu gesetzt, ohne übersprungene Wörter
+  nachzuzählen. Jede beliebige Eingabe (auch Mausbewegung) setzt den
+  Pausenzeitpunkt. Zwischen zwei aktiven Auswertungen wird Zeit nur bis
+  höchstens 120 Sekunden nach dieser letzten Eingabe addiert: Liegt die
+  Auswertung später, wird der aktive Teil bis zur Grenze einmalig
+  gutgeschrieben (`end = min(now, last_activity + 120 s)`), danach nicht mehr.
+  Bruchteile werden in Nanosekunden aufsummiert. Nach einer Lücke über 120
+  Sekunden werden bis zur nächsten Eingabe weder Zeit noch Wörter noch
+  Fortschritt gewertet; die Lesestelle wird geleert, und die Rückkehr selbst
+  zählt keine übersprungenen Wörter, sondern setzt nur den neuen Ausgangspunkt.
+  Pausiertes Vorlesen (`Playback::Paused`) gilt ohne manuelle Leseeingabe nicht
+  als aktiv. Eine Leseeingabe während der Pause (Taste, Klick oder Mausrad,
+  keine reine Mausbewegung) schaltet die Erfassung für die weitere Pause
+  wieder frei; die auslösende Eingabe selbst zählt noch keine übersprungenen
+  Wörter, ab der folgenden Auswertung laufen Zeit und Wörter wieder. Endet die
+  Pause oder wird die Lesefläche inaktiv, wird diese Freischaltung
+  zurückgesetzt. Solange das Vorlesen nicht pausiert ist, wird die mitgeführte
+  Lesestelle wie beim Lesen erfasst. Wörter werden nur beim Vorwärtsbewegen der
+  sichtbaren Lesestelle im aktuellen Kapitel gezählt: `words_between` zählt die
+  Leerraum-getrennten Wörter im durchlaufenen Textbereich zwischen alter und
+  neuer Stelle über Blockgrenzen hinweg; gleiche oder rückwärtige Bewegungen
+  sowie mehr als 500 Wörter in einem Schritt (Suche, Inhalt, Scrollbalken)
+  ergeben 0. Auch bei einem verworfenen Sprung wird die neue Stelle als
+  Ausgangspunkt übernommen, sodass weiteres Lesen wieder zählt.
+  Kapitelwechsel, Öffnen sowie Inaktivität setzen die Lesestelle samt
+  Fortschritts-Schärfung zurück; beim ersten aktiven Schritt wird nur der
+  Ausgangspunkt gesetzt, nie ab Kapitelanfang neu gezählt. Rückwärtsbewegung
+  subtrahiert nichts. Die Lesegeschwindigkeit ist
+  `words_read × 60 / reading_seconds`, kaufmännisch gerundet und auf `u32`
+  begrenzt; sie wird erst ab 60 Sekunden Lesezeit angezeigt, sonst als „—“; sie
+  ist ein Durchschnitt über die gesamte erfasste Zeit und kann von der
+  tatsächlichen Lesegeschwindigkeit abweichen. Die Anzeige der Lesezeit lautet
+  ab einer Stunde `X Std. Y Min.`, ab einer Minute `X Min.` (Sekunden
+  abgeschnitten), sonst `X s`. Der Buchfortschritt wird bei aktiver Lesefläche
+  aus der wortgewichteten Position übernommen; ein Kapitelende
+  (Kapitelfortschritt 100 %), das ohne vorherige Schärfung der Kapitelansicht
+  und mit der sichtbaren Lesestelle am Kapitelanfang gemeldet wird (etwa ein
+  kurzes Kapitel, das sofort vollständig hineinpasst), wird nicht übernommen.
+  Geschärft wird die Kapitelansicht durch eine Vorwärtsbewegung über 0,0001
+  hinaus mit höchstens 35 % Sprung oder durch eine Eingabe (Taste, Klick,
+  Mausrad; Mausbewegung allein genügt nicht); ein größerer Vorwärtssprung ohne
+  Eingabe schärft nicht. Dadurch kann der gespeicherte Fortschritt bzw. Status
+  hinter der Lesestelle zurückbleiben, wenn nur per Suche,
+  Inhaltsverzeichnis oder Scrollbalken gesprungen wird. „Abgeschlossene
+  Bücher“ zählt Datensätze mit Abschlusszeitpunkt oder Status **Gelesen** einmal
+  je Buch.
+- Sicherung und Wiederherstellung: Das ZIP ist unverschlüsselt und enthält
+  ausschließlich `library.sqlite3` (per `VACUUM INTO` erstellter konsistenter
+  Schnappschuss; unkomprimiert abgelegt), `state.json` und optional
+  `pronunciation.json` (jeweils deflate-komprimiert). Sprachmodelle unter
+  `tts\languages` und fremde Dateien/Ordner im Profil sind nie enthalten.
+  Grenzen: Archiv und `library.sqlite3` je 2 GiB, `state.json` und
+  `pronunciation.json` je 16 MiB, höchstens 3 Archiveinträge; die Summe der
+  entpackten Daten ist entsprechend begrenzt. Die App prüft den freien Platz
+  nicht vorab, sondern meldet erst beim Schreiben oder Prüfen einen Fehler.
+  Für eine Sicherung wird im Zielordner ein temporärer Arbeitsordner
+  (`e-reader-backup-work-*`) mit Schnappschuss und ZIP angelegt und danach
+  entfernt; der Zielordner braucht daher ungefähr den doppelten Platz des
+  Profils. Für eine Wiederherstellung werden neben dem Datenordner ein
+  Staging-Ordner (`e-reader-restore-*`) mit den entpackten Dateien und nach dem
+  Tausch der Ordner `e-reader-previous-*` mit den bisherigen Profildateien
+  angelegt; dieser Platz muss zusätzlich frei sein. Es gibt keine Sperre gegen
+  andere Instanzen: vor Sicherung, Wiederherstellung und manuellem Kopieren
+  alle Instanzen schließen. Sicherung und Wiederherstellung sind gesperrt,
+  solange die Bibliothek beschäftigt ist, eine Speicherung läuft oder ein
+  Dialog aktiv ist, sowie bei schreibgeschütztem Datenordner. Die
+  Wiederherstellung geht nur vom Regal aus (kein geöffnetes Buch, kein
+  Kapiteleditor, kein laufender Öffnungsvorgang). Das Archiv wird vollständig
+  geprüft: keine verschlüsselten, doppelten, Verzeichnis- oder Link-Einträge,
+  keine anderen Namen; `state.json` muss Version 1 mit gültigen Feldern haben,
+  `library.sqlite3` muss Integritäts-, Fremdschlüssel- und Schema-Prüfungen
+  bestehen (Tabellen `books`, `files`, optional `book_language`, keine
+  Views/Trigger), und `pronunciation.json` muss ladbar sein. Vorhandene
+  SQLite-Beidateien (`library.sqlite3-journal`, `-wal`, `-shm`) brechen die
+  Wiederherstellung vor jeder Änderung ab und werden nicht automatisch
+  gelöscht. Beim Ersetzen werden nur die drei verwalteten Dateien getauscht;
+  fremde Dateien und Ordner bleiben unangetastet, nicht reguläre Dateien unter
+  den verwalteten Namen brechen vorher ab. Bei erfolgreichem Tausch bleiben
+  die bisherigen Profildateien im Ordner `e-reader-previous-*` neben dem
+  Datenordner erhalten und werden nicht automatisch gelöscht; erst dann enthält
+  dieser Ordner das Vorprofil. Schlägt der Tausch fehl, wird automatisch
+  zurückgetauscht. Bleibt der Rücktausch unvollständig, hängt `backup::install`
+  am Fehler das strukturierte Feld `recovery_path` mit dem Pfad des
+  `e-reader-previous-*`-Ordners an; die App erkennt dieses Feld (nicht den
+  Meldungstext), sperrt das Profil (`persist_locked`) und schreibt es nicht mehr
+  automatisch. Ein gemeldeter unvollständiger Rücktausch bedeutet, dass
+  `e-reader-previous-*` und der Datenordner teilweise vermischt sein können:
+  Zuerst den Datenordner, den genannten `e-reader-previous-*`-Ordner und
+  etwaige `e-reader-restore-*`-Ordner separat sichern und prüfen, nicht blind
+  überschreiben. Fehlt `pronunciation.json` in der Sicherung, wird ein
+  vorhandenes Wörterbuch in den vorherigen Ordner verschoben und das
+  wiederhergestellte Profil hat keine Regeln. Das Profil wird vollständig
+  ersetzt (Einstellungen, Lesepositionen, Lesezeichen, Stimmen, Hörpositionen,
+  Leseprofile, Organisation, Sammlungen, Statistik, Ausspracheregeln);
+  Sicherungen aus 0.9.0 ohne Wörterbuch und ohne `book_language` werden
+  akzeptiert. Für die manuelle Rückkehr nach erfolgreicher Wiederherstellung
+  die App schließen und die drei Dateien aus `e-reader-previous-*` zurück in
+  den Datenordner kopieren; fremde Dateien und Modelle bleiben dabei an ihrem
+  Platz. Bei gemeldetem unvollständigem Rücktausch gilt der vorherige Satz:
+  erst sichern und prüfen, nicht blind zurückkopieren.

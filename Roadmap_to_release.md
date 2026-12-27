@@ -107,10 +107,13 @@ Prüfprotokoll: [Prüfprotokoll 0.9.0](docs/TESTPROTOKOLL-0.9.0.md) · [Release 
 
 ## 0.10.0 – Bibliothek (10, 12, 20)
 
-- [ ] **Sicherung:** Originale, bearbeitete Fassungen, Lesepositionen, Lesezeichen, Einstellungen und Aussprachewörterbuch gemeinsam lokal sichern und wiederherstellen.
-- [ ] **Organisation:** Favoriten, Sammlungen, Genres, Schlagwörter und Buchreihen mit Bandnummern verwalten.
-- [ ] **Lesestatus:** Ungelesen, in Bearbeitung und gelesen unterscheiden. Nach Autor, Sprache und Status filtern, zuletzt gelesene Bücher und Fortschritt auf dem Cover anzeigen.
-- [ ] **Statistik:** Lesezeit, Wörter pro Minute und abgeschlossene Bücher lokal erfassen. Pausen aus der Lesezeit ausnehmen.
+Stand: **0.10.0** (Zwischenversion). Häkchen kennzeichnen die Umsetzung. Volle Abnahme erst bei 1.0 RC; offene Prüfungen stehen im Prüfprotokoll.
+Prüfprotokoll: [Prüfprotokoll 0.10.0](docs/TESTPROTOKOLL-0.10.0.md) · [Release 0.10.0](docs/RELEASE-0.10.0.md)
+
+- [x] **Sicherung:** Originale, bearbeitete Fassungen, Lesepositionen, Lesezeichen, Einstellungen und Aussprachewörterbuch gemeinsam lokal sichern und wiederherstellen.
+- [x] **Organisation:** Favoriten, Sammlungen, Genres, Schlagwörter und Buchreihen mit Bandnummern verwalten.
+- [x] **Lesestatus:** Ungelesen, in Bearbeitung und gelesen unterscheiden. Nach Autor, Sprache und Status filtern, zuletzt gelesene Bücher und Fortschritt auf dem Cover anzeigen.
+- [x] **Statistik:** Lesezeit, Wörter pro Minute und abgeschlossene Bücher lokal erfassen. Pausen aus der Lesezeit ausnehmen.
 
 **Abnahme:** Eine Sicherung in ein frisches Profil einspielen. Anschließend Reihenfolge einer Buchreihe, Filter, Fortschritt, persönliche Daten und bearbeitete Kapitel mit dem Ausgangsprofil vergleichen.
 

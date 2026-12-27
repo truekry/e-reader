@@ -90,6 +90,10 @@ impl ReaderApp {
     }
 
     pub(super) fn dictionary_job(&mut self, update: Option<Vec<Rule>>) {
+        if self.persist_locked && update.is_some() {
+            self.show_recovery_error();
+            return;
+        }
         let ui = &mut self.chrome.speech;
         if ui.saving || ui.dictionary_error.is_some() {
             return;

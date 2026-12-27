@@ -18,6 +18,10 @@ use egui::{
 use crate::library::Entry;
 pub(crate) mod chapter;
 use crate::model::{Language, COVER_WIDTH_DEFAULT, COVER_WIDTH_MAX, COVER_WIDTH_MIN};
+use crate::settings::{
+    clean_library_name, clean_library_text, AppData, BookRecord, Organization, ReadingStatus,
+    LIBRARY_TAG_COUNT_MAX,
+};
 use crate::ui::widgets::{paint_icon, Icon};
 
 /// Actions offered by the shelf context menu.
@@ -66,6 +70,8 @@ fn test_menu_rects() -> Vec<(MenuAction, Rect)> {
 /// User intent handed back to the host application.
 #[derive(Clone)]
 pub enum Command {
+    Backup,
+    Restore,
     Import,
     Open(String),
     Delete(String),
@@ -74,6 +80,8 @@ pub enum Command {
     Save(Entry),
     /// Export a book; `bool` is `true` for the original EPUB, `false` for the edited one.
     Export(String, bool),
+    /// Replace the personal organization data of a book.
+    Organize(String, Organization),
     Settings,
 }
 
@@ -81,7 +89,11 @@ pub enum Command {
 pub struct Shelf {
     query: String,
     sort: SortKey,
+    filters: Filters,
+    stats_open: bool,
     details: Option<String>,
+    /// Editable organization draft while the details dialog is open.
+    org: Option<OrgDraft>,
     confirm_delete: bool,
     working: Option<Entry>,
     baseline: Option<Entry>,
@@ -90,7 +102,142 @@ pub struct Shelf {
     close_after_discard: bool,
     covers: CoverCache,
     order: Vec<usize>,
-    cached: Option<(String, SortKey, usize)>,
+    cached: Option<OrderCache>,
+    options: Option<FilterOptions>,
+    options_stamp: (usize, usize, usize),
+}
+
+/// Cache key for the visible order; data changes reset it via [`Shelf::invalidate`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OrderCache {
+    query: String,
+    sort: SortKey,
+    filters: Filters,
+    entries_len: usize,
+    library_len: usize,
+}
+
+/// Sorted, deduplicated filter choices computed once per data change.
+#[derive(Default)]
+struct FilterOptions {
+    authors: Vec<String>,
+    languages: Vec<String>,
+    collections: Vec<String>,
+}
+
+impl FilterOptions {
+    fn build(entries: &[Entry], library: &AppData) -> Self {
+        let mut authors: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.author.trim())
+            .filter(|author| !author.is_empty())
+            .map(str::to_owned)
+            .collect();
+        authors.sort_by_key(|author| author.to_lowercase());
+        authors.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+
+        let mut languages: Vec<String> = entries
+            .iter()
+            .filter_map(|entry| record_of(library, &entry.id))
+            .map(|record| record.language.trim().to_lowercase())
+            .filter(|code| !code.is_empty())
+            .collect();
+        languages.sort();
+        languages.dedup();
+
+        let mut collections: Vec<String> = library
+            .collections
+            .iter()
+            .chain(
+                entries
+                    .iter()
+                    .filter_map(|entry| record_of(library, &entry.id))
+                    .flat_map(|record| record.collections.iter()),
+            )
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        collections.sort_by_key(|name| name.to_lowercase());
+        collections.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+
+        Self {
+            authors,
+            languages,
+            collections,
+        }
+    }
+}
+
+/// Library filters chosen in the toolbar (transient UI state).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Filters {
+    author: Option<String>,
+    language: Option<String>,
+    status: Option<ReadingStatus>,
+    collection: Option<String>,
+    favorites_only: bool,
+}
+
+impl Filters {
+    fn active(&self) -> bool {
+        self.author.is_some()
+            || self.language.is_some()
+            || self.status.is_some()
+            || self.collection.is_some()
+            || self.favorites_only
+    }
+}
+
+/// Editable organization fields shown in the details dialog.
+struct OrgDraft {
+    id: String,
+    org: Organization,
+    /// Comma-separated tag input, parsed when saving.
+    tags_text: String,
+    /// New collection name waiting to be added to the list.
+    new_collection: String,
+}
+
+impl OrgDraft {
+    fn new(id: &str, record: Option<&BookRecord>) -> Self {
+        let org = record.map(BookRecord::organization).unwrap_or_default();
+        Self {
+            id: id.to_owned(),
+            tags_text: org.tags.join(", "),
+            org,
+            new_collection: String::new(),
+        }
+    }
+
+    fn organization(&self) -> Organization {
+        let mut org = self.org.clone();
+        org.genre = clean_library_text(&org.genre);
+        org.series = clean_library_text(&org.series);
+        org.language = clean_library_text(&org.language);
+        org.tags = clean_names(self.tags_text.split(',').map(str::to_owned));
+        org.collections = clean_names(self.org.collections.iter().cloned());
+        org
+    }
+}
+
+/// Keep valid, unique tag or collection names up to the stored limit.
+fn clean_names<I: IntoIterator<Item = String>>(names: I) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in names {
+        if out.len() >= LIBRARY_TAG_COUNT_MAX {
+            break;
+        }
+        if let Some(clean) = clean_library_name(&name) {
+            if !out
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&clean))
+            {
+                out.push(clean);
+            }
+        }
+    }
+    out
 }
 
 impl Default for Shelf {
@@ -98,7 +245,10 @@ impl Default for Shelf {
         Self {
             query: String::new(),
             sort: SortKey::Title,
+            filters: Filters::default(),
+            stats_open: false,
             details: None,
+            org: None,
             confirm_delete: false,
             working: None,
             baseline: None,
@@ -108,6 +258,8 @@ impl Default for Shelf {
             covers: HashMap::new(),
             order: Vec::new(),
             cached: None,
+            options: None,
+            options_stamp: (0, 0, 0),
         }
     }
 }
@@ -115,7 +267,43 @@ impl Default for Shelf {
 impl Shelf {
     pub fn invalidate(&mut self) {
         self.cached = None;
+        self.options = None;
         self.covers.clear();
+    }
+
+    /// Recompute the visible order only when the view settings or host data changed.
+    fn refresh_order(&mut self, entries: &[Entry], library: &AppData) {
+        let valid = self.cached.as_ref().is_some_and(|cache| {
+            cache.query == self.query
+                && cache.sort == self.sort
+                && cache.filters == self.filters
+                && cache.entries_len == entries.len()
+                && cache.library_len == library.library.len()
+        });
+        if !valid {
+            self.order =
+                sorted_indices_filtered(entries, library, &self.query, self.sort, &self.filters);
+            self.cached = Some(OrderCache {
+                query: self.query.clone(),
+                sort: self.sort,
+                filters: self.filters.clone(),
+                entries_len: entries.len(),
+                library_len: library.library.len(),
+            });
+        }
+    }
+
+    /// Recompute filter choices only when the host data invalidated them.
+    fn refresh_options(&mut self, entries: &[Entry], library: &AppData) {
+        let stamp = (
+            entries.len(),
+            library.library.len(),
+            library.collections.len(),
+        );
+        if self.options.is_none() || self.options_stamp != stamp {
+            self.options = Some(FilterOptions::build(entries, library));
+            self.options_stamp = stamp;
+        }
     }
 
     /// Draw the whole library screen. `ui` must be the full root area; the shelf
@@ -126,6 +314,7 @@ impl Shelf {
         &mut self,
         ui: &mut Ui,
         entries: &[Entry],
+        library: &AppData,
         lang: Language,
         busy: bool,
         cover_width: f32,
@@ -141,6 +330,8 @@ impl Shelf {
 
         #[cfg(test)]
         reset_test_rects();
+
+        self.refresh_options(entries, library);
 
         // Closing the window while editing must not lose edits: cancel the OS
         // close request and route it through the normal discard confirmation.
@@ -165,21 +356,14 @@ impl Shelf {
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             ui.spacing_mut().button_padding = vec2(14., 8.);
             header(ui, entries, self, lang, busy, &mut cmd);
-
-            if !self
-                .cached
-                .as_ref()
-                .is_some_and(|(q, s, n)| q == &self.query && *s == self.sort && *n == entries.len())
-            {
-                self.order = sorted_indices(entries, &self.query, self.sort);
-                self.cached = Some((self.query.clone(), self.sort, entries.len()));
-            }
+            self.refresh_order(entries, library);
+            let filters_active = self.filters.active();
             let visible = &self.order;
             if entries.is_empty() {
                 self.covers.clear();
                 empty_state(ui, t, busy, &mut cmd);
             } else if visible.is_empty() {
-                no_match_state(ui, t, &mut self.query);
+                no_match_state(ui, t, filters_active, &mut self.query, &mut self.filters);
             } else {
                 let target = cover_width;
                 let gutter = scrollbar_gutter(ui);
@@ -225,15 +409,13 @@ impl Shelf {
                                         )
                                         .on_hover_cursor(CursorIcon::PointingHand)
                                         .on_hover_text(t.card_hint);
+                                    let record = record_of(library, &entry.id);
+                                    let accessible = card_accessible_label(entry, record, lang, t);
                                     resp.widget_info(|| {
                                         WidgetInfo::labeled(
                                             egui::Role::Button,
                                             true,
-                                            format!(
-                                                "{} — {}",
-                                                display_title(entry, t),
-                                                display_author(entry, t)
-                                            ),
+                                            accessible.clone(),
                                         )
                                     });
                                     let hover = ctx.animate_bool_with_time(
@@ -242,7 +424,17 @@ impl Shelf {
                                         0.16,
                                     );
                                     let tex = cover_texture(ui.ctx(), covers, entry);
-                                    paint_card(ui, cell, entry, t, tex, hover, resp.has_focus());
+                                    paint_card(
+                                        ui,
+                                        cell,
+                                        entry,
+                                        t,
+                                        lang,
+                                        tex,
+                                        hover,
+                                        resp.has_focus(),
+                                        record,
+                                    );
                                     #[cfg(test)]
                                     record_test_card(&entry.id, cell);
                                     if !busy {
@@ -272,9 +464,13 @@ impl Shelf {
 
         if let Some(id) = self.details.clone() {
             if let Some(entry) = entries.iter().find(|e| e.id == id) {
-                let width = (ctx.content_rect().width() - 56.0).clamp(300.0, 580.0);
+                if self.org.as_ref().map(|draft| draft.id.as_str()) != Some(id.as_str()) {
+                    self.org = Some(OrgDraft::new(&id, library.library.get(&id)));
+                }
+                let width = (ctx.content_rect().width() - 56.0).clamp(280.0, 580.0);
                 let covers = &mut self.covers;
                 let confirm_delete = &mut self.confirm_delete;
+                let org = self.org.as_mut().expect("organization draft exists");
                 let mut close = false;
                 let mut dcmd: Option<Command> = None;
                 let modal = Modal::new(Id::unique("shelf-details")).show(&ctx, |ui| {
@@ -283,7 +479,18 @@ impl Shelf {
                         .id_salt("detail-body")
                         .max_height(ctx.content_rect().height() - 48.)
                         .show(ui, |ui| {
-                            details_ui(ui, entry, t, lang, busy, covers, confirm_delete)
+                            details_ui(
+                                ui,
+                                entry,
+                                library.library.get(&id),
+                                t,
+                                lang,
+                                busy,
+                                covers,
+                                confirm_delete,
+                                &library.collections,
+                                org,
+                            )
                         })
                         .inner;
                     close = c;
@@ -294,11 +501,25 @@ impl Shelf {
                 }
                 if close || modal.should_close() {
                     self.details = None;
+                    self.org = None;
                     self.confirm_delete = false;
                 }
             } else {
                 self.details = None;
+                self.org = None;
                 self.confirm_delete = false;
+            }
+        }
+
+        if self.stats_open {
+            let width = (ctx.content_rect().width() - 56.0).clamp(280.0, 440.0);
+            let mut close = false;
+            let modal = Modal::new(Id::unique("shelf-stats")).show(&ctx, |ui| {
+                ui.set_width(width);
+                close = stats_ui(ui, library, lang, t);
+            });
+            if close || modal.should_close() {
+                self.stats_open = false;
             }
         }
 
@@ -415,8 +636,9 @@ impl Shelf {
 
 const GAP: f32 = 20.0;
 const COVER_RATIO: f32 = 1.5;
-/// Height below the cover: lift headroom, title (up to two rows) and author.
-const TEXT_H: f32 = 78.0;
+/// Height below the cover: lift headroom, title (up to two rows), author and
+/// the progress / last-read line.
+const TEXT_H: f32 = 94.0;
 const LIFT: f32 = 4.0;
 const COVER_RADIUS: u8 = 10;
 const PLATE_RADIUS: f32 = 16.0;
@@ -459,6 +681,7 @@ fn scrollbar_gutter(ui: &Ui) -> f32 {
 enum SortKey {
     Title,
     Author,
+    Series,
     Words,
     Newest,
     Oldest,
@@ -466,9 +689,10 @@ enum SortKey {
 }
 
 impl SortKey {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Title,
         Self::Author,
+        Self::Series,
         Self::Words,
         Self::Newest,
         Self::Oldest,
@@ -499,22 +723,97 @@ fn last_read_key(e: &Entry) -> i64 {
     }
 }
 
-#[cfg(test)]
-fn filtered_sorted<'a>(entries: &'a [Entry], query: &str, sort: SortKey) -> Vec<&'a Entry> {
-    sorted_indices(entries, query, sort)
-        .into_iter()
-        .map(|i| &entries[i])
-        .collect()
+fn record_of<'a>(library: &'a AppData, id: &str) -> Option<&'a BookRecord> {
+    library.library.get(id)
 }
 
-fn sorted_indices(entries: &[Entry], query: &str, sort: SortKey) -> Vec<usize> {
+/// Series name (lower-case) and volume; empty series sort last, unnumbered
+/// volumes after numbered ones.
+fn series_sort_key(entry: &Entry, library: &AppData) -> (bool, String, u32) {
+    let record = record_of(library, &entry.id);
+    let series = record
+        .map(|r| r.series.trim().to_lowercase())
+        .unwrap_or_default();
+    let index = record.map(|r| r.series_index).unwrap_or(0);
+    (
+        series.is_empty(),
+        series,
+        if index == 0 { u32::MAX } else { index },
+    )
+}
+
+#[cfg(test)]
+fn filtered_sorted<'a>(entries: &'a [Entry], query: &str, sort: SortKey) -> Vec<&'a Entry> {
+    sorted_indices_filtered(
+        entries,
+        &AppData::default(),
+        query,
+        sort,
+        &Filters::default(),
+    )
+    .into_iter()
+    .map(|i| &entries[i])
+    .collect()
+}
+
+fn sorted_indices_filtered(
+    entries: &[Entry],
+    library: &AppData,
+    query: &str,
+    sort: SortKey,
+    filters: &Filters,
+) -> Vec<usize> {
     let q = query.trim().to_lowercase();
     let mut out: Vec<usize> = (0..entries.len())
         .filter(|&i| {
             let e = &entries[i];
-            q.is_empty()
-                || e.title.to_lowercase().contains(&q)
+            let record = record_of(library, &e.id);
+            let status = record
+                .map(BookRecord::status)
+                .unwrap_or(ReadingStatus::Unread);
+            let language = record
+                .map(|r| r.language.trim().to_lowercase())
+                .unwrap_or_default();
+            if let Some(author) = &filters.author {
+                if !e.author.trim().eq_ignore_ascii_case(author.trim()) {
+                    return false;
+                }
+            }
+            if let Some(lang) = &filters.language {
+                if language != lang.trim().to_lowercase() {
+                    return false;
+                }
+            }
+            if let Some(wanted) = filters.status {
+                if status != wanted {
+                    return false;
+                }
+            }
+            if let Some(collection) = &filters.collection {
+                if !record.is_some_and(|r| {
+                    r.collections
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(collection))
+                }) {
+                    return false;
+                }
+            }
+            if filters.favorites_only && !record.is_some_and(|r| r.favorite) {
+                return false;
+            }
+            if q.is_empty() {
+                return true;
+            }
+            e.title.to_lowercase().contains(&q)
                 || e.author.to_lowercase().contains(&q)
+                || record.is_some_and(|r| {
+                    r.series.to_lowercase().contains(&q)
+                        || r.genre.to_lowercase().contains(&q)
+                        || r.tags.iter().any(|tag| tag.to_lowercase().contains(&q))
+                        || r.collections
+                            .iter()
+                            .any(|name| name.to_lowercase().contains(&q))
+                })
         })
         .collect();
     out.sort_by(|&i, &j| {
@@ -528,6 +827,9 @@ fn sorted_indices(entries: &[Entry], query: &str, sort: SortKey) -> Vec<usize> {
         match sort {
             SortKey::Title => tie(),
             SortKey::Author => author_key(a).cmp(&author_key(b)).then_with(tie),
+            SortKey::Series => series_sort_key(a, library)
+                .cmp(&series_sort_key(b, library))
+                .then_with(tie),
             SortKey::Words => b.words.cmp(&a.words).then_with(tie),
             SortKey::Newest => b.added.cmp(&a.added),
             SortKey::Oldest => a.added.cmp(&b.added),
@@ -601,10 +903,64 @@ fn with_alpha(color: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
+/// Five-point star used as the favorite marker on covers.
+fn paint_star(painter: &Painter, center: egui::Pos2, radius: f32, color: Color32) {
+    let mut points = [egui::Pos2::ZERO; 10];
+    for (i, point) in points.iter_mut().enumerate() {
+        let r = if i % 2 == 0 { radius } else { radius * 0.45 };
+        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        *point = pos2(center.x + angle.cos() * r, center.y + angle.sin() * r);
+    }
+    for i in 0..10 {
+        painter.add(egui::Shape::convex_polygon(
+            vec![center, points[i], points[(i + 1) % 10]],
+            color,
+            Stroke::NONE,
+        ));
+    }
+}
+
+/// Favorite badge and progress bar painted on top of a cover.
+fn paint_cover_marks(ui: &Ui, rect: Rect, record: Option<&BookRecord>) {
+    let Some(record) = record else {
+        return;
+    };
+    let painter = ui.painter();
+    if record.favorite {
+        let center = pos2(rect.right() - 15.0, rect.top() + 15.0);
+        painter.circle_filled(center, 10.0, Color32::from_black_alpha(150));
+        paint_star(painter, center, 6.2, Color32::from_rgb(0xF4, 0xC0, 0x4B));
+    }
+    let progress = record.progress.clamp(0.0, 1.0);
+    if progress > 0.0 {
+        let bar = Rect::from_min_max(
+            pos2(rect.left() + 8.0, rect.bottom() - 10.0),
+            pos2(rect.right() - 8.0, rect.bottom() - 5.0),
+        );
+        painter.rect_filled(bar, 2.5, Color32::from_black_alpha(165));
+        let fill_w = bar.width() * progress;
+        if fill_w > 0.5 {
+            painter.rect_filled(
+                Rect::from_min_size(bar.min, vec2(fill_w, bar.height())),
+                2.5,
+                Color32::from_rgb(0xF5, 0xF7, 0xFA),
+            );
+        }
+    }
+}
+
 /// Paint a cover into `rect`: the decoded thumbnail when available, otherwise a
 /// deterministic typographic cover built from the egui visuals and fonts.
 /// `hover` (0..=1) deepens the shadow and adds a restrained accent edge.
-fn paint_cover(ui: &Ui, rect: Rect, entry: &Entry, tex: Option<&TextureHandle>, t: &T, hover: f32) {
+fn paint_cover(
+    ui: &Ui,
+    rect: Rect,
+    entry: &Entry,
+    tex: Option<&TextureHandle>,
+    t: &T,
+    hover: f32,
+    record: Option<&BookRecord>,
+) {
     let v = ui.visuals();
     let dark = v.dark_mode;
     let accent = v.widgets.active.bg_stroke.color;
@@ -646,6 +1002,7 @@ fn paint_cover(ui: &Ui, rect: Rect, entry: &Entry, tex: Option<&TextureHandle>, 
             StrokeKind::Inside,
         );
     }
+    paint_cover_marks(ui, rect, record);
 }
 
 struct Palette {
@@ -889,14 +1246,17 @@ fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
         .x
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_card(
     ui: &Ui,
     cell: Rect,
     entry: &Entry,
     t: &T,
+    lang: Language,
     tex: Option<&TextureHandle>,
     hover: f32,
     focused: bool,
+    record: Option<&BookRecord>,
 ) {
     let card_w = cell.width();
     let v = ui.visuals();
@@ -944,13 +1304,14 @@ fn paint_card(
         pos2(cell.left(), cell.top() + LIFT - LIFT * hover),
         vec2(card_w, card_w * COVER_RATIO),
     );
-    paint_cover(ui, cover_rect, entry, tex, t, hover);
+    paint_cover(ui, cover_rect, entry, tex, t, hover, record);
 
     let tp = ui.painter_at(cell);
     let title_size = (card_w * 0.084).clamp(12.5, 16.0);
     let author_size = (card_w * 0.068).clamp(11.0, 13.5);
     let title_color = v.strong_text_color();
     let author_color = v.weak_text_color();
+    let meta_color = v.text_color();
     let text_x = cell.left() + 1.0;
     let wrap_w = (card_w - 4.0).max(24.0);
     let title_y = cell.top() + LIFT + card_w * COVER_RATIO + 10.0;
@@ -974,7 +1335,59 @@ fn paint_card(
         wrap_w,
         1,
     );
+    let author_h = author.size().y;
     tp.galley(pos2(text_x, author_y), author, author_color);
+
+    // Progress and last-read date on the card ("recently read" at a glance).
+    let progress = record.map(|r| r.progress.clamp(0.0, 1.0)).unwrap_or(0.0);
+    if progress > 0.0 || entry.last_read > 0 {
+        let percent = (progress * 100.0).round() as u32;
+        let meta_text = if entry.last_read > 0 {
+            format!("{} % · {}", percent, format_date(lang, entry.last_read))
+        } else {
+            format!("{} %", percent)
+        };
+        let meta_size = (card_w * 0.062).clamp(10.5, 12.0);
+        let meta = text_galley(&tp, &meta_text, meta_size, meta_color, wrap_w, 1);
+        tp.galley(pos2(text_x, author_y + author_h + 2.0), meta, meta_color);
+    }
+}
+
+fn status_label(status: ReadingStatus, t: &T) -> &'static str {
+    match status {
+        ReadingStatus::Unread => t.status_unread,
+        ReadingStatus::Reading => t.status_reading,
+        ReadingStatus::Read => t.status_read,
+    }
+}
+
+fn card_accessible_label(
+    entry: &Entry,
+    record: Option<&BookRecord>,
+    lang: Language,
+    t: &T,
+) -> String {
+    let mut label = format!("{} — {}", display_title(entry, t), display_author(entry, t));
+    if let Some(record) = record {
+        label.push_str(", ");
+        label.push_str(status_label(record.status(), t));
+        let progress = record.progress.clamp(0.0, 1.0);
+        if progress > 0.0 {
+            label.push_str(&format!(", {} %", (progress * 100.0).round() as u32));
+        }
+        if record.favorite {
+            label.push_str(", ");
+            label.push_str(t.favorite);
+        }
+    }
+    if entry.last_read > 0 {
+        label.push_str(&format!(
+            ", {}: {}",
+            t.last_read,
+            format_date(lang, entry.last_read)
+        ));
+    }
+    label
 }
 
 // ---------------------------------------------------------------------------
@@ -1037,6 +1450,37 @@ fn header(
             if settings.clicked() {
                 *cmd = Some(Command::Settings);
             }
+            let more = ui
+                .add(egui::Button::new(RichText::new("⋯").size(18.0)).min_size(vec2(32.0, 32.0)))
+                .on_hover_text(t.more);
+            more.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, t.more));
+            egui::Popup::menu(&more).show(|ui| {
+                ui.set_min_width(210.0);
+                if ui
+                    .add(egui::Button::new(t.statistics).min_size(vec2(200.0, 28.0)))
+                    .clicked()
+                {
+                    shelf.stats_open = true;
+                    ui.close();
+                }
+                ui.separator();
+                let backup = ui.add_enabled(
+                    !busy,
+                    egui::Button::new(t.backup).min_size(vec2(200.0, 28.0)),
+                );
+                if backup.clicked() {
+                    *cmd = Some(Command::Backup);
+                    ui.close();
+                }
+                let restore = ui.add_enabled(
+                    !busy,
+                    egui::Button::new(t.restore).min_size(vec2(200.0, 28.0)),
+                );
+                if restore.clicked() {
+                    *cmd = Some(Command::Restore);
+                    ui.close();
+                }
+            });
             if entries.is_empty() {
                 return;
             }
@@ -1058,10 +1502,27 @@ fn header(
     if entries.is_empty() {
         return;
     }
-    toolbar(ui, &mut shelf.query, &mut shelf.sort, t, &v);
+    let options = shelf.options.as_ref().expect("filter options prepared");
+    toolbar(
+        ui,
+        &mut shelf.query,
+        &mut shelf.sort,
+        &mut shelf.filters,
+        options,
+        t,
+        &v,
+    );
 }
 
-fn toolbar(ui: &mut Ui, query: &mut String, sort: &mut SortKey, t: &T, v: &egui::Visuals) {
+fn toolbar(
+    ui: &mut Ui,
+    query: &mut String,
+    sort: &mut SortKey,
+    filters: &mut Filters,
+    options: &FilterOptions,
+    t: &T,
+    v: &egui::Visuals,
+) {
     let border = v.widgets.noninteractive.bg_stroke.color;
     let fill = if v.dark_mode {
         Color32::from_white_alpha(10)
@@ -1118,7 +1579,140 @@ fn toolbar(ui: &mut Ui, query: &mut String, sort: &mut SortKey, t: &T, v: &egui:
                 });
             }
         });
+    ui.add_space(10.0);
+    filter_bar(ui, filters, options, t, v);
     ui.add_space(18.0);
+}
+
+fn filter_bar(
+    ui: &mut Ui,
+    filters: &mut Filters,
+    options: &FilterOptions,
+    t: &T,
+    v: &egui::Visuals,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.spacing_mut().item_spacing.y = 6.0;
+
+        option_combo(
+            ui,
+            "shelf-filter-author",
+            t.filter_author,
+            &mut filters.author,
+            &options.authors,
+            t,
+            v,
+            false,
+        );
+        option_combo(
+            ui,
+            "shelf-filter-language",
+            t.filter_language,
+            &mut filters.language,
+            &options.languages,
+            t,
+            v,
+            true,
+        );
+
+        let current_status = filters
+            .status
+            .map(|status| status_label(status, t))
+            .unwrap_or(t.all);
+        let selected_status = format!("{}: {}", t.filter_status, current_status);
+        let combo = egui::ComboBox::from_id_salt("shelf-filter-status")
+            .selected_text(
+                RichText::new(&selected_status)
+                    .size(13.0)
+                    .color(v.text_color()),
+            )
+            .width(170.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut filters.status, None, t.all);
+                ui.selectable_value(
+                    &mut filters.status,
+                    Some(ReadingStatus::Unread),
+                    t.status_unread,
+                );
+                ui.selectable_value(
+                    &mut filters.status,
+                    Some(ReadingStatus::Reading),
+                    t.status_reading,
+                );
+                ui.selectable_value(
+                    &mut filters.status,
+                    Some(ReadingStatus::Read),
+                    t.status_read,
+                );
+            });
+        let accessible_label = t.filter_status.to_owned();
+        let accessible_value = current_status.to_owned();
+        combo.response.widget_info(|| {
+            let mut info = WidgetInfo::new(egui::Role::ComboBox);
+            info.enabled = true;
+            info.label = Some(accessible_label.clone());
+            info.current_text_value = Some(accessible_value.clone());
+            info
+        });
+
+        option_combo(
+            ui,
+            "shelf-filter-collection",
+            t.filter_collection,
+            &mut filters.collection,
+            &options.collections,
+            t,
+            v,
+            false,
+        );
+        ui.checkbox(&mut filters.favorites_only, t.favorites);
+        if filters.active() && ui.button(t.clear_filters).clicked() {
+            *filters = Filters::default();
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn option_combo(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    value: &mut Option<String>,
+    options: &[String],
+    t: &T,
+    v: &egui::Visuals,
+    upper: bool,
+) {
+    let current_raw = value.as_deref().unwrap_or(t.all);
+    let current = if upper {
+        current_raw.to_uppercase()
+    } else {
+        current_raw.to_owned()
+    };
+    let selected = format!("{label}: {current}");
+    let combo = egui::ComboBox::from_id_salt(id)
+        .selected_text(RichText::new(selected).size(13.0).color(v.text_color()))
+        .width(150.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, None, t.all);
+            for option in options {
+                let shown = if upper {
+                    option.to_uppercase()
+                } else {
+                    option.clone()
+                };
+                ui.selectable_value(value, Some(option.clone()), shown);
+            }
+        });
+    let accessible_label = label.to_owned();
+    combo.response.widget_info(|| {
+        let mut info = WidgetInfo::new(egui::Role::ComboBox);
+        info.enabled = true;
+        info.label = Some(accessible_label.clone());
+        info.current_text_value = Some(current.clone());
+        info
+    });
 }
 
 fn search_field(ui: &mut Ui, query: &mut String, width: f32, t: &T, v: &egui::Visuals) -> Response {
@@ -1237,6 +1831,7 @@ fn sort_label(key: SortKey, t: &T) -> &'static str {
     match key {
         SortKey::Title => t.sort_title,
         SortKey::Author => t.sort_author,
+        SortKey::Series => t.sort_series,
         SortKey::Words => t.sort_words,
         SortKey::Newest => t.sort_newest,
         SortKey::Oldest => t.sort_oldest,
@@ -1450,21 +2045,45 @@ fn paint_empty_illustration(ui: &Ui, rect: Rect, v: &egui::Visuals) {
     }
 }
 
-fn no_match_state(ui: &mut Ui, t: &T, query: &mut String) {
+fn no_match_state(
+    ui: &mut Ui,
+    t: &T,
+    filters_active: bool,
+    query: &mut String,
+    filters: &mut Filters,
+) {
     let v = ui.visuals().clone();
     ui.add_space((ui.available_height() * 0.18).clamp(24.0, 140.0));
     ui.vertical_centered(|ui| {
         ui.label(
-            RichText::new(t.no_match)
-                .size(17.0)
-                .strong()
-                .color(v.strong_text_color()),
+            RichText::new(if filters_active {
+                t.no_match_filtered
+            } else {
+                t.no_match
+            })
+            .size(17.0)
+            .strong()
+            .color(v.strong_text_color()),
         );
         ui.add_space(10.0);
-        if ui.button(t.clear_search).clicked() {
+        if ui
+            .button(if filters_active {
+                t.clear_filters
+            } else {
+                t.clear_search
+            })
+            .clicked()
+        {
             query.clear();
+            *filters = Filters::default();
         }
     });
+}
+
+fn close_button(ui: &mut Ui, t: &T) -> bool {
+    let resp = ui.button("×").on_hover_text(t.close);
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, t.close));
+    resp.clicked()
 }
 
 fn primary_button(ui: &mut Ui, text: &str) -> Response {
@@ -1730,14 +2349,18 @@ fn section_label(ui: &mut Ui, v: &egui::Visuals, text: &str) {
     ui.add_space(3.0);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn details_ui(
     ui: &mut Ui,
     entry: &Entry,
+    record: Option<&BookRecord>,
     t: &T,
     lang: Language,
     busy: bool,
     covers: &mut CoverCache,
     confirm_delete: &mut bool,
+    known_collections: &[String],
+    org: &mut OrgDraft,
 ) -> (bool, Option<Command>) {
     let v = ui.visuals().clone();
     let mut close = false;
@@ -1758,56 +2381,36 @@ fn details_ui(
             if busy {
                 ui.label("…");
             }
-            if ui.button("×").on_hover_text(t.close).clicked() {
+            if close_button(ui, t) {
                 close = true;
             }
         });
     });
     ui.add_space(10.0);
 
-    ui.horizontal(|ui| {
-        let (crect, _) = ui.allocate_exact_size(vec2(132.0, 198.0), Sense::hover());
-        let tex = cover_texture(ui.ctx(), covers, entry);
-        paint_cover(ui, crect, entry, tex, t, 0.0);
-        ui.add_space(8.0);
-        let info_w = (ui.available_width() - 2.0).max(120.0);
-        ui.vertical(|ui| {
-            ui.set_max_width(info_w);
-            ui.add(
-                Label::new(
-                    RichText::new(display_title(entry, t))
-                        .size(19.0)
-                        .strong()
-                        .color(v.strong_text_color()),
-                )
-                .wrap(),
-            );
-            ui.add_space(2.0);
-            ui.add(
-                Label::new(
-                    RichText::new(display_author(entry, t))
-                        .size(13.5)
-                        .color(v.weak_text_color()),
-                )
-                .wrap(),
-            );
-            ui.add_space(10.0);
-            egui::Grid::new("shelf-details-meta")
-                .num_columns(2)
-                .spacing([14.0, 5.0])
-                .show(ui, |ui| {
-                    meta_row(ui, &v, t.format, &entry.format.to_uppercase());
-                    meta_row(ui, &v, t.words, &format_words(lang, entry.words));
-                    meta_row(ui, &v, t.added, &format_date(lang, entry.added));
-                    let last = if entry.last_read <= 0 {
-                        t.never_read.to_owned()
-                    } else {
-                        format_date(lang, entry.last_read)
-                    };
-                    meta_row(ui, &v, t.last_read, &last);
-                });
+    if ui.available_width() < 360.0 {
+        ui.horizontal(|ui| {
+            let offset = ((ui.available_width() - 132.0) * 0.5).max(0.0);
+            ui.add_space(offset);
+            let (crect, _) = ui.allocate_exact_size(vec2(132.0, 198.0), Sense::hover());
+            let tex = cover_texture(ui.ctx(), covers, entry);
+            paint_cover(ui, crect, entry, tex, t, 0.0, record);
         });
-    });
+        ui.add_space(8.0);
+        details_info_ui(ui, entry, record, t, lang, &v);
+    } else {
+        ui.horizontal(|ui| {
+            let (crect, _) = ui.allocate_exact_size(vec2(132.0, 198.0), Sense::hover());
+            let tex = cover_texture(ui.ctx(), covers, entry);
+            paint_cover(ui, crect, entry, tex, t, 0.0, record);
+            ui.add_space(8.0);
+            let info_w = (ui.available_width() - 2.0).max(120.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(info_w);
+                details_info_ui(ui, entry, record, t, lang, &v);
+            });
+        });
+    }
 
     ui.add_space(12.0);
     section_label(ui, &v, t.description);
@@ -1828,6 +2431,18 @@ fn details_ui(
                 ui.add(Label::new(RichText::new(desc).size(13.0).color(v.text_color())).wrap());
             });
     }
+    ui.add_space(12.0);
+    organization_ui(
+        ui,
+        entry,
+        record,
+        org,
+        known_collections,
+        t,
+        &v,
+        busy,
+        &mut command,
+    );
     ui.add_space(12.0);
 
     let _ = ui.add_enabled_ui(!busy, |ui| {
@@ -1897,6 +2512,347 @@ fn details_ui(
     (close, command)
 }
 
+fn details_info_ui(
+    ui: &mut Ui,
+    entry: &Entry,
+    record: Option<&BookRecord>,
+    t: &T,
+    lang: Language,
+    v: &egui::Visuals,
+) {
+    ui.add(
+        Label::new(
+            RichText::new(display_title(entry, t))
+                .size(19.0)
+                .strong()
+                .color(v.strong_text_color()),
+        )
+        .wrap(),
+    );
+    ui.add_space(2.0);
+    ui.add(
+        Label::new(
+            RichText::new(display_author(entry, t))
+                .size(13.5)
+                .color(v.weak_text_color()),
+        )
+        .wrap(),
+    );
+    ui.add_space(10.0);
+    let status = record
+        .map(BookRecord::status)
+        .unwrap_or(ReadingStatus::Unread);
+    let progress = record.map(|r| r.progress.clamp(0.0, 1.0)).unwrap_or(0.0);
+    let last = if entry.last_read <= 0 {
+        t.never_read.to_owned()
+    } else {
+        format_date(lang, entry.last_read)
+    };
+    let language = record
+        .map(|r| r.language.trim())
+        .filter(|code| !code.is_empty())
+        .map(str::to_uppercase)
+        .unwrap_or_else(|| "—".to_owned());
+    let mut rows: Vec<(&'static str, String)> = vec![
+        (t.format, entry.format.to_uppercase()),
+        (t.words, format_words(lang, entry.words)),
+        (t.added, format_date(lang, entry.added)),
+        (t.last_read, last),
+        (
+            t.status,
+            format!(
+                "{} · {} %",
+                status_label(status, t),
+                (progress * 100.0).round() as u32
+            ),
+        ),
+        (t.language, language),
+    ];
+    if let Some(record) = record {
+        let series = record.series.trim();
+        if !series.is_empty() {
+            let value = if record.series_index > 0 {
+                format!("{} · {} {}", series, t.volume, record.series_index)
+            } else {
+                series.to_owned()
+            };
+            rows.push((t.series, value));
+        }
+        let genre = record.genre.trim();
+        if !genre.is_empty() {
+            rows.push((t.genre, genre.to_owned()));
+        }
+    }
+    meta_block(ui, "shelf-details-meta", v, &rows);
+}
+
+fn meta_block(ui: &mut Ui, id: &str, v: &egui::Visuals, rows: &[(&str, String)]) {
+    if ui.available_width() < 320.0 {
+        for (label, value) in rows {
+            ui.label(RichText::new(*label).size(12.0).color(v.weak_text_color()));
+            ui.add(Label::new(RichText::new(value).size(12.5).color(v.text_color())).wrap());
+            ui.add_space(3.0);
+        }
+    } else {
+        egui::Grid::new(id)
+            .num_columns(2)
+            .spacing([14.0, 5.0])
+            .show(ui, |ui| {
+                for (label, value) in rows {
+                    let shown = if value.chars().count() > 42 {
+                        truncate_chars(value, 42)
+                    } else {
+                        value.clone()
+                    };
+                    meta_row(ui, v, label, &shown);
+                }
+            });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn organization_ui(
+    ui: &mut Ui,
+    entry: &Entry,
+    record: Option<&BookRecord>,
+    org: &mut OrgDraft,
+    known_collections: &[String],
+    t: &T,
+    v: &egui::Visuals,
+    busy: bool,
+    command: &mut Option<Command>,
+) {
+    section_label(ui, v, t.organization);
+    ui.checkbox(&mut org.org.favorite, t.favorite);
+    ui.add_space(6.0);
+
+    let genre_label = field_label_id(ui, v, t.genre);
+    ui.add(
+        TextEdit::singleline(&mut org.org.genre)
+            .desired_width(f32::INFINITY)
+            .hint_text(t.genre),
+    )
+    .labelled_by(genre_label);
+    ui.add_space(8.0);
+
+    let series_field = |ui: &mut Ui, org: &mut OrgDraft| {
+        let label = field_label_id(ui, v, t.series);
+        ui.add(
+            TextEdit::singleline(&mut org.org.series)
+                .desired_width(f32::INFINITY)
+                .hint_text(t.series),
+        )
+        .labelled_by(label);
+    };
+    let volume_field = |ui: &mut Ui, org: &mut OrgDraft| {
+        let label = field_label_id(ui, v, t.volume);
+        ui.add(
+            egui::DragValue::new(&mut org.org.series_index)
+                .range(0..=9999)
+                .speed(0.2),
+        )
+        .on_hover_text(t.volume)
+        .labelled_by(label);
+    };
+    if ui.available_width() >= 300.0 {
+        ui.columns(2, |columns| {
+            series_field(&mut columns[0], org);
+            volume_field(&mut columns[1], org);
+        });
+    } else {
+        series_field(ui, org);
+        ui.add_space(8.0);
+        volume_field(ui, org);
+    }
+    ui.add_space(8.0);
+
+    let language_label = field_label_id(ui, v, t.language);
+    ui.add(
+        TextEdit::singleline(&mut org.org.language)
+            .desired_width(f32::INFINITY)
+            .hint_text("de"),
+    )
+    .labelled_by(language_label);
+    ui.add_space(8.0);
+
+    let tags_label = field_label_id(ui, v, t.tags_hint);
+    ui.add(
+        TextEdit::singleline(&mut org.tags_text)
+            .desired_width(f32::INFINITY)
+            .hint_text(t.tags_hint),
+    )
+    .labelled_by(tags_label);
+    ui.add_space(8.0);
+
+    let collections_label = field_label_id(ui, v, t.collections);
+    let mut names: Vec<String> = Vec::new();
+    for name in known_collections.iter().chain(org.org.collections.iter()) {
+        let trimmed = name.trim();
+        if trimmed.is_empty()
+            || names
+                .iter()
+                .any(|known: &String| known.eq_ignore_ascii_case(trimmed))
+        {
+            continue;
+        }
+        names.push(trimmed.to_owned());
+    }
+    if names.is_empty() {
+        ui.label(
+            RichText::new(t.no_collections)
+                .size(12.5)
+                .italics()
+                .color(v.weak_text_color()),
+        );
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            for name in names {
+                let mut checked = org
+                    .org
+                    .collections
+                    .iter()
+                    .any(|selected| selected.eq_ignore_ascii_case(&name));
+                let at_max = org.org.collections.len() >= LIBRARY_TAG_COUNT_MAX;
+                let resp = ui
+                    .add_enabled_ui(!at_max || checked, |ui| ui.checkbox(&mut checked, &name))
+                    .inner;
+                if resp.changed() {
+                    if checked {
+                        if !at_max
+                            && !org
+                                .org
+                                .collections
+                                .iter()
+                                .any(|selected| selected.eq_ignore_ascii_case(&name))
+                        {
+                            if let Some(clean) = clean_library_name(&name) {
+                                org.org.collections.push(clean);
+                            }
+                        }
+                    } else {
+                        org.org
+                            .collections
+                            .retain(|selected| !selected.eq_ignore_ascii_case(&name));
+                    }
+                }
+            }
+        });
+    }
+    let add_label = t.add;
+    let button_w = text_width(ui, add_label, 14.0) + 28.0;
+    let field_w = (ui.available_width() - button_w - 8.0).clamp(90.0, 180.0);
+    let mut add_collection = false;
+    ui.horizontal_wrapped(|ui| {
+        let resp = ui
+            .add(
+                TextEdit::singleline(&mut org.new_collection)
+                    .desired_width(field_w)
+                    .hint_text(t.new_collection),
+            )
+            .labelled_by(collections_label);
+        let enter = resp.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        let has_name = !org.new_collection.trim().is_empty();
+        let add_resp = ui.add_enabled(has_name, egui::Button::new(add_label));
+        if add_resp.clicked() || (enter && has_name) {
+            add_collection = true;
+        }
+    });
+    if add_collection {
+        if let Some(clean) = clean_library_name(&org.new_collection) {
+            if org.org.collections.len() < LIBRARY_TAG_COUNT_MAX
+                && !org
+                    .org
+                    .collections
+                    .iter()
+                    .any(|selected| selected.eq_ignore_ascii_case(&clean))
+            {
+                org.org.collections.push(clean);
+            }
+            org.new_collection.clear();
+        }
+    }
+    ui.add_space(10.0);
+
+    let draft = org.organization();
+    let saved = record.map(BookRecord::organization).unwrap_or_default();
+    let dirty = draft != saved;
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(!busy && dirty, |ui| {
+            if primary_button(ui, t.save_organization).clicked() {
+                *command = Some(Command::Organize(entry.id.clone(), draft.clone()));
+            }
+        });
+        if !busy && dirty {
+            ui.label(
+                RichText::new(t.unsaved)
+                    .size(12.0)
+                    .color(v.weak_text_color()),
+            );
+        }
+    });
+}
+
+fn stats_ui(ui: &mut Ui, library: &AppData, lang: Language, t: &T) -> bool {
+    let v = ui.visuals().clone();
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (mark, _) = ui.allocate_exact_size(vec2(4.0, 20.0), Sense::hover());
+        ui.painter()
+            .rect_filled(mark, 2.0, v.widgets.active.bg_stroke.color);
+        ui.label(
+            RichText::new(t.statistics)
+                .size(20.0)
+                .strong()
+                .color(v.strong_text_color()),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if close_button(ui, t) {
+                close = true;
+            }
+        });
+    });
+    ui.add_space(10.0);
+    let speed = library
+        .stats
+        .words_per_minute()
+        .map(|wpm| format!("{} {}", format_words(lang, wpm as usize), t.wpm))
+        .unwrap_or_else(|| "—".to_owned());
+    let completed = library.finished_books();
+    let rows = [
+        (
+            t.stats_time,
+            format_duration(lang, library.stats.reading_seconds),
+        ),
+        (t.stats_speed, speed),
+        (t.stats_completed, format_words(lang, completed)),
+    ];
+    meta_block(ui, "shelf-stats-grid", &v, &rows);
+    close
+}
+
+/// Human readable reading time, e.g. `1 h 30 min`, `12 min` or `45 s`.
+fn format_duration(lang: Language, secs: u64) -> String {
+    let hours = secs / 3600;
+    let minutes = (secs % 3600) / 60;
+    let seconds = secs % 60;
+    let hour_unit = match lang {
+        Language::De => "Std.",
+        Language::En | Language::Fr | Language::Es => "h",
+    };
+    let minute_unit = match lang {
+        Language::De => "Min.",
+        Language::En | Language::Fr | Language::Es => "min",
+    };
+    if hours > 0 {
+        format!("{hours} {hour_unit} {minutes} {minute_unit}")
+    } else if minutes > 0 {
+        format!("{minutes} {minute_unit}")
+    } else {
+        format!("{seconds} s")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Editor dialog
 
@@ -1906,14 +2862,19 @@ struct EditorOut {
     save: bool,
 }
 
-fn field_label(ui: &mut Ui, v: &egui::Visuals, text: &str) {
-    ui.label(
+fn field_label_id(ui: &mut Ui, v: &egui::Visuals, text: &str) -> Id {
+    let resp = ui.label(
         RichText::new(text)
             .size(12.0)
             .strong()
             .color(v.weak_text_color()),
     );
     ui.add_space(2.0);
+    resp.id
+}
+
+fn field_label(ui: &mut Ui, v: &egui::Visuals, text: &str) {
+    let _ = field_label_id(ui, v, text);
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -1943,7 +2904,7 @@ fn editor_ui(
                 .color(v.strong_text_color()),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("×").on_hover_text(t.close).clicked() {
+            if close_button(ui, t) {
                 out.close = true;
             }
         });
@@ -2138,6 +3099,39 @@ struct T {
     discard: &'static str,
     untitled: &'static str,
     unknown_author: &'static str,
+    sort_series: &'static str,
+    filter_author: &'static str,
+    filter_language: &'static str,
+    filter_status: &'static str,
+    filter_collection: &'static str,
+    all: &'static str,
+    favorites: &'static str,
+    clear_filters: &'static str,
+    status: &'static str,
+    status_unread: &'static str,
+    status_reading: &'static str,
+    status_read: &'static str,
+    no_match_filtered: &'static str,
+    organization: &'static str,
+    favorite: &'static str,
+    genre: &'static str,
+    series: &'static str,
+    volume: &'static str,
+    language: &'static str,
+    tags_hint: &'static str,
+    collections: &'static str,
+    no_collections: &'static str,
+    new_collection: &'static str,
+    add: &'static str,
+    save_organization: &'static str,
+    statistics: &'static str,
+    stats_time: &'static str,
+    stats_speed: &'static str,
+    stats_completed: &'static str,
+    wpm: &'static str,
+    backup: &'static str,
+    restore: &'static str,
+    more: &'static str,
 }
 
 fn strings(lang: Language) -> &'static T {
@@ -2158,6 +3152,7 @@ static EN: T = T {
     card_hint: "Click to read · Right-click for more",
     sort_title: "Title",
     sort_author: "Author",
+    sort_series: "Series",
     sort_words: "Word count",
     sort_newest: "Newest",
     sort_oldest: "Oldest",
@@ -2206,6 +3201,38 @@ static EN: T = T {
     discard: "Discard",
     untitled: "Untitled",
     unknown_author: "Unknown author",
+    filter_author: "Author",
+    filter_language: "Language",
+    filter_status: "Status",
+    filter_collection: "Collection",
+    all: "All",
+    favorites: "Favorites",
+    clear_filters: "Clear filters",
+    status: "Status",
+    status_unread: "Unread",
+    status_reading: "In progress",
+    status_read: "Read",
+    no_match_filtered: "No books match the active filters.",
+    organization: "Organization",
+    favorite: "Favorite",
+    genre: "Genre",
+    series: "Series",
+    volume: "Volume",
+    language: "Language",
+    tags_hint: "Tags (comma separated)",
+    collections: "Collections",
+    no_collections: "No collections yet.",
+    new_collection: "New collection",
+    add: "Add",
+    save_organization: "Save organization",
+    statistics: "Statistics",
+    stats_time: "Reading time",
+    stats_speed: "Reading speed",
+    stats_completed: "Finished books",
+    wpm: "words/min",
+    backup: "Back up library",
+    restore: "Restore backup",
+    more: "More actions",
 };
 
 static DE: T = T {
@@ -2217,6 +3244,7 @@ static DE: T = T {
     card_hint: "Klicken zum Lesen · Rechtsklick für mehr",
     sort_title: "Titel",
     sort_author: "Autor",
+    sort_series: "Buchreihe",
     sort_words: "Wortzahl",
     sort_newest: "Neueste",
     sort_oldest: "Älteste",
@@ -2264,6 +3292,38 @@ static DE: T = T {
     discard: "Verwerfen",
     untitled: "Ohne Titel",
     unknown_author: "Unbekannter Autor",
+    filter_author: "Autor",
+    filter_language: "Sprache",
+    filter_status: "Status",
+    filter_collection: "Sammlung",
+    all: "Alle",
+    favorites: "Favoriten",
+    clear_filters: "Filter zurücksetzen",
+    status: "Status",
+    status_unread: "Ungelesen",
+    status_reading: "In Bearbeitung",
+    status_read: "Gelesen",
+    no_match_filtered: "Keine Bücher passen zu den aktiven Filtern.",
+    organization: "Organisation",
+    favorite: "Favorit",
+    genre: "Genre",
+    series: "Buchreihe",
+    volume: "Band",
+    language: "Sprache",
+    tags_hint: "Schlagwörter (durch Komma getrennt)",
+    collections: "Sammlungen",
+    no_collections: "Noch keine Sammlungen.",
+    new_collection: "Neue Sammlung",
+    add: "Hinzufügen",
+    save_organization: "Organisation speichern",
+    statistics: "Statistik",
+    stats_time: "Lesezeit",
+    stats_speed: "Lesegeschwindigkeit",
+    stats_completed: "Abgeschlossene Bücher",
+    wpm: "Wörter/Min.",
+    backup: "Bibliothek sichern",
+    restore: "Sicherung wiederherstellen",
+    more: "Weitere Aktionen",
 };
 
 static FR: T = T {
@@ -2275,6 +3335,7 @@ static FR: T = T {
     card_hint: "Cliquer pour lire · Clic droit pour plus d'options",
     sort_title: "Titre",
     sort_author: "Auteur",
+    sort_series: "Série",
     sort_words: "Nombre de mots",
     sort_newest: "Plus récent",
     sort_oldest: "Plus ancien",
@@ -2322,6 +3383,38 @@ static FR: T = T {
     discard: "Abandonner",
     untitled: "Sans titre",
     unknown_author: "Auteur inconnu",
+    filter_author: "Auteur",
+    filter_language: "Langue",
+    filter_status: "Statut",
+    filter_collection: "Collection",
+    all: "Tous",
+    favorites: "Favoris",
+    clear_filters: "Effacer les filtres",
+    status: "Statut",
+    status_unread: "Non lu",
+    status_reading: "En cours",
+    status_read: "Lu",
+    no_match_filtered: "Aucun livre ne correspond aux filtres actifs.",
+    organization: "Organisation",
+    favorite: "Favori",
+    genre: "Genre",
+    series: "Série",
+    volume: "Tome",
+    language: "Langue",
+    tags_hint: "Mots-clés (séparés par des virgules)",
+    collections: "Collections",
+    no_collections: "Aucune collection pour l'instant.",
+    new_collection: "Nouvelle collection",
+    add: "Ajouter",
+    save_organization: "Enregistrer l'organisation",
+    statistics: "Statistiques",
+    stats_time: "Temps de lecture",
+    stats_speed: "Vitesse de lecture",
+    stats_completed: "Livres terminés",
+    wpm: "mots/min",
+    backup: "Sauvegarder la bibliothèque",
+    restore: "Restaurer une sauvegarde",
+    more: "Plus d'actions",
 };
 
 static ES: T = T {
@@ -2333,6 +3426,7 @@ static ES: T = T {
     card_hint: "Clic para leer · Clic derecho para más opciones",
     sort_title: "Título",
     sort_author: "Autor",
+    sort_series: "Serie",
     sort_words: "Número de palabras",
     sort_newest: "Más reciente",
     sort_oldest: "Más antiguo",
@@ -2381,6 +3475,38 @@ static ES: T = T {
     discard: "Descartar",
     untitled: "Sin título",
     unknown_author: "Autor desconocido",
+    filter_author: "Autor",
+    filter_language: "Idioma",
+    filter_status: "Estado",
+    filter_collection: "Colección",
+    all: "Todos",
+    favorites: "Favoritos",
+    clear_filters: "Borrar filtros",
+    status: "Estado",
+    status_unread: "Sin leer",
+    status_reading: "En curso",
+    status_read: "Leído",
+    no_match_filtered: "Ningún libro coincide con los filtros activos.",
+    organization: "Organización",
+    favorite: "Favorito",
+    genre: "Género",
+    series: "Serie",
+    volume: "Tomo",
+    language: "Idioma",
+    tags_hint: "Etiquetas (separadas por comas)",
+    collections: "Colecciones",
+    no_collections: "Aún no hay colecciones.",
+    new_collection: "Nueva colección",
+    add: "Añadir",
+    save_organization: "Guardar organización",
+    statistics: "Estadísticas",
+    stats_time: "Tiempo de lectura",
+    stats_speed: "Velocidad de lectura",
+    stats_completed: "Libros terminados",
+    wpm: "palabras/min",
+    backup: "Crear copia de seguridad",
+    restore: "Restaurar copia de seguridad",
+    more: "Más acciones",
 };
 
 // ---------------------------------------------------------------------------
@@ -2389,6 +3515,7 @@ static ES: T = T {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::FINISHED_PROGRESS;
 
     /// 1x1 blue PNG.
     const PNG_1X1: &[u8] = &[
@@ -2649,6 +3776,39 @@ mod tests {
                 t.discard,
                 t.untitled,
                 t.unknown_author,
+                t.sort_series,
+                t.filter_author,
+                t.filter_language,
+                t.filter_status,
+                t.filter_collection,
+                t.all,
+                t.favorites,
+                t.clear_filters,
+                t.status,
+                t.status_unread,
+                t.status_reading,
+                t.status_read,
+                t.no_match_filtered,
+                t.organization,
+                t.favorite,
+                t.genre,
+                t.series,
+                t.volume,
+                t.language,
+                t.tags_hint,
+                t.collections,
+                t.no_collections,
+                t.new_collection,
+                t.add,
+                t.save_organization,
+                t.statistics,
+                t.stats_time,
+                t.stats_speed,
+                t.stats_completed,
+                t.wpm,
+                t.backup,
+                t.restore,
+                t.more,
             ];
             assert!(
                 all.iter().all(|s| !s.trim().is_empty()),
@@ -2684,6 +3844,25 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn run_shelf_with(
+        ctx: &egui::Context,
+        shelf: &mut Shelf,
+        entries: &[Entry],
+        library: &AppData,
+        lang: Language,
+        busy: bool,
+        cover: &mut f32,
+        events: Vec<egui::Event>,
+    ) -> Option<Command> {
+        let mut out = None;
+        ctx.run_ui(raw_input(events), |ui| {
+            out = shelf.show(ui, entries, library, lang, busy, *cover);
+        })
+        .drop_without_applying_deltas();
+        out
+    }
+
     fn run_shelf(
         ctx: &egui::Context,
         shelf: &mut Shelf,
@@ -2693,12 +3872,60 @@ mod tests {
         cover: &mut f32,
         events: Vec<egui::Event>,
     ) -> Option<Command> {
+        run_shelf_with(
+            ctx,
+            shelf,
+            entries,
+            &AppData::default(),
+            lang,
+            busy,
+            cover,
+            events,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_shelf_frame_sized(
+        ctx: &egui::Context,
+        shelf: &mut Shelf,
+        entries: &[Entry],
+        library: &AppData,
+        lang: Language,
+        busy: bool,
+        cover: &mut f32,
+        width: f32,
+        height: f32,
+        events: Vec<egui::Event>,
+    ) -> (Option<Command>, Option<egui::accesskit::TreeUpdate>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, height))),
+            events,
+            ..Default::default()
+        };
         let mut out = None;
-        ctx.run_ui(raw_input(events), |ui| {
-            out = shelf.show(ui, entries, lang, busy, *cover);
-        })
-        .drop_without_applying_deltas();
-        out
+        let output = ctx.run_ui(input, |ui| {
+            out = shelf.show(ui, entries, library, lang, busy, *cover);
+        });
+        let update = output.platform_output.accesskit_update.clone();
+        output.drop_without_applying_deltas();
+        (out, update)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_shelf_frame_with(
+        ctx: &egui::Context,
+        shelf: &mut Shelf,
+        entries: &[Entry],
+        library: &AppData,
+        lang: Language,
+        busy: bool,
+        cover: &mut f32,
+        width: f32,
+        events: Vec<egui::Event>,
+    ) -> (Option<Command>, Option<egui::accesskit::TreeUpdate>) {
+        run_shelf_frame_sized(
+            ctx, shelf, entries, library, lang, busy, cover, width, 800.0, events,
+        )
     }
 
     fn run_shelf_frame(
@@ -2710,18 +3937,17 @@ mod tests {
         width: f32,
         events: Vec<egui::Event>,
     ) -> (Option<Command>, Option<egui::accesskit::TreeUpdate>) {
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.0))),
+        run_shelf_frame_with(
+            ctx,
+            shelf,
+            entries,
+            &AppData::default(),
+            lang,
+            false,
+            cover,
+            width,
             events,
-            ..Default::default()
-        };
-        let mut out = None;
-        let output = ctx.run_ui(input, |ui| {
-            out = shelf.show(ui, entries, lang, false, *cover);
-        });
-        let update = output.platform_output.accesskit_update.clone();
-        output.drop_without_applying_deltas();
-        (out, update)
+        )
     }
 
     fn press_events(
@@ -3198,5 +4424,1246 @@ mod tests {
         assert!(cmd.is_none());
         let rect = button_rect(&update, "Settings");
         assert!(rect.width() > 60.0, "wide shelf uses the text button");
+    }
+
+    fn accessible_role_rect(
+        update: &Option<egui::accesskit::TreeUpdate>,
+        role: egui::accesskit::Role,
+        label: &str,
+        ppp: f64,
+    ) -> Rect {
+        let update = update.as_ref().expect("accesskit update");
+        let found: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == role && node.label() == Some(label))
+            .collect();
+        assert_eq!(found.len(), 1, "{role:?} {label:?}");
+        rect_from_bounds(found[0].1.bounds().expect("node bounds"), ppp)
+    }
+
+    fn rect_from_bounds(bounds: egui::accesskit::Rect, ppp: f64) -> Rect {
+        Rect::from_min_max(
+            pos2((bounds.x0 / ppp) as f32, (bounds.y0 / ppp) as f32),
+            pos2((bounds.x1 / ppp) as f32, (bounds.y1 / ppp) as f32),
+        )
+    }
+
+    fn accessible_button_rect(
+        update: &Option<egui::accesskit::TreeUpdate>,
+        label: &str,
+        ppp: f64,
+    ) -> Rect {
+        accessible_role_rect(update, egui::accesskit::Role::Button, label, ppp)
+    }
+
+    fn accessible_text_rect(
+        update: &Option<egui::accesskit::TreeUpdate>,
+        text: &str,
+        ppp: f64,
+    ) -> Rect {
+        let update = update.as_ref().expect("accesskit update");
+        let found: Option<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some(text))
+            .find(|(_, node)| node.bounds().is_some());
+        rect_from_bounds(
+            found
+                .unwrap_or_else(|| panic!("text node {text:?} was not rendered"))
+                .1
+                .bounds()
+                .expect("text bounds"),
+            ppp,
+        )
+    }
+
+    fn make_record(fields: impl FnOnce(&mut BookRecord)) -> BookRecord {
+        let mut record = BookRecord::default();
+        fields(&mut record);
+        record
+    }
+
+    fn ordered_ids(
+        entries: &[Entry],
+        library: &AppData,
+        query: &str,
+        sort: SortKey,
+        filters: &Filters,
+    ) -> Vec<String> {
+        sorted_indices_filtered(entries, library, query, sort, filters)
+            .into_iter()
+            .map(|i| entries[i].id.clone())
+            .collect()
+    }
+
+    fn matching_ids(
+        entries: &[Entry],
+        library: &AppData,
+        query: &str,
+        filters: &Filters,
+    ) -> Vec<String> {
+        let mut out = ordered_ids(entries, library, query, SortKey::Title, filters);
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn series_sort_orders_volumes_numerically() {
+        let entries = vec![
+            entry("v10", "Volume Ten", "Author", 100, 10, 0),
+            entry("v2", "Volume Two", "Author", 100, 11, 0),
+            entry("v1", "Volume One", "Author", 100, 12, 0),
+            entry("unnumbered", "Companion", "Author", 100, 13, 0),
+            entry("other", "Other Two", "Author", 100, 14, 0),
+            entry("plain", "Standalone", "Author", 100, 15, 0),
+        ];
+        let mut library = AppData::default();
+        for (id, series, index) in [
+            ("v10", "Saga", 10),
+            ("v2", "Saga", 2),
+            ("v1", "Saga", 1),
+            ("unnumbered", "Saga", 0),
+            ("other", "Another", 2),
+            ("plain", "", 0),
+        ] {
+            library.library.insert(
+                id.to_owned(),
+                make_record(|record| {
+                    record.series = series.to_owned();
+                    record.series_index = index;
+                }),
+            );
+        }
+        let order = ordered_ids(&entries, &library, "", SortKey::Series, &Filters::default());
+        assert_eq!(
+            order,
+            ["other", "v1", "v2", "v10", "unnumbered", "plain"],
+            "series group alphabetically, volumes numerically, unnumbered and absent series last"
+        );
+    }
+
+    #[test]
+    fn combined_filters_and_search_cover_personal_data() {
+        let entries = vec![
+            entry("a", "Alpha", "Ada Lovelace", 500, 100, 300),
+            entry("b", "Beta", "Ada Lovelace", 400, 110, 200),
+            entry("c", "Gamma", "Bob", 300, 120, 0),
+            entry("d", "Delta", "Bob", 200, 130, 0),
+            entry("e", "Epsilon", "Ada Lovelace", 100, 140, 50),
+        ];
+        let mut library = AppData::default();
+        library.library.insert(
+            "a".to_owned(),
+            make_record(|r| {
+                r.progress = 0.4;
+                r.opened = 300;
+                r.favorite = true;
+                r.genre = "Science Fiction".to_owned();
+                r.series = "Saga".to_owned();
+                r.series_index = 2;
+                r.language = "en".to_owned();
+                r.tags = vec!["space".to_owned(), "classic".to_owned()];
+                r.collections = vec!["SciFi".to_owned()];
+            }),
+        );
+        library.library.insert(
+            "b".to_owned(),
+            make_record(|r| {
+                r.progress = FINISHED_PROGRESS;
+                r.opened = 200;
+                r.finished = 200;
+                r.favorite = true;
+                r.genre = "Fantasy".to_owned();
+                r.series = "Saga".to_owned();
+                r.series_index = 10;
+                r.language = "de".to_owned();
+                r.tags = vec!["space".to_owned()];
+                r.collections = vec!["SciFi".to_owned(), "Classics".to_owned()];
+            }),
+        );
+        library.library.insert(
+            "c".to_owned(),
+            make_record(|r| {
+                r.genre = "Science Fiction".to_owned();
+                r.language = "en".to_owned();
+                r.collections = vec!["Classics".to_owned()];
+            }),
+        );
+        library.library.insert(
+            "e".to_owned(),
+            make_record(|r| {
+                r.progress = 0.2;
+                r.opened = 50;
+                r.favorite = true;
+                r.genre = "History".to_owned();
+                r.language = "en".to_owned();
+                r.tags = vec!["war".to_owned()];
+                r.collections = vec!["SciFi".to_owned()];
+            }),
+        );
+        assert_eq!(record_of(&library, "d"), None);
+
+        let combined = Filters {
+            author: Some("ada lovelace".to_owned()),
+            language: Some("EN".to_owned()),
+            status: Some(ReadingStatus::Reading),
+            collection: Some("scifi".to_owned()),
+            favorites_only: true,
+        };
+        assert_eq!(matching_ids(&entries, &library, "", &combined), ["a", "e"]);
+        assert_eq!(matching_ids(&entries, &library, "space", &combined), ["a"]);
+
+        let author = Filters {
+            author: Some("ADA LOVELACE".to_owned()),
+            ..Filters::default()
+        };
+        assert_eq!(
+            matching_ids(&entries, &library, "", &author),
+            ["a", "b", "e"]
+        );
+
+        let german = Filters {
+            language: Some("de".to_owned()),
+            ..Filters::default()
+        };
+        assert_eq!(matching_ids(&entries, &library, "", &german), ["b"]);
+
+        let reading = Filters {
+            status: Some(ReadingStatus::Reading),
+            ..Filters::default()
+        };
+        assert_eq!(matching_ids(&entries, &library, "", &reading), ["a", "e"]);
+        let unread = Filters {
+            status: Some(ReadingStatus::Unread),
+            ..Filters::default()
+        };
+        assert_eq!(matching_ids(&entries, &library, "", &unread), ["c", "d"]);
+        let read = Filters {
+            status: Some(ReadingStatus::Read),
+            ..Filters::default()
+        };
+        assert_eq!(matching_ids(&entries, &library, "", &read), ["b"]);
+        let favorites = Filters {
+            favorites_only: true,
+            ..Filters::default()
+        };
+        assert_eq!(
+            matching_ids(&entries, &library, "", &favorites),
+            ["a", "b", "e"]
+        );
+
+        let classics = Filters {
+            collection: Some("classics".to_owned()),
+            ..Filters::default()
+        };
+        assert_eq!(matching_ids(&entries, &library, "", &classics), ["b", "c"]);
+        let scifi_reading = Filters {
+            collection: Some("SciFi".to_owned()),
+            status: Some(ReadingStatus::Reading),
+            ..Filters::default()
+        };
+        assert_eq!(
+            matching_ids(&entries, &library, "", &scifi_reading),
+            ["a", "e"]
+        );
+
+        // Search reaches genre, tags, collections and series in addition to title/author.
+        assert_eq!(
+            matching_ids(&entries, &library, "science", &Filters::default()),
+            ["a", "c"]
+        );
+        assert_eq!(
+            matching_ids(&entries, &library, "classic", &Filters::default()),
+            ["a", "b", "c"]
+        );
+        assert_eq!(
+            matching_ids(&entries, &library, "classics", &Filters::default()),
+            ["b", "c"]
+        );
+        assert_eq!(
+            matching_ids(&entries, &library, "saga", &Filters::default()),
+            ["a", "b"]
+        );
+        assert!(matching_ids(&entries, &library, "missing", &Filters::default()).is_empty());
+
+        // View setting changes recompute the cached order without invalidating the shelf.
+        let mut shelf = Shelf::default();
+        shelf.refresh_order(&entries, &library);
+        assert_eq!(shelf.order.len(), 5);
+        shelf.query = "saga".to_owned();
+        shelf.refresh_order(&entries, &library);
+        assert_eq!(
+            shelf
+                .order
+                .iter()
+                .map(|&i| entries[i].id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        shelf.query.clear();
+        shelf.filters = combined.clone();
+        shelf.refresh_order(&entries, &library);
+        assert_eq!(
+            shelf
+                .order
+                .iter()
+                .map(|&i| entries[i].id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "e"]
+        );
+    }
+
+    #[test]
+    fn shelf_cache_refreshes_after_organize_favorite_language_and_delete() {
+        let entries = vec![
+            entry("a", "Alpha", "Ada", 100, 1, 0),
+            entry("b", "Beta", "Bob", 100, 2, 0),
+        ];
+        let mut library = AppData::default();
+        library.library.insert(
+            "a".to_owned(),
+            make_record(|r| r.language = "en".to_owned()),
+        );
+        library.library.insert(
+            "b".to_owned(),
+            make_record(|r| r.language = "de".to_owned()),
+        );
+        let mut shelf = Shelf::default();
+        shelf.refresh_options(&entries, &library);
+        shelf.refresh_order(&entries, &library);
+        let options = shelf.options.as_ref().expect("filter options");
+        assert_eq!(options.authors, ["Ada", "Bob"]);
+        assert_eq!(options.languages, ["de", "en"]);
+        assert_eq!(
+            shelf
+                .order
+                .iter()
+                .map(|&i| entries[i].id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+
+        // Favorite + new collection through the host Organize path.
+        shelf.filters.favorites_only = true;
+        shelf.refresh_order(&entries, &library);
+        assert!(shelf.order.is_empty());
+        let mut organized = library.clone();
+        let record = organized.library.get_mut("a").expect("record a");
+        record.favorite = true;
+        record.collections.push("SciFi".to_owned());
+        organized.collections.push("SciFi".to_owned());
+        shelf.refresh_order(&entries, &organized);
+        assert!(shelf.order.is_empty(), "cached order waits for invalidate");
+        shelf.invalidate();
+        shelf.refresh_order(&entries, &organized);
+        shelf.refresh_options(&entries, &organized);
+        assert_eq!(
+            shelf
+                .order
+                .iter()
+                .map(|&i| entries[i].id.as_str())
+                .collect::<Vec<_>>(),
+            ["a"]
+        );
+        assert_eq!(
+            shelf.options.as_ref().expect("options").collections,
+            ["SciFi"]
+        );
+
+        // Language filter follows a language change after invalidate.
+        shelf.filters = Filters {
+            language: Some("en".to_owned()),
+            ..Filters::default()
+        };
+        shelf.invalidate();
+        shelf.refresh_order(&entries, &organized);
+        assert_eq!(shelf.order.len(), 1);
+        let mut translated = organized.clone();
+        translated.library.get_mut("a").expect("record a").language = "fr".to_owned();
+        shelf.invalidate();
+        shelf.refresh_order(&entries, &translated);
+        shelf.refresh_options(&entries, &translated);
+        assert!(shelf.order.is_empty());
+        assert_eq!(
+            shelf.options.as_ref().expect("options").languages,
+            ["de", "fr"]
+        );
+
+        // Deletion removes the book and its option entries.
+        let remaining: Vec<Entry> = entries
+            .iter()
+            .filter(|entry| entry.id != "b")
+            .cloned()
+            .collect();
+        let mut deleted = translated.clone();
+        deleted.library.remove("b");
+        shelf.filters = Filters::default();
+        shelf.invalidate();
+        shelf.refresh_order(&remaining, &deleted);
+        shelf.refresh_options(&remaining, &deleted);
+        assert_eq!(
+            shelf
+                .order
+                .iter()
+                .map(|&i| remaining[i].id.as_str())
+                .collect::<Vec<_>>(),
+            ["a"]
+        );
+        assert_eq!(shelf.options.as_ref().expect("options").authors, ["Ada"]);
+        assert_eq!(shelf.options.as_ref().expect("options").languages, ["fr"]);
+    }
+
+    #[test]
+    fn organization_draft_cleans_fields_and_detects_changes() {
+        let record = make_record(|r| {
+            r.genre = "Science".to_owned();
+            r.series = "Saga".to_owned();
+            r.series_index = 2;
+            r.language = "en".to_owned();
+            r.tags = vec!["space".to_owned(), "classic".to_owned()];
+            r.collections = vec!["SciFi".to_owned()];
+        });
+        let draft = OrgDraft::new("a", Some(&record));
+        assert_eq!(draft.tags_text, "space, classic");
+        assert_eq!(draft.organization(), record.organization());
+        assert_eq!(
+            OrgDraft::new("missing", None).organization(),
+            Organization::default()
+        );
+
+        let mut draft = OrgDraft::new("a", Some(&record));
+        draft.org.favorite = true;
+        draft.org.genre = "  Adventure  ".to_owned();
+        draft.org.series = "  Saga  ".to_owned();
+        draft.org.series_index = 10;
+        draft.org.language = " de ".to_owned();
+        draft.tags_text = " space, , classic, Space, ".to_owned();
+        draft.org.collections = vec![
+            " SciFi ".to_owned(),
+            "scifi".to_owned(),
+            "Classics".to_owned(),
+        ];
+        let clean = draft.organization();
+        assert!(clean.favorite);
+        assert_eq!(clean.genre, "Adventure");
+        assert_eq!(clean.series, "Saga");
+        assert_eq!(clean.series_index, 10);
+        assert_eq!(clean.language, "de");
+        assert_eq!(clean.tags, ["space", "classic"]);
+        assert_eq!(clean.collections, ["SciFi", "Classics"]);
+        assert_ne!(clean, record.organization());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_organization_ui(
+        ctx: &egui::Context,
+        entry: &Entry,
+        record: Option<&BookRecord>,
+        draft: &mut OrgDraft,
+        known: &[String],
+        lang: Language,
+        events: Vec<egui::Event>,
+    ) -> (Option<Command>, Option<egui::accesskit::TreeUpdate>) {
+        let t = strings(lang);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = None;
+        let output = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.set_width(480.0);
+                let v = ui.visuals().clone();
+                organization_ui(ui, entry, record, draft, known, t, &v, false, &mut out);
+            });
+        });
+        let update = output.platform_output.accesskit_update.clone();
+        output.drop_without_applying_deltas();
+        (out, update)
+    }
+
+    #[test]
+    fn organization_ui_adds_collection_and_emits_organize_command() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let ppp = ctx.pixels_per_point() as f64;
+        let lang = Language::De;
+        let t = strings(lang);
+        let entry = entry("a", "Saga Band 2", "Ada", 1000, 100, 0);
+        let record = make_record(|r| {
+            r.series = "Saga".to_owned();
+            r.series_index = 2;
+        });
+        let mut draft = OrgDraft::new("a", Some(&record));
+        draft.new_collection = "  New Shelf  ".to_owned();
+        let known = vec!["Classics".to_owned()];
+
+        let (cmd, update) = run_organization_ui(
+            &ctx,
+            &entry,
+            Some(&record),
+            &mut draft,
+            &known,
+            lang,
+            vec![],
+        );
+        assert!(cmd.is_none());
+        let add = accessible_button_rect(&update, t.add, ppp);
+        assert!(run_organization_ui(
+            &ctx,
+            &entry,
+            Some(&record),
+            &mut draft,
+            &known,
+            lang,
+            press_events(add.center(), egui::PointerButton::Primary, true),
+        )
+        .0
+        .is_none());
+        assert!(run_organization_ui(
+            &ctx,
+            &entry,
+            Some(&record),
+            &mut draft,
+            &known,
+            lang,
+            press_events(add.center(), egui::PointerButton::Primary, false),
+        )
+        .0
+        .is_none());
+        assert_eq!(draft.org.collections, ["New Shelf"]);
+        assert!(draft.new_collection.is_empty());
+
+        draft.org.favorite = true;
+        draft.org.genre = "  Science Fiction  ".to_owned();
+        draft.org.series = "  Saga  ".to_owned();
+        draft.org.series_index = 10;
+        draft.org.language = " de ".to_owned();
+        draft.tags_text = " space, , classic, Space ".to_owned();
+
+        let (cmd, update) = run_organization_ui(
+            &ctx,
+            &entry,
+            Some(&record),
+            &mut draft,
+            &known,
+            lang,
+            vec![],
+        );
+        assert!(cmd.is_none());
+        let save = accessible_button_rect(&update, t.save_organization, ppp);
+        assert!(run_organization_ui(
+            &ctx,
+            &entry,
+            Some(&record),
+            &mut draft,
+            &known,
+            lang,
+            press_events(save.center(), egui::PointerButton::Primary, true),
+        )
+        .0
+        .is_none());
+        let (cmd, _) = run_organization_ui(
+            &ctx,
+            &entry,
+            Some(&record),
+            &mut draft,
+            &known,
+            lang,
+            press_events(save.center(), egui::PointerButton::Primary, false),
+        );
+        match cmd {
+            Some(Command::Organize(id, org)) => {
+                assert_eq!(id, "a");
+                assert!(org.favorite);
+                assert_eq!(org.genre, "Science Fiction");
+                assert_eq!(org.series, "Saga");
+                assert_eq!(org.series_index, 10);
+                assert_eq!(org.language, "de");
+                assert_eq!(org.tags, ["space", "classic"]);
+                assert_eq!(org.collections, ["New Shelf"]);
+            }
+            other => panic!(
+                "expected Organize command, got {other:?}",
+                other = other.is_some()
+            ),
+        }
+    }
+
+    #[test]
+    fn statistics_show_active_time_speed_and_finished_books() {
+        assert_eq!(format_duration(Language::En, 5400), "1 h 30 min");
+        assert_eq!(format_duration(Language::De, 5400), "1 Std. 30 Min.");
+        assert_eq!(format_duration(Language::Fr, 90), "1 min");
+        assert_eq!(format_duration(Language::Es, 45), "45 s");
+
+        let mut library = AppData::default();
+        library.stats.reading_seconds = 5400;
+        library.stats.words_read = 18_000;
+        assert_eq!(library.stats.words_per_minute(), Some(200));
+        library.library.insert(
+            "done-1".to_owned(),
+            make_record(|r| {
+                r.progress = 1.0;
+                r.finished = 100;
+            }),
+        );
+        library.library.insert(
+            "done-2".to_owned(),
+            make_record(|r| {
+                r.progress = FINISHED_PROGRESS;
+                r.finished = 200;
+            }),
+        );
+        // Older profiles can be complete by high progress without a finish stamp.
+        library.library.insert(
+            "done-3".to_owned(),
+            make_record(|r| {
+                r.progress = 1.0;
+                r.finished = 0;
+            }),
+        );
+        library.library.insert(
+            "open".to_owned(),
+            make_record(|r| {
+                r.progress = 0.5;
+                r.opened = 300;
+            }),
+        );
+
+        for (lang, time, speed) in [
+            (Language::En, "1 h 30 min", "200 words/min"),
+            (Language::De, "1 Std. 30 Min.", "200 Wörter/Min."),
+            (Language::Fr, "1 h 30 min", "200 mots/min"),
+            (Language::Es, "1 h 30 min", "200 palabras/min"),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let t = strings(lang);
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 420.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        ui.set_width(280.0);
+                        assert!(!stats_ui(ui, &library, lang, t));
+                    });
+                },
+            );
+            let update = output
+                .platform_output
+                .accesskit_update
+                .clone()
+                .expect("accesskit update");
+            output.drop_without_applying_deltas();
+            let labels: Vec<&str> = update
+                .nodes
+                .iter()
+                .flat_map(|(_, node)| [node.label(), node.value()])
+                .flatten()
+                .collect();
+            assert!(
+                labels.contains(&time),
+                "{lang:?}: missing reading time {time:?} in {labels:?}"
+            );
+            assert!(
+                labels.contains(&speed),
+                "{lang:?}: missing reading speed {speed:?} in {labels:?}"
+            );
+            assert!(
+                labels.contains(&"3"),
+                "{lang:?}: missing finished book count in {labels:?}"
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_more_menu_and_click(
+        ctx: &egui::Context,
+        shelf: &mut Shelf,
+        entries: &[Entry],
+        library: &AppData,
+        lang: Language,
+        busy: bool,
+        cover: &mut f32,
+        width: f32,
+        item_label: &str,
+    ) -> Option<Command> {
+        let ppp = ctx.pixels_per_point() as f64;
+        let (cmd, update) = run_shelf_frame_with(
+            ctx,
+            shelf,
+            entries,
+            library,
+            lang,
+            busy,
+            cover,
+            width,
+            vec![],
+        );
+        assert!(cmd.is_none());
+        let more = accessible_button_rect(&update, strings(lang).more, ppp);
+        let (pressed, _) = run_shelf_frame_with(
+            ctx,
+            shelf,
+            entries,
+            library,
+            lang,
+            busy,
+            cover,
+            width,
+            press_events(more.center(), egui::PointerButton::Primary, true),
+        );
+        assert!(pressed.is_none());
+        let (released, _) = run_shelf_frame_with(
+            ctx,
+            shelf,
+            entries,
+            library,
+            lang,
+            busy,
+            cover,
+            width,
+            press_events(more.center(), egui::PointerButton::Primary, false),
+        );
+        assert!(released.is_none());
+        let mut update = None;
+        for _ in 0..2 {
+            let (cmd, next) = run_shelf_frame_with(
+                ctx,
+                shelf,
+                entries,
+                library,
+                lang,
+                busy,
+                cover,
+                width,
+                vec![],
+            );
+            assert!(cmd.is_none());
+            update = next;
+        }
+        let item = accessible_button_rect(&update, item_label, ppp);
+        let (pressed, _) = run_shelf_frame_with(
+            ctx,
+            shelf,
+            entries,
+            library,
+            lang,
+            busy,
+            cover,
+            width,
+            press_events(item.center(), egui::PointerButton::Primary, true),
+        );
+        assert!(pressed.is_none());
+        run_shelf_frame_with(
+            ctx,
+            shelf,
+            entries,
+            library,
+            lang,
+            busy,
+            cover,
+            width,
+            press_events(item.center(), egui::PointerButton::Primary, false),
+        )
+        .0
+    }
+
+    #[test]
+    fn backup_restore_and_statistics_are_reachable_from_the_menu() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut shelf = Shelf::default();
+        let mut cover = COVER_WIDTH_DEFAULT;
+        let entries = vec![entry("a", "Starlight", "Ada", 1200, 100, 0)];
+        let library = AppData::default();
+        let lang = Language::En;
+        let t = strings(lang);
+
+        let cmd = open_more_menu_and_click(
+            &ctx, &mut shelf, &entries, &library, lang, false, &mut cover, 360.0, t.backup,
+        );
+        assert!(matches!(cmd, Some(Command::Backup)));
+
+        let cmd = open_more_menu_and_click(
+            &ctx, &mut shelf, &entries, &library, lang, false, &mut cover, 360.0, t.restore,
+        );
+        assert!(matches!(cmd, Some(Command::Restore)));
+
+        let cmd = open_more_menu_and_click(
+            &ctx, &mut shelf, &entries, &library, lang, true, &mut cover, 360.0, t.backup,
+        );
+        assert!(cmd.is_none(), "backup is disabled while busy");
+
+        let cmd = open_more_menu_and_click(
+            &ctx,
+            &mut shelf,
+            &entries,
+            &library,
+            lang,
+            false,
+            &mut cover,
+            360.0,
+            t.statistics,
+        );
+        assert!(cmd.is_none());
+        assert!(shelf.stats_open, "statistics dialog opens");
+        let (cmd, _) = run_shelf_frame_with(
+            &ctx,
+            &mut shelf,
+            &entries,
+            &library,
+            lang,
+            false,
+            &mut cover,
+            360.0,
+            vec![],
+        );
+        assert!(cmd.is_none());
+    }
+
+    #[test]
+    fn narrow_shelf_fits_and_keeps_controls_accessible_in_all_languages() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let ppp = ctx.pixels_per_point() as f64;
+        let entries = vec![
+            entry(
+                "a",
+                "A Very Long Book Title That Wraps Nicely",
+                "Ada Lovelace",
+                12_000,
+                1_700_000_000,
+                1_700_100_000,
+            ),
+            entry("b", "Band 10", "Ada Lovelace", 8_000, 1_700_000_100, 0),
+            entry("c", "Band 2", "Bob", 9_000, 1_700_000_200, 1_700_200_000),
+        ];
+        let mut library = AppData::default();
+        library.library.insert(
+            "a".to_owned(),
+            make_record(|r| {
+                r.progress = 0.63;
+                r.opened = 1_700_100_000;
+                r.favorite = true;
+                r.genre = "Science Fiction".to_owned();
+                r.series = "Saga".to_owned();
+                r.series_index = 2;
+                r.language = "de".to_owned();
+                r.tags = vec!["space".to_owned()];
+                r.collections = vec!["SciFi".to_owned()];
+            }),
+        );
+        library.library.insert(
+            "b".to_owned(),
+            make_record(|r| {
+                r.progress = 1.0;
+                r.opened = 1_700_000_100;
+                r.finished = 1_700_300_000;
+                r.series = "Saga".to_owned();
+                r.series_index = 10;
+                r.language = "en".to_owned();
+                r.collections = vec!["Classics".to_owned()];
+            }),
+        );
+        library.library.insert(
+            "c".to_owned(),
+            make_record(|r| {
+                r.series = "Saga".to_owned();
+                r.series_index = 2;
+                r.language = "fr".to_owned();
+            }),
+        );
+        library.collections = vec!["Classics".to_owned(), "SciFi".to_owned()];
+        library.stats.reading_seconds = 5400;
+        library.stats.words_read = 18_000;
+
+        let width = 360.0;
+        for lang in [Language::En, Language::De, Language::Fr, Language::Es] {
+            let t = strings(lang);
+            let mut shelf = Shelf::default();
+            let mut cover = COVER_WIDTH_DEFAULT;
+            let (cmd, update) = run_shelf_frame_with(
+                &ctx,
+                &mut shelf,
+                &entries,
+                &library,
+                lang,
+                false,
+                &mut cover,
+                width,
+                vec![],
+            );
+            assert!(cmd.is_none());
+            let update = update.expect("accesskit update");
+            for (_, node) in &update.nodes {
+                if let Some(bounds) = node.bounds() {
+                    assert!(
+                        bounds.x0 / ppp >= -1.0,
+                        "{lang:?}: node {label:?} starts left of the shelf: {bounds:?}",
+                        label = node.label()
+                    );
+                    assert!(
+                        bounds.x1 / ppp <= f64::from(width) + 1.0,
+                        "{lang:?}: node {label:?} overflows narrow shelf: {bounds:?}",
+                        label = node.label()
+                    );
+                }
+            }
+            for (id, rect) in test_card_rects() {
+                assert!(
+                    rect.left() >= -0.1 && rect.right() <= width + 0.1,
+                    "{lang:?}: card {id} outside narrow shelf: {rect:?}"
+                );
+            }
+            let update = Some(update);
+            let settings = accessible_button_rect(&update, t.settings, ppp);
+            assert!(settings.width() <= 40.0);
+            let more = accessible_button_rect(&update, t.more, ppp);
+            assert!(more.width() <= 40.0);
+            for label in [
+                t.filter_author,
+                t.filter_language,
+                t.filter_status,
+                t.filter_collection,
+            ] {
+                let combos = update
+                    .as_ref()
+                    .expect("update")
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        node.role() == egui::accesskit::Role::ComboBox
+                            && node.label() == Some(label)
+                    })
+                    .count();
+                assert_eq!(combos, 1, "{lang:?}: filter combo {label:?}");
+            }
+            let card_label = update
+                .as_ref()
+                .expect("update")
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .find(|label| label.contains("A Very Long Book Title That Wraps Nicely"))
+                .expect("card accessible label");
+            assert!(card_label.contains("63 %"), "{lang:?}: {card_label:?}");
+            assert!(card_label.contains(t.favorite), "{lang:?}: {card_label:?}");
+            assert!(
+                card_label.contains(&format_date(lang, 1_700_100_000)),
+                "{lang:?}: {card_label:?}"
+            );
+
+            let (pressed, _) = run_shelf_frame_with(
+                &ctx,
+                &mut shelf,
+                &entries,
+                &library,
+                lang,
+                false,
+                &mut cover,
+                width,
+                press_events(settings.center(), egui::PointerButton::Primary, true),
+            );
+            assert!(pressed.is_none());
+            let (released, _) = run_shelf_frame_with(
+                &ctx,
+                &mut shelf,
+                &entries,
+                &library,
+                lang,
+                false,
+                &mut cover,
+                width,
+                press_events(settings.center(), egui::PointerButton::Primary, false),
+            );
+            assert!(
+                matches!(released, Some(Command::Settings)),
+                "{lang:?}: narrow gear opens settings"
+            );
+        }
+    }
+
+    fn escape_events() -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    #[test]
+    fn minimum_window_keeps_a_row_reachable_and_statistics_close_is_accessible() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let ppp = ctx.pixels_per_point() as f64;
+        let entries = vec![
+            entry("a", "Alpha", "Ada", 100, 1, 0),
+            entry("b", "Beta", "Bob", 100, 2, 0),
+        ];
+        let mut library = AppData::default();
+        library.library.insert(
+            "a".to_owned(),
+            make_record(|r| {
+                r.progress = 0.5;
+                r.opened = 10;
+                r.language = "de".to_owned();
+                r.collections = vec!["SciFi".to_owned()];
+            }),
+        );
+        library.collections = vec!["SciFi".to_owned()];
+        let mut shelf = Shelf::default();
+        let mut cover = COVER_WIDTH_DEFAULT;
+        let (cmd, update) = run_shelf_frame_sized(
+            &ctx,
+            &mut shelf,
+            &entries,
+            &library,
+            Language::De,
+            false,
+            &mut cover,
+            360.0,
+            420.0,
+            vec![],
+        );
+        assert!(cmd.is_none());
+        assert!(update.is_some());
+        let card = card_rect("a");
+        assert!(
+            card.top() >= 0.0 && card.top() < 400.0,
+            "first row must start inside the 360x420 viewport: {card:?}"
+        );
+        assert!(card.left() >= 0.0 && card.right() <= 360.0);
+        let visible = pos2(card.center().x, card.top() + 20.0);
+        assert!(visible.y < 420.0 && card.contains(visible));
+        let (pressed, _) = run_shelf_frame_sized(
+            &ctx,
+            &mut shelf,
+            &entries,
+            &library,
+            Language::De,
+            false,
+            &mut cover,
+            360.0,
+            420.0,
+            press_events(visible, egui::PointerButton::Primary, true),
+        );
+        assert!(pressed.is_none());
+        let (released, _) = run_shelf_frame_sized(
+            &ctx,
+            &mut shelf,
+            &entries,
+            &library,
+            Language::De,
+            false,
+            &mut cover,
+            360.0,
+            420.0,
+            press_events(visible, egui::PointerButton::Primary, false),
+        );
+        assert!(
+            matches!(released, Some(Command::Open(ref id)) if id.as_str() == "a"),
+            "visible part of the first row stays clickable"
+        );
+
+        for lang in [Language::En, Language::De, Language::Fr, Language::Es] {
+            let t = strings(lang);
+            let mut shelf = Shelf::default();
+            let mut cover = COVER_WIDTH_DEFAULT;
+            shelf.stats_open = true;
+            let (cmd, _) = run_shelf_frame_sized(
+                &ctx,
+                &mut shelf,
+                &entries,
+                &library,
+                lang,
+                false,
+                &mut cover,
+                360.0,
+                420.0,
+                vec![],
+            );
+            assert!(cmd.is_none());
+            let (cmd, update) = run_shelf_frame_sized(
+                &ctx,
+                &mut shelf,
+                &entries,
+                &library,
+                lang,
+                false,
+                &mut cover,
+                360.0,
+                420.0,
+                vec![],
+            );
+            assert!(cmd.is_none());
+            let close = accessible_button_rect(&update, t.close, ppp);
+            assert!(
+                close.left() >= 0.0
+                    && close.right() <= 360.0
+                    && close.top() >= 0.0
+                    && close.bottom() <= 420.0,
+                "{lang:?}: statistics close outside 360x420: {close:?}"
+            );
+            let (pressed, _) = run_shelf_frame_sized(
+                &ctx,
+                &mut shelf,
+                &entries,
+                &library,
+                lang,
+                false,
+                &mut cover,
+                360.0,
+                420.0,
+                press_events(close.center(), egui::PointerButton::Primary, true),
+            );
+            assert!(pressed.is_none());
+            let (released, _) = run_shelf_frame_sized(
+                &ctx,
+                &mut shelf,
+                &entries,
+                &library,
+                lang,
+                false,
+                &mut cover,
+                360.0,
+                420.0,
+                press_events(close.center(), egui::PointerButton::Primary, false),
+            );
+            assert!(released.is_none());
+            assert!(!shelf.stats_open, "{lang:?}: statistics close button works");
+
+            shelf.stats_open = true;
+            let _ = run_shelf_frame_sized(
+                &ctx,
+                &mut shelf,
+                &entries,
+                &library,
+                lang,
+                false,
+                &mut cover,
+                360.0,
+                420.0,
+                vec![],
+            );
+            let (cmd, _) = run_shelf_frame_sized(
+                &ctx,
+                &mut shelf,
+                &entries,
+                &library,
+                lang,
+                false,
+                &mut cover,
+                360.0,
+                420.0,
+                escape_events(),
+            );
+            assert!(cmd.is_none());
+            assert!(!shelf.stats_open, "{lang:?}: statistics closes on Escape");
+        }
+    }
+
+    #[test]
+    fn filter_choices_close_on_selection_and_escape_at_minimum_size() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let ppp = ctx.pixels_per_point() as f64;
+        let lang = Language::De;
+        let t = strings(lang);
+        let entries = vec![
+            entry("a", "Alpha", "Ada", 100, 1, 0),
+            entry("b", "Beta", "Bob", 100, 2, 0),
+        ];
+        let mut library = AppData::default();
+        library.library.insert(
+            "a".to_owned(),
+            make_record(|r| {
+                r.language = "de".to_owned();
+                r.collections = vec!["SciFi".to_owned()];
+            }),
+        );
+        library.library.insert(
+            "b".to_owned(),
+            make_record(|r| {
+                r.language = "en".to_owned();
+                r.collections = vec!["Classics".to_owned()];
+            }),
+        );
+        library.collections = vec!["SciFi".to_owned(), "Classics".to_owned()];
+        let mut shelf = Shelf::default();
+        let mut cover = COVER_WIDTH_DEFAULT;
+        let frame = |shelf: &mut Shelf, cover: &mut f32, events: Vec<egui::Event>| {
+            run_shelf_frame_sized(
+                &ctx, shelf, &entries, &library, lang, false, cover, 360.0, 420.0, events,
+            )
+        };
+
+        let (cmd, update) = frame(&mut shelf, &mut cover, vec![]);
+        assert!(cmd.is_none());
+        let status = accessible_role_rect(
+            &update,
+            egui::accesskit::Role::ComboBox,
+            t.filter_status,
+            ppp,
+        );
+        let click = |shelf: &mut Shelf, cover: &mut f32, pos: egui::Pos2| {
+            let (pressed, _) = frame(
+                shelf,
+                cover,
+                press_events(pos, egui::PointerButton::Primary, true),
+            );
+            assert!(pressed.is_none());
+            let (released, _) = frame(
+                shelf,
+                cover,
+                press_events(pos, egui::PointerButton::Primary, false),
+            );
+            assert!(released.is_none());
+        };
+        click(&mut shelf, &mut cover, status.center());
+        let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+        let read = accessible_text_rect(&update, t.status_read, ppp);
+        click(&mut shelf, &mut cover, read.center());
+        assert_eq!(shelf.filters.status, Some(ReadingStatus::Read));
+        let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+        assert!(
+            update
+                .as_ref()
+                .expect("update")
+                .nodes
+                .iter()
+                .all(|(_, node)| node.label() != Some(t.status_unread)),
+            "status list closes after choosing an entry"
+        );
+
+        let collection = accessible_role_rect(
+            &update,
+            egui::accesskit::Role::ComboBox,
+            t.filter_collection,
+            ppp,
+        );
+        click(&mut shelf, &mut cover, collection.center());
+        let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+        let _ = accessible_text_rect(&update, "Classics", ppp);
+        let (cmd, _) = frame(&mut shelf, &mut cover, escape_events());
+        assert!(cmd.is_none());
+        assert_eq!(shelf.filters.collection, None);
+        let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+        assert!(
+            update
+                .as_ref()
+                .expect("update")
+                .nodes
+                .iter()
+                .all(|(_, node)| node.label() != Some("Classics")),
+            "collection list closes on Escape"
+        );
     }
 }

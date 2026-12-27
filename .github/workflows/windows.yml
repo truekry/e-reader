@@ -39,56 +39,37 @@ jobs:
         run: |
           # Testfilter je Zwischenversion (0.6-0.10, 1.0.0-alpha); ab 1.0.0-rc oder stabil >= 1.0 volle Suite.
           $targetFilters = @(
-            # 0.9 Modelle, Leseprofile und Altbestand (serde-default, Shortcut-Konflikte)
-            'model::tests::typography_reading_mode_and_color_preferences_default_and_clamp',
-            'model::tests::reading_profile_copies_and_applies_only_reading_preferences',
-            'model::tests::preferences_json_defaults_missing_fields',
-            'model::tests::shortcut_',
-            'model::tests::update_from_0_8_keeps_keyboard_and_adds_navigation_defaults',
-            'settings::tests::book_reading_profiles_roundtrip_and_sanitize',
-            'settings::tests::missing_fields_use_serde_defaults',
-            'settings::tests::state_written_by_0_4_1_loads_saves_and_reloads',
-            # Sepia-Kontrast, gespeicherte Lesefarben und Tastenkürzel
-            'platform::palette::tests::',
-            'platform::shortcuts::tests::',
-            'ui::settings::tests::recording_assigns_clears_and_reports_conflicts',
-            'ui::shortcuts::shortcuts_tests::navigation_shortcuts_are_translated_and_fit_wide_and_narrow',
-            # App: Navigation, Titelleiste und Integration inkl. Buchwechsel/Profil
-            'app::navigation::tests::',
-            'app::titlebar::',
+            # 0.10 Bibliothek: Sprachmigration sowie Import/Export
+            'library::tests::',
+            # Einstellungen: BookRecord, Status, Sammlungen und Legacy-JSON mit 0.9-Feldern
+            'settings::tests::reading_status_organization_keeps_progress_and_dates',
+            'settings::tests::reading_stats_words_per_minute',
+            'settings::tests::library_cleaning_respects_legal_bounds_and_dedupes',
+            'settings::tests::library_sanitize_fixes_nonnumeric_and_illegal_values',
+            'settings::tests::library_roundtrip_preserves_existing_state_and_field_name',
+            'settings::tests::state_from_0_9_loads_library_defaults_and_keeps_old_data',
+            'settings::tests::library_record_missing_fields_default_and_unknown_fields_ignored',
+            'settings::tests::finished_books_counts_each_book_once',
+            'settings::tests::saving_preserves_more_than_40_collections_and_valid_book_mappings',
+            # Regal: Filter, Sortierung, Organisation, Statistik, Backup/Restore und schmale Darstellung
+            'shelf::tests::',
+            # App: neue Verkabelung, Backup/Restore inkl. full_010-Rundlauf, Statistik und Navigation
             'app::tests::',
-            'app::speech::tests::speech_sentence_updates_do_not_undo_search_or_bookmark_jumps_in_chapter',
-            'app::speech::tests::selection_step_never_enters_next_chapter_and_end_stops',
-            # Leser: Layout/Modi/Umbruch/Schrift/Seiten, Auswahl/Folgen, Bilder/Zoom, Fortschritt/Auto-scroll
-            'reader::view::tests::',
-            'reader::parse::tests::table_headings_css_svg_wrappers_and_note_links',
-            'reader::parse::tests::footnote_links_need_local_target_and_keep_other_links',
-            'reader::image::tests::local_svg_is_bounded',
-            'reader::fonts::tests::book_font_uses_valid_local_faces_and_falls_back',
-            # Einstellungen, Lesekomfort und schmale Darstellung
-            'ui::settings::tests::formats_typography_and_auto_scroll_values',
-            'ui::settings::tests::typography_mode_and_book_colour_controls_render_in_all_languages',
-            'ui::tests::settings_page_edits_reset_and_closes',
-            'ui::tests::settings_page_is_responsive_on_narrow_windows',
-            'ui::tests::reading_comfort_controls_edit_and_render_in_every_language_when_narrow',
-            # i18n: Bibliothek und Integrationstest
+            'app::collection',
+            'app::backup::tests::',
+            'app::statistics::tests::',
+            'app::navigation::tests::',
+            # Sprachdateien und Key-Prüfung inklusive tests/i18n_settings
             'platform::i18n',
             'language_preference_and_system_language_resolution',
             'four_catalogs_produce_distinct_interface_languages',
             'catalogs_share_the_same_non_empty_key_set',
             'translations_substitute_placeholders_and_errors',
             'missing_single_key_falls_back_to_english_then_to_the_key',
-            'reading_comfort_keys_exist_and_format_in_all_catalogs',
+            'backup_keys_exist_and_format_in_all_catalogs',
             'defaults_match_the_documented_start_values',
             'partial_state_uses_field_defaults_and_clamps_limits',
-            'save_load_roundtrip_is_atomic_and_versioned',
-            # Reader-Pipeline-Integration (Parser und View)
-            'epub2_',
-            'epub3_',
-            'parse_chapter_handles_entities_inline_ids_breaks_and_hidden_content',
-            'sample_book_inline_anchor_maps_to_reading_position',
-            'reader_view_',
-            'all_fixture_chapters_parse_consistently'
+            'save_load_roundtrip_is_atomic_and_versioned'
           )
           $line = Get-Content -Path Cargo.toml | Where-Object { $_ -match '^version\s*=' } | Select-Object -First 1
           if ($line -notmatch '^version\s*=\s*"([^"]+)"\s*$') { throw 'Cannot read package version from Cargo.toml' }
@@ -99,7 +80,7 @@ jobs:
           $targeted = ($version -match '^0\.(6|7|8|9|10)\.') -or ($version -match '^1\.0\.0-alpha')
           if ($targeted) {
             Write-Host "Targeted tests for $version"
-            & cargo test --locked --lib --test i18n_settings --test reader_pipeline -- @targetFilters
+            & cargo test --locked --lib --test i18n_settings -- @targetFilters
           } else {
             Write-Host "Full test suite for $version"
             & cargo test --locked

@@ -1,6 +1,6 @@
 //! Versioned, atomically written settings and reading positions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -67,6 +67,150 @@ fn valid_position(key: &str, pos: &ReadingPosition) -> bool {
         && pos.char_offset < usize::MAX
 }
 
+/// Progress from which a book counts as read.
+pub const FINISHED_PROGRESS: f32 = 0.995;
+/// Longest accepted free-text library field (genre, series, language).
+pub const LIBRARY_TEXT_MAX: usize = 80;
+/// Longest accepted tag or collection name.
+pub const LIBRARY_TAG_MAX: usize = 40;
+/// Maximum tags or collections on one book.
+pub const LIBRARY_TAG_COUNT_MAX: usize = 40;
+
+/// Reading status of a library book, derived from its reading progress.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Hash)]
+pub enum ReadingStatus {
+    #[default]
+    Unread,
+    Reading,
+    Read,
+}
+
+/// Personal library data of one book (favorites, organization, reading progress).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BookRecord {
+    /// Reading progress across the whole book (0.0..=1.0).
+    pub progress: f32,
+    /// Unix seconds of the first open, 0 when never opened.
+    pub opened: i64,
+    /// Unix seconds when the book was first finished, 0 while never completed.
+    pub finished: i64,
+    pub favorite: bool,
+    pub genre: String,
+    /// Series name; empty when the book is not part of a series.
+    pub series: String,
+    /// Volume number inside the series; 0 = unnumbered.
+    pub series_index: u32,
+    /// Language code (for example `de` or `en`), editable in the library.
+    pub language: String,
+    pub tags: Vec<String>,
+    /// Names of collections this book belongs to.
+    pub collections: Vec<String>,
+}
+
+impl BookRecord {
+    pub fn status(&self) -> ReadingStatus {
+        if self.finished > 0 || self.progress >= FINISHED_PROGRESS {
+            ReadingStatus::Read
+        } else if self.opened > 0 || self.progress > 0.0 {
+            ReadingStatus::Reading
+        } else {
+            ReadingStatus::Unread
+        }
+    }
+
+    /// Editable organization fields without progress or statistics.
+    pub fn organization(&self) -> Organization {
+        Organization {
+            favorite: self.favorite,
+            genre: self.genre.clone(),
+            series: self.series.clone(),
+            series_index: self.series_index,
+            language: self.language.clone(),
+            tags: self.tags.clone(),
+            collections: self.collections.clone(),
+        }
+    }
+
+    /// Replace the editable organization fields, keeping progress and dates.
+    pub fn apply_organization(&mut self, organization: &Organization) {
+        self.favorite = organization.favorite;
+        self.genre = organization.genre.clone();
+        self.series = organization.series.clone();
+        self.series_index = organization.series_index;
+        self.language = organization.language.clone();
+        self.tags = organization.tags.clone();
+        self.collections = organization.collections.clone();
+    }
+}
+
+/// Editable organization fields of one book as handed over by the shelf.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Organization {
+    pub favorite: bool,
+    pub genre: String,
+    pub series: String,
+    pub series_index: u32,
+    pub language: String,
+    pub tags: Vec<String>,
+    pub collections: Vec<String>,
+}
+
+/// Local reading statistics. Idle pauses are not counted in `reading_seconds`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadingStats {
+    /// Active reading time in seconds.
+    pub reading_seconds: u64,
+    /// Words read forward while reading.
+    pub words_read: u64,
+}
+
+impl ReadingStats {
+    /// Average reading speed; `None` until at least one minute was tracked.
+    pub fn words_per_minute(&self) -> Option<u32> {
+        (self.reading_seconds >= 60).then(|| {
+            ((self.words_read as f64 * 60.0 / self.reading_seconds as f64).round())
+                .clamp(0.0, f64::from(u32::MAX)) as u32
+        })
+    }
+}
+
+/// Trim a single-line library text and cap its length.
+pub fn clean_library_text(value: &str) -> String {
+    let flat: String = value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    flat.trim().chars().take(LIBRARY_TEXT_MAX).collect()
+}
+
+/// Clean a tag or collection name; empty or overlong names become `None`.
+pub fn clean_library_name(value: &str) -> Option<String> {
+    let flat: String = value.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = flat.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > LIBRARY_TAG_MAX {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn clean_library_names(names: &[String], limit: Option<usize>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for name in names {
+        if limit.is_some_and(|limit| out.len() >= limit) {
+            break;
+        }
+        if let Some(clean) = clean_library_name(name) {
+            if seen.insert(clean.to_ascii_lowercase()) {
+                out.push(clean);
+            }
+        }
+    }
+    out
+}
+
 /// Persisted state: schema version, preferences, reading positions and
 /// bookmarks by book id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -76,6 +220,12 @@ pub struct AppData {
     pub preferences: Preferences,
     pub positions: BTreeMap<String, ReadingPosition>,
     pub bookmarks: BTreeMap<String, Vec<Bookmark>>,
+    /// Personal library data per book id (favorites, organization, progress).
+    pub library: BTreeMap<String, BookRecord>,
+    /// Named collections in creation order.
+    pub collections: Vec<String>,
+    /// Local reading statistics.
+    pub stats: ReadingStats,
     /// Voice chosen per book (`book id` → `voice id`); the global voice is
     /// `preferences.voice_id`.
     pub book_voices: BTreeMap<String, String>,
@@ -92,6 +242,9 @@ impl Default for AppData {
             preferences: Preferences::default(),
             positions: BTreeMap::new(),
             bookmarks: BTreeMap::new(),
+            library: BTreeMap::new(),
+            collections: Vec::new(),
+            stats: ReadingStats::default(),
             book_voices: BTreeMap::new(),
             speech_positions: BTreeMap::new(),
             reading_profiles: BTreeMap::new(),
@@ -131,6 +284,43 @@ impl AppData {
         for profile in self.reading_profiles.values_mut() {
             profile.sanitize();
         }
+        self.collections = clean_library_names(&self.collections, None);
+        let known_collections: HashSet<String> = self
+            .collections
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        self.library
+            .retain(|key, _| !key.trim().is_empty() && !key.contains('\0'));
+        for record in self.library.values_mut() {
+            record.progress = if record.progress.is_finite() {
+                record.progress.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            record.opened = record.opened.max(0);
+            record.finished = record.finished.max(0);
+            record.genre = clean_library_text(&record.genre);
+            record.series = clean_library_text(&record.series);
+            record.language = clean_library_text(&record.language);
+            record.series_index = record.series_index.min(9999);
+            record.tags = clean_library_names(&record.tags, Some(LIBRARY_TAG_COUNT_MAX));
+            record.collections =
+                clean_library_names(&record.collections, Some(LIBRARY_TAG_COUNT_MAX));
+            record
+                .collections
+                .retain(|name| known_collections.contains(&name.to_ascii_lowercase()));
+        }
+        self.stats.reading_seconds = self.stats.reading_seconds.min(u64::MAX / 2);
+        self.stats.words_read = self.stats.words_read.min(u64::MAX / 2);
+    }
+
+    /// Number of finished books; a book counts once via `finished` or status.
+    pub fn finished_books(&self) -> usize {
+        self.library
+            .values()
+            .filter(|record| record.finished > 0 || record.status() == ReadingStatus::Read)
+            .count()
     }
 }
 
@@ -1241,5 +1431,438 @@ mod tests {
         let after = data.clone();
         data.sanitize();
         assert_eq!(data, after, "sanitize must be idempotent");
+    }
+
+    #[test]
+    fn reading_status_organization_keeps_progress_and_dates() {
+        assert_eq!(BookRecord::default().status(), ReadingStatus::Unread);
+        assert_eq!(
+            BookRecord {
+                opened: 5,
+                ..BookRecord::default()
+            }
+            .status(),
+            ReadingStatus::Reading
+        );
+        assert_eq!(
+            BookRecord {
+                progress: 0.01,
+                ..BookRecord::default()
+            }
+            .status(),
+            ReadingStatus::Reading
+        );
+        assert_eq!(
+            BookRecord {
+                progress: 0.994,
+                opened: 5,
+                ..BookRecord::default()
+            }
+            .status(),
+            ReadingStatus::Reading
+        );
+        let finished = BookRecord {
+            progress: FINISHED_PROGRESS,
+            opened: 10,
+            finished: 20,
+            ..BookRecord::default()
+        };
+        assert_eq!(finished.status(), ReadingStatus::Read);
+        // Finished once and reopened earlier: status stays Read.
+        let reread = BookRecord {
+            progress: 0.1,
+            opened: 30,
+            finished: 20,
+            ..BookRecord::default()
+        };
+        assert_eq!(reread.status(), ReadingStatus::Read);
+
+        let mut record = finished.clone();
+        assert!(!record.organization().favorite);
+        let edited = Organization {
+            favorite: true,
+            genre: "Fantasy".into(),
+            series: "Reihe".into(),
+            series_index: 3,
+            language: "de".into(),
+            tags: vec!["episch".into()],
+            collections: vec!["Favoriten".into()],
+        };
+        record.apply_organization(&edited);
+        assert_eq!(record.organization(), edited);
+        assert_eq!(record.progress, finished.progress);
+        assert_eq!(record.opened, finished.opened);
+        assert_eq!(record.finished, finished.finished);
+        assert_eq!(record.status(), ReadingStatus::Read);
+    }
+
+    #[test]
+    fn reading_stats_words_per_minute() {
+        let mut stats = ReadingStats::default();
+        assert_eq!(stats.words_per_minute(), None);
+        stats.reading_seconds = 59;
+        stats.words_read = 120;
+        assert_eq!(stats.words_per_minute(), None);
+        stats.reading_seconds = 60;
+        assert_eq!(stats.words_per_minute(), Some(120));
+        stats.reading_seconds = 90;
+        stats.words_read = 150;
+        assert_eq!(stats.words_per_minute(), Some(100));
+        stats.reading_seconds = 60;
+        stats.words_read = u64::MAX;
+        assert_eq!(stats.words_per_minute(), Some(u32::MAX));
+    }
+
+    #[test]
+    fn library_cleaning_respects_legal_bounds_and_dedupes() {
+        let long = format!("  {}  ", "ä".repeat(LIBRARY_TEXT_MAX + 10));
+        let text = clean_library_text(&long);
+        assert_eq!(text.chars().count(), LIBRARY_TEXT_MAX);
+        assert_eq!(clean_library_text(" a\nb\tc "), "a b c");
+        assert_eq!(
+            clean_library_text(&"x".repeat(LIBRARY_TEXT_MAX)),
+            "x".repeat(LIBRARY_TEXT_MAX)
+        );
+
+        assert_eq!(clean_library_name("  sci-fi  "), Some("sci-fi".into()));
+        assert_eq!(clean_library_name("   "), None);
+        assert_eq!(clean_library_name("a\nb"), Some("ab".into()));
+        assert_eq!(clean_library_name("x"), Some("x".into()));
+        assert_eq!(
+            clean_library_name(&"x".repeat(LIBRARY_TAG_MAX)),
+            Some("x".repeat(LIBRARY_TAG_MAX))
+        );
+        assert_eq!(clean_library_name(&"x".repeat(LIBRARY_TAG_MAX + 1)), None);
+
+        let mut data = AppData::default();
+        let mut many: Vec<String> = (0..LIBRARY_TAG_COUNT_MAX + 5)
+            .map(|i| format!("tag{i}"))
+            .collect();
+        many.insert(0, "  TAG0 ".into());
+        many.insert(1, "".into());
+        many.insert(2, "x".repeat(LIBRARY_TAG_MAX + 1));
+        data.collections = many.clone();
+        data.collections.push("Neu".into());
+        data.library.insert(
+            "book".into(),
+            BookRecord {
+                genre: "  Genre\nName  ".into(),
+                series: "x".repeat(LIBRARY_TEXT_MAX + 5),
+                language: " de ".into(),
+                series_index: u32::MAX,
+                tags: many.clone(),
+                collections: vec!["neu".into(), "missing".into(), "NEU".into()],
+                ..BookRecord::default()
+            },
+        );
+        data.sanitize();
+        assert_eq!(data.collections.len(), LIBRARY_TAG_COUNT_MAX + 6);
+        assert_eq!(data.collections[0], "TAG0");
+        assert_eq!(data.collections[1], "tag1");
+        assert_eq!(data.collections[LIBRARY_TAG_COUNT_MAX], "tag40");
+        assert_eq!(data.collections.last().map(String::as_str), Some("Neu"));
+        let record = &data.library["book"];
+        assert_eq!(record.genre, "Genre Name");
+        assert_eq!(record.series.chars().count(), LIBRARY_TEXT_MAX);
+        assert_eq!(record.language, "de");
+        assert_eq!(record.series_index, 9999);
+        assert_eq!(record.tags.len(), LIBRARY_TAG_COUNT_MAX);
+        assert_eq!(record.tags[0], "TAG0");
+        assert!(record
+            .tags
+            .iter()
+            .all(|t| t.chars().count() <= LIBRARY_TAG_MAX));
+        // Tags stay capped per book, while the matching global collection
+        // survives even though it comes after the first 40 names.
+        assert_eq!(record.collections, ["neu"]);
+
+        let mut collections_data = AppData {
+            collections: vec!["Favoriten".into(), "Sci-Fi".into()],
+            ..AppData::default()
+        };
+        collections_data.library.insert(
+            "a".into(),
+            BookRecord {
+                collections: vec![
+                    " favoriten ".into(),
+                    "FAVORITEN".into(),
+                    "sci-fi".into(),
+                    "Weg".into(),
+                ],
+                ..BookRecord::default()
+            },
+        );
+        collections_data.sanitize();
+        assert_eq!(
+            collections_data.library["a"].collections,
+            ["favoriten", "sci-fi"]
+        );
+        let stable = collections_data.clone();
+        collections_data.sanitize();
+        assert_eq!(collections_data, stable, "sanitize must be idempotent");
+    }
+
+    #[test]
+    fn library_sanitize_fixes_nonnumeric_and_illegal_values() {
+        let mut data = AppData::default();
+        data.library.insert(" ".into(), BookRecord::default());
+        data.library.insert(
+            "nan".into(),
+            BookRecord {
+                progress: f32::NAN,
+                opened: -5,
+                finished: -7,
+                ..BookRecord::default()
+            },
+        );
+        data.library.insert(
+            "inf".into(),
+            BookRecord {
+                progress: f32::INFINITY,
+                ..BookRecord::default()
+            },
+        );
+        data.library.insert(
+            "high".into(),
+            BookRecord {
+                progress: 4.5,
+                opened: 3,
+                finished: 9,
+                ..BookRecord::default()
+            },
+        );
+        data.library.insert(
+            "low".into(),
+            BookRecord {
+                progress: -2.0,
+                ..BookRecord::default()
+            },
+        );
+        data.stats.reading_seconds = u64::MAX;
+        data.stats.words_read = u64::MAX;
+        data.sanitize();
+        assert!(!data.library.contains_key(" "));
+        assert_eq!(data.library["nan"].progress, 0.0);
+        assert_eq!(data.library["nan"].opened, 0);
+        assert_eq!(data.library["nan"].finished, 0);
+        assert_eq!(data.library["inf"].progress, 0.0);
+        assert_eq!(data.library["high"].progress, 1.0);
+        assert_eq!(data.library["low"].progress, 0.0);
+        assert_eq!(data.stats.reading_seconds, u64::MAX / 2);
+        assert_eq!(data.stats.words_read, u64::MAX / 2);
+        let after = data.clone();
+        data.sanitize();
+        assert_eq!(data, after);
+    }
+
+    #[test]
+    fn library_roundtrip_preserves_existing_state_and_field_name() {
+        let dir = TestDir::new("library-roundtrip");
+        let mut storage = Storage::with_paths(&dir.exe_dir(), Some(&dir.config_root()));
+        let mut data = sample_data();
+        data.book_voices.insert("book-a".into(), "de/anna".into());
+        data.speech_positions.insert(
+            "book-a".into(),
+            sample_position("book-a", "ch2.xhtml", 1, 2),
+        );
+        data.bookmarks.insert(
+            "book-a".into(),
+            vec![Bookmark {
+                position: sample_position("book-a", "ch1.xhtml", 0, 0),
+                name: Some("Start".into()),
+                excerpt: "Anfang".into(),
+            }],
+        );
+        data.reading_profiles.insert(
+            "book-a".into(),
+            ReadingProfile {
+                font_size: 27.0,
+                ..ReadingProfile::default()
+            },
+        );
+        data.collections = vec!["Favoriten".into()];
+        data.stats = ReadingStats {
+            reading_seconds: 3600,
+            words_read: 18000,
+        };
+        data.library.insert(
+            "book-a".into(),
+            BookRecord {
+                progress: 0.4,
+                opened: 100,
+                finished: 0,
+                favorite: true,
+                genre: "Sci-Fi".into(),
+                series: "Sternen".into(),
+                series_index: 2,
+                language: "de".into(),
+                tags: vec!["Weltraum".into()],
+                collections: vec!["Favoriten".into()],
+            },
+        );
+        storage.save(&data).unwrap();
+        let raw = fs::read_to_string(storage.path().unwrap()).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.get("reading_profiles").is_some());
+        assert!(parsed.get("profiles").is_none());
+        assert!(parsed["library"]["book-a"]["progress"].is_number());
+        assert_eq!(parsed["stats"]["words_read"], serde_json::json!(18000));
+        assert_eq!(parsed["collections"], serde_json::json!(["Favoriten"]));
+        let loaded = storage.load();
+        assert_eq!(loaded, data);
+        assert_eq!(loaded.book_voices["book-a"], "de/anna");
+        assert!(loaded.speech_positions.contains_key("book-a"));
+        assert_eq!(loaded.bookmarks["book-a"][0].name.as_deref(), Some("Start"));
+        assert_eq!(loaded.reading_profiles["book-a"].font_size, 27.0);
+    }
+
+    #[test]
+    fn state_from_0_9_loads_library_defaults_and_keeps_old_data() {
+        let dir = TestDir::new("legacy-090");
+        let exe = dir.exe_dir();
+        let storage = Storage::with_paths(&exe, None);
+        let state_path = storage.path().expect("writable").to_path_buf();
+        let legacy = r#"{
+            "version": 1,
+            "preferences": { "font_size": 26.0 },
+            "positions": {
+                "book-a": { "book_id": "book-a", "chapter": "ch1.xhtml", "block": 2, "char_offset": 3 }
+            },
+            "bookmarks": {
+                "book-a": [{ "position": { "book_id": "book-a", "chapter": "ch1.xhtml", "block": 1, "char_offset": 0 }, "name": "Merken", "excerpt": "Text" }]
+            },
+            "book_voices": { "book-a": "de/anna" },
+            "speech_positions": {
+                "book-a": { "book_id": "book-a", "chapter": "ch2.xhtml", "block": 4, "char_offset": 5 }
+            },
+            "reading_profiles": {
+                "book-a": { "font_size": 24.0, "line_height": 1.7, "justify": true }
+            }
+        }"#;
+        fs::write(&state_path, legacy).unwrap();
+        let loaded = storage.load();
+        assert!(loaded.library.is_empty());
+        assert!(loaded.collections.is_empty());
+        assert_eq!(loaded.stats, ReadingStats::default());
+        assert_eq!(loaded.preferences.font_size, 26.0);
+        assert_eq!(loaded.positions["book-a"].block, 2);
+        assert_eq!(
+            loaded.bookmarks["book-a"][0].name.as_deref(),
+            Some("Merken")
+        );
+        assert_eq!(loaded.book_voices["book-a"], "de/anna");
+        assert_eq!(loaded.speech_positions["book-a"].block, 4);
+        assert_eq!(loaded.reading_profiles["book-a"].font_size, 24.0);
+        assert_eq!(loaded.reading_profiles.len(), 1);
+    }
+
+    #[test]
+    fn library_record_missing_fields_default_and_unknown_fields_ignored() {
+        let record: BookRecord =
+            serde_json::from_str(r#"{"progress":0.5,"unknown":true}"#).unwrap();
+        assert_eq!(record.progress, 0.5);
+        assert_eq!(record.opened, 0);
+        assert_eq!(record.finished, 0);
+        assert!(!record.favorite);
+        assert!(record.genre.is_empty());
+        assert!(record.series.is_empty());
+        assert_eq!(record.series_index, 0);
+        assert!(record.language.is_empty());
+        assert!(record.tags.is_empty());
+        assert!(record.collections.is_empty());
+        assert_eq!(record.status(), ReadingStatus::Reading);
+        let empty: BookRecord = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, BookRecord::default());
+        let stats: ReadingStats = serde_json::from_str(r#"{"reading_seconds":90}"#).unwrap();
+        assert_eq!(stats.reading_seconds, 90);
+        assert_eq!(stats.words_read, 0);
+    }
+
+    #[test]
+    fn finished_books_counts_each_book_once() {
+        let mut data = AppData::default();
+        let read = BookRecord {
+            progress: FINISHED_PROGRESS,
+            finished: 50,
+            ..BookRecord::default()
+        };
+        let only_status = BookRecord {
+            progress: 0.999,
+            ..BookRecord::default()
+        };
+        let only_finished = BookRecord {
+            progress: 0.2,
+            finished: 60,
+            ..BookRecord::default()
+        };
+        let reading = BookRecord {
+            progress: 0.2,
+            opened: 1,
+            ..BookRecord::default()
+        };
+        data.library.insert("a".into(), read);
+        data.library.insert("b".into(), only_status);
+        data.library.insert("c".into(), only_finished);
+        data.library.insert("d".into(), reading);
+        data.library.insert("e".into(), BookRecord::default());
+        assert_eq!(data.library["c"].status(), ReadingStatus::Read);
+        assert_eq!(data.finished_books(), 3);
+    }
+
+    #[test]
+    fn saving_preserves_more_than_40_collections_and_valid_book_mappings() {
+        let dir = TestDir::new("collections-many");
+        let mut storage = Storage::with_paths(&dir.exe_dir(), Some(&dir.config_root()));
+        let mut data = AppData::default();
+        let names_a: Vec<String> = (0..31).map(|i| format!("a{i:02}")).collect();
+        let names_b: Vec<String> = (0..20).map(|i| format!("b{i:02}")).collect();
+        let names_c: Vec<String> = (0..41).map(|i| format!("c{i:02}")).collect();
+        data.collections = names_a
+            .iter()
+            .chain(&names_b)
+            .chain(&names_c)
+            .cloned()
+            .collect();
+        data.collections.push("A00".into());
+        data.collections.push("  ".into());
+        data.library.insert(
+            "book-a".into(),
+            BookRecord {
+                collections: names_a.clone(),
+                ..BookRecord::default()
+            },
+        );
+        data.library.insert(
+            "book-b".into(),
+            BookRecord {
+                collections: names_b.clone(),
+                ..BookRecord::default()
+            },
+        );
+        data.library.insert(
+            "book-c".into(),
+            BookRecord {
+                collections: names_c.clone(),
+                ..BookRecord::default()
+            },
+        );
+        storage.save(&data).unwrap();
+        let loaded = storage.load();
+        let expected_global: Vec<String> = names_a
+            .iter()
+            .chain(&names_b)
+            .chain(&names_c)
+            .cloned()
+            .collect();
+        assert_eq!(loaded.collections, expected_global);
+        assert!(loaded.collections.len() > LIBRARY_TAG_COUNT_MAX);
+        assert_eq!(loaded.library["book-a"].collections, names_a);
+        assert_eq!(loaded.library["book-b"].collections, names_b);
+        // The per-book limit still applies to a single book.
+        assert_eq!(loaded.library["book-c"].collections, names_c[..40]);
+        let stable = loaded.clone();
+        let mut reloaded = loaded;
+        reloaded.sanitize();
+        assert_eq!(reloaded, stable, "sanitize must be idempotent");
     }
 }

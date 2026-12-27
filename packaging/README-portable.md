@@ -99,15 +99,91 @@ wird sie ebenfalls importiert und direkt angezeigt.
   ungespeicherte Wörterbuchregeln.
   Die Lautstärke stellst du in der Stimmen-Box oder unten rechts im Kapitel ein.
   Die Textvorschau und das Wörterbuch funktionieren auch ohne Stimmen.
-- **Umziehen:** Schließe das Programm, dann kopiere den ganzen Ordner. In
-  `data\library.sqlite3` stecken die Bücher, in `data\state.json` die Einstellungen
-  und Lesepositionen sowie Lesezeichen, Stimme pro Buch, Hörpositionen und
-  Leseprofile (Schrift, Layout, Lesemodus, Buchfarben). Die Ausspracheregeln
-  liegen separat in `data\pronunciation.json`. Eigene Sprachmodelle und Stimmen
-  unter `tts\languages` sind nicht im ZIP enthalten und werden separat
-  übernommen. Für ein Update kopiere `data` in den neuen Programmordner.
-  Behalte `portable.flag` neben der EXE. Ohne diese Datei wird `%APPDATA%\e-reader`
-  verwendet. Sichere den Ordner regelmäßig; die Daten liegen unverschlüsselt vor.
+- **Bibliothek:** In der Kopfzeile des Regals öffnet **⋯** (**Weitere
+  Aktionen**) das Menü mit **Statistik**, **Bibliothek sichern** und **Sicherung
+  wiederherstellen**. Rechtsklick auf ein Buch → **Buchdetails** zeigt den
+  Abschnitt **Organisation** mit **Favorit**, **Genre**, **Buchreihe** und
+  **Band** (0 = ohne Nummer), **Sprache**, **Schlagwörter (durch Komma
+  getrennt)** und **Sammlungen** (bekannte ankreuzen oder **Neue Sammlung** +
+  **Hinzufügen**); **Organisation speichern** übernimmt die Angaben, Fortschritt
+  und Zeiten bleiben erhalten. Über der Buchliste filterst du nach **Autor**,
+  **Sprache**, **Status** (**Ungelesen**, **In Bearbeitung**, **Gelesen**),
+  **Sammlung** und **Favoriten**; die Suche findet auch Buchreihe, Genre,
+  Schlagwörter und Sammlungen, sortiert wird zusätzlich nach **Buchreihe**
+  (Bände numerisch) und **Zuletzt gelesen**. Der Status folgt dem Fortschritt:
+  **Gelesen** ab 99,5 % (bleibt auch nach erneutem Öffnen), **In Bearbeitung**
+  nach dem ersten Öffnen oder bei Fortschritt, sonst **Ungelesen**. Cover zeigen
+  Favoritenstern, Fortschrittsbalken sowie Prozent und Datum der letzten
+  Nutzung. Sprache wird bei neuen Importen aus den EPUB-Metadaten gelesen und
+  bei älteren Büchern einmalig ohne Neuimport ergänzt; vorhandene Angaben haben
+  Vorrang. Ein vorhandenes Datum „Zuletzt gelesen“ gilt bei älteren Büchern als
+  frühere Öffnung, auch ohne Sprachmetadaten: solche Bücher starten als **In
+  Bearbeitung** statt **Ungelesen**. Nie geöffnete Bücher bleiben **Ungelesen**.
+  Fortschritt, Lesezeit, Wörter, Lesegeschwindigkeit und Abschluss werden für
+  früheres Lesen nicht geschätzt.
+- **Statistik:** Zeigt aktive Lesezeit, geschätzte Lesegeschwindigkeit in
+  Wörter/Min. und abgeschlossene Bücher. Gezählt wird nur, wenn das Fenster
+  aktiv ist und die Lesefläche frei ist, also nicht bei Dialogen, Menüs,
+  Einstellungen, Editor oder Bildzoom. Jede Eingabe hält die Zählung höchstens
+  120 Sekunden am Laufen; danach wird der bis zur Grenze liegende Teil noch
+  gezählt und dann gestoppt. Erst eine neue Eingabe startet sie wieder; die
+  Wörter des übersprungenen Abschnitts werden nicht nachgezählt. Pausiertes
+  Vorlesen ohne eigene Leseeingabe zählt nicht; wer in der Pause bewusst
+  weiterliest, bringt die Zählung wieder in Gang. Wörter zählen nur beim
+  Vorwärtslesen bis 500 Wörter pro Schritt; Sprünge (Suche, Inhalt,
+  Scrollbalken), Rückwärtslesen und Kapitelwechsel zählen nicht, und es wird
+  nicht ab Kapitelanfang neu aufsummiert. Die Geschwindigkeit ist ein gerundeter
+  Durchschnitt und erscheint erst ab einer Minute Lesezeit.
+- **Sichern und Wiederherstellen:** Vorher alle anderen Instanzen schließen und
+  freien Platz prüfen; die App prüft ihn nicht vorab. Eine Sicherung braucht im
+  Zielordner etwa den doppelten Platz des Profils, eine Wiederherstellung neben
+  dem Datenordner Platz für die entpackten Dateien und das bisherige Profil.
+  **⋯ → Bibliothek sichern** wählt einen Ordner und legt dort
+  `e-reader-backup-<PID>-<…>.zip` an; während laufender Speicher- oder
+  Importvorgänge und bei schreibgeschütztem Datenordner ist beides gesperrt. Das
+  unverschlüsselte ZIP enthält nur `library.sqlite3` (Originale, bearbeitete
+  Fassungen, Metadaten und Cover als konsistenter Schnappschuss), `state.json`
+  (alle Einstellungen, Leseprofile, Lesepositionen, Lesezeichen, Stimmen,
+  Hörpositionen, Organisation, Sammlungen und Statistik) und – falls vorhanden –
+  `pronunciation.json` (eigene und bearbeitete Ausspracheregeln). Sprachmodelle
+  unter `tts\languages` und fremde Dateien sind nicht enthalten. Grenzen: ZIP
+  und `library.sqlite3` je 2 GiB, `state.json` und `pronunciation.json` je
+  16 MiB, höchstens 3 Einträge. Sicherungen außerhalb des Profilordners
+  aufbewahren, am besten auf einem anderen Laufwerk. **⋯ → Sicherung
+  wiederherstellen** geht nur vom Regal (offenes Buch vorher schließen), wählt
+  das ZIP und fragt nach Bestätigung; das aktuelle Profil wird vollständig
+  durch die Sicherung ersetzt. Vorher wird alles geprüft; danach wandern die
+  bisherigen Profildateien als `e-reader-previous-<…>` neben den Datenordner,
+  fremde Dateien und `tts` bleiben unangetastet. Enthält die Sicherung kein
+  Wörterbuch, wird das bisherige in den vorherigen Ordner verschoben.
+  **Manuelle Rückkehr:** `e-reader-previous-<…>` enthält erst nach erfolgreicher
+  Wiederherstellung das Vorprofil. Dann die App schließen, `library.sqlite3`,
+  `state.json` und gegebenenfalls `pronunciation.json` aus
+  `e-reader-previous-<…>` in den Datenordner zurückkopieren und neu starten; den
+  vorherigen Ordner erst löschen, wenn alles stimmt. Meldet die App einen
+  unvollständigen Rücktausch, bleibt das Profil gesperrt und wird nicht mehr
+  automatisch beschrieben: zuerst den Datenordner, den genannten
+  `e-reader-previous-<…>`-Ordner und eventuelle `e-reader-restore-<…>`-Ordner
+  separat sichern und prüfen, nichts blind überschreiben oder zurückkopieren.
+- **Umziehen und Updates:** Schließe das Programm, dann kopiere den ganzen
+  Ordner. In `data\library.sqlite3` stecken die Bücher, in `data\state.json` die
+  Einstellungen und Lesepositionen sowie Lesezeichen, Stimme pro Buch,
+  Hörpositionen, Leseprofile (Schrift, Layout, Lesemodus, Buchfarben),
+  Organisation, Sammlungen und Statistik. Die Ausspracheregeln liegen separat
+  in `data\pronunciation.json`. Eigene Sprachmodelle und Stimmen unter
+  `tts\languages` sind nicht im ZIP enthalten und werden separat übernommen.
+  Für ein Update von 0.5.0–0.9.0 alle Instanzen schließen, den bisherigen
+  Programmordner samt `data`, `portable.flag` und `tts\languages` getrennt
+  sichern und anschließend `data` in den neuen Programmordner kopieren. Behalte
+  `portable.flag` neben der EXE. Ohne diese Datei wird `%APPDATA%\e-reader`
+  verwendet. Ältere Fassungen haben kein Sicherungsmenü; für die
+  Wiederherstellung in 0.10.0 darf ein ZIP nur `library.sqlite3`, `state.json`
+  und gegebenenfalls `pronunciation.json` enthalten. Bei der Rückkehr zu
+  0.5.0–0.9.0 deren EXE mit dem gesicherten Profil starten; ältere Fassungen
+  kennen die neuen Angaben in `state.json` nicht und können Favoriten,
+  Organisation, Sammlungen und Statistik beim Speichern verlieren. Vorher das
+  0.10-Profil sichern; `pronunciation.json` und Modelle bleiben unberührt.
+  Sichere den Ordner regelmäßig; die Daten liegen unverschlüsselt vor.
 
 ## English
 
@@ -187,6 +263,84 @@ tooltip and Go to show the full chapter and book details also on narrow
 windows. New shortcuts can be changed under Settings →
 Keyboard shortcuts. Speech models and voices are not included in the ZIP;
 `pronunciation.json` stays separate in `data`.
+
+**Library:** In the shelf header **⋯** (**More actions**) opens a menu with
+**Statistics**, **Back up library** and **Restore backup**. Right-click a book →
+**Book details** shows the **Organization** section with **Favorite**, **Genre**,
+**Series** and **Volume** (0 = unnumbered), **Language**, **Tags (comma
+separated)** and **Collections** (check known ones or use **New collection** +
+**Add**); **Save organization** stores them while progress and dates stay
+unchanged. Above the list you can filter by **Author**, **Language**, **Status**
+(**Unread**, **In progress**, **Read**), **Collection** and **Favorites**;
+search also covers series, genre, tags and collections, and sorting adds
+**Series** (volumes numerically) and **Last read**. Status follows progress:
+**Read** from 99.5 % (stays Read after reopening), **In progress** after the
+first open or with progress, otherwise **Unread**. Covers show a favorite star,
+a progress bar, and percentage and last-read date. New imports take the book
+language from EPUB metadata; older books get it once without re-import, existing
+entries win. For older books a stored last-read date counts as an earlier open,
+even without language metadata: such books start as **In progress** instead of
+**Unread**. Books never opened stay **Unread**. Progress, reading time, words,
+reading speed and completion are not estimated for earlier reading.
+
+**Statistics:** Shows active reading time, estimated reading speed in
+words/min and finished books. Counting runs only while the window is active and
+the reading area is unobstructed, so not with dialogs, menus, settings, editor
+or image zoom. Each input keeps counting running for at most 120 seconds; after
+that the part up to the limit is still counted and then counting stops. Only new
+input starts it again, and the words of the skipped section are not counted
+afterwards. Paused read-aloud without your own reading input does not count;
+deliberately reading on during the pause gets counting going again. Words count
+only when reading forward, up to 500 words per step; jumps (search, contents,
+scroll bar), reading backwards and chapter changes do not count, and words are
+not re-counted from the chapter start. Speed is a rounded average and appears
+only after one minute of reading time.
+
+**Backup and restore:** Close all other instances first and check free space;
+the app does not check free space in advance. A backup needs about twice the
+profile size in the target folder; a restore needs room next to the data folder
+for the extracted files and the previous profile. **⋯ → Back up library** lets
+you pick a folder and writes `e-reader-backup-<PID>-<…>.zip` there; both actions
+are blocked while saving or importing runs or if the data folder is read-only.
+The unencrypted ZIP contains only `library.sqlite3` (originals, edited editions,
+metadata and covers as a consistent snapshot), `state.json` (all preferences,
+reading profiles, reading positions, bookmarks, voices, listening positions,
+organization, collections and statistics) and, if present,
+`pronunciation.json` (own and edited pronunciation rules). Speech models under
+`tts\languages` and foreign files are not included. Limits: ZIP and
+`library.sqlite3` 2 GiB each, `state.json` and `pronunciation.json` 16 MiB each,
+at most 3 entries. Keep backups outside the profile folder, ideally on another
+drive. **⋯ → Restore backup** works only from the shelf (close any open book),
+asks you to pick the ZIP and confirm; the current profile is fully replaced by
+the backup. Everything is validated first; the previous profile files are then
+moved to `e-reader-previous-<…>` next to the data folder, while foreign files
+and `tts` stay untouched. If the backup has no dictionary, the previous one is
+moved to that previous folder. `e-reader-previous-<…>` holds the previous
+profile only after a successful restore. **Manual return:** then close the app,
+copy `library.sqlite3`, `state.json` and, if present, `pronunciation.json` from
+`e-reader-previous-<…>` back into the data folder and restart; delete the
+previous folder only once everything is correct. If the app reports an
+incomplete rollback, the profile stays locked and is no longer written
+automatically: first back up and inspect all affected folders separately (data
+folder, the named `e-reader-previous-<…>`, any `e-reader-restore-<…>`), and
+never overwrite or copy back blindly.
+
+**Moving and updates:** Close the app, then copy the whole folder. In
+`data\library.sqlite3` are the books; `data\state.json` holds settings, reading
+positions, bookmarks, book voices, listening positions, reading profiles (font,
+layout, reading mode, book colours), organization, collections and statistics.
+Pronunciation rules are separate in `data\pronunciation.json`. Models and voices
+under `tts\languages` are not in the ZIP and are transferred separately. To
+update from 0.5.0–0.9.0, close all instances, back up the old program folder
+including `data`, `portable.flag` and `tts\languages` separately, then copy
+`data` into the new program folder. Keep `portable.flag` next to the EXE;
+without it `%APPDATA%\e-reader` is used. Older versions have no backup menu; a
+ZIP for restoring in 0.10.0 must contain only `library.sqlite3`, `state.json`
+and, if present, `pronunciation.json`. To return to 0.5.0–0.9.0, start their
+EXE with the saved profile; older versions do not know the new `state.json`
+fields and may drop favorites, organization, collections and statistics when
+saving. Back up the 0.10 profile first; `pronunciation.json` and models stay
+untouched. Back up regularly; data is stored unencrypted.
 
 ## Français
 
@@ -276,6 +430,96 @@ fenêtre étroite. Les nouveaux raccourcis se modifient sous Réglages → Racco
 clavier. Les modèles vocaux et les voix ne sont pas inclus dans le ZIP ;
 `pronunciation.json` reste séparé dans `data`.
 
+**Bibliothèque :** Dans l’en-tête, **⋯** (**Plus d'actions**) ouvre un menu avec
+**Statistiques**, **Sauvegarder la bibliothèque** et **Restaurer une
+sauvegarde**. Clic droit sur un livre → **Détails du livre** montre la section
+**Organisation** avec **Favori**, **Genre**, **Série** et **Tome** (0 = sans
+numéro), **Langue**, **Mots-clés (séparés par des virgules)** et **Collections**
+(cocher les collections connues ou **Nouvelle collection** + **Ajouter**) ;
+**Enregistrer l'organisation** les sauvegarde sans changer la progression ni
+les dates. Au-dessus de la liste, filtrez par **Auteur**, **Langue**, **Statut**
+(**Non lu**, **En cours**, **Lu**), **Collection** et **Favoris** ; la recherche
+couvre aussi série, genre, mots-clés et collections, et le tri ajoute **Série**
+(tomes numériques) et **Dernière lecture**. Le statut suit la progression :
+**Lu** à partir de 99,5 % (reste Lu après réouverture), **En cours** après la
+première ouverture ou avec progression, sinon **Non lu**. Les couvertures
+affichent une étoile de favori, une barre de progression, le pourcentage et la
+date de dernière lecture. Les nouveaux imports lisent la langue depuis les
+métadonnées EPUB ; les livres plus anciens la reçoivent une fois sans
+réimportation, une valeur existante reste prioritaire. Pour les livres plus
+anciens, une date « Dernière lecture » enregistrée vaut ouverture antérieure,
+même sans métadonnées de langue : ces livres démarrent **En cours** au lieu de
+**Non lu**. Les livres jamais ouverts restent **Non lu**. La progression, le
+temps de lecture, les mots, la vitesse et la fin ne sont pas estimés pour une
+lecture antérieure.
+
+**Statistiques :** Affiche le temps de lecture actif, la vitesse de lecture
+estimée en mots/min et les livres terminés. Le comptage ne tourne que si la
+fenêtre est active et la zone de lecture dégagée, donc pas avec des dialogues,
+menus, réglages, l’éditeur ou le zoom d’image. Chaque saisie maintient le
+comptage au plus 120 secondes ; ensuite la part jusqu’à la limite est encore
+comptée, puis le comptage s’arrête. Seule une nouvelle saisie le relance, et les
+mots du passage sauté ne sont pas rattrapés. La lecture à voix haute en pause
+sans votre propre lecture ne compte pas ; si vous continuez consciemment à lire
+pendant la pause, le comptage repart. Les mots ne comptent qu’en lisant vers
+l’avant, jusqu’à 500 mots par pas ; les sauts (recherche, sommaire, barre de
+défilement), la lecture en arrière et les changements de chapitre ne comptent
+pas, et rien n’est recompté depuis le début du chapitre. La vitesse est une
+moyenne arrondie et n’apparaît qu’à partir d’une minute de lecture.
+
+**Sauvegarde et restauration :** Fermez d’abord toutes les autres instances et
+vérifiez l’espace libre ; l’application ne le vérifie pas à l’avance. Une
+sauvegarde demande environ le double de la taille du profil dans le dossier
+choisi ; une restauration demande de la place à côté du dossier de données pour
+les fichiers extraits et l’ancien profil. **⋯ → Sauvegarder la bibliothèque**
+choisit un dossier et y écrit `e-reader-backup-<PID>-<…>.zip` ; les deux actions
+sont bloquées pendant un enregistrement ou un import et si le dossier de données
+est en lecture seule. Le ZIP non chiffré contient uniquement `library.sqlite3`
+(originaux, versions modifiées, métadonnées et couvertures comme instantané
+cohérent), `state.json` (tous les réglages, profils de lecture, positions de
+lecture, signets, voix, positions d’écoute, organisation, collections et
+statistiques) et, s’il existe, `pronunciation.json` (règles de prononciation
+propres et modifiées). Les modèles vocaux sous `tts\languages` et les fichiers
+étrangers ne sont pas inclus. Limites : ZIP et `library.sqlite3` 2 Gio chacun,
+`state.json` et `pronunciation.json` 16 Mio chacun, 3 entrées au maximum.
+Conservez les sauvegardes hors du dossier de profil, idéalement sur un autre
+disque. **⋯ → Restaurer une sauvegarde** n’est possible que depuis la
+bibliothèque (fermer tout livre ouvert), choisit le ZIP et demande confirmation ;
+le profil actuel est entièrement remplacé par la sauvegarde. Tout est validé
+d’abord ; les anciens fichiers de profil sont ensuite déplacés dans
+`e-reader-previous-<…>` à côté du dossier de données, les fichiers étrangers et
+`tts` restant intacts. Si la sauvegarde ne contient pas de dictionnaire,
+l’ancien est déplacé dans ce dossier précédent. `e-reader-previous-<…>` ne
+contient le profil précédent qu’après une restauration réussie. **Retour
+manuel :** fermez alors l’application, recopiez `library.sqlite3`, `state.json`
+et, s’il existe, `pronunciation.json` depuis `e-reader-previous-<…>` dans le
+dossier de données et redémarrez ; ne supprimez le dossier précédent qu’après
+vérification. Si l’application signale un retour arrière incomplet, le profil
+reste verrouillé et n’est plus écrit automatiquement : sauvegardez et vérifiez
+d’abord séparément tous les dossiers concernés (dossier de données,
+`e-reader-previous-<…>` cité, éventuels `e-reader-restore-<…>`), sans rien
+écraser ni recopier à l’aveugle.
+
+**Déplacement et mises à jour :** Fermez l’application, puis copiez tout le
+dossier. `data\library.sqlite3` contient les livres ; `data\state.json`
+contient les réglages, positions de lecture, signets, voix par livre, positions
+d’écoute, profils de lecture (police, mise en page, mode de lecture, couleurs
+du livre), organisation, collections et statistiques. Les règles de
+prononciation sont séparées dans `data\pronunciation.json`. Les modèles et voix
+sous `tts\languages` ne sont pas dans le ZIP et se copient à part. Pour une
+mise à jour depuis 0.5.0–0.9.0, fermez toutes les instances, sauvegardez à part
+l’ancien dossier du programme avec `data`, `portable.flag` et
+`tts\languages`, puis copiez `data` dans le nouveau dossier du programme. Gardez
+`portable.flag` près de l’EXE ; sans lui, `%APPDATA%\e-reader` est utilisé. Les
+anciennes versions n’ont pas de menu de sauvegarde ; un ZIP à restaurer dans
+0.10.0 ne doit contenir que `library.sqlite3`, `state.json` et, s’il existe,
+`pronunciation.json`. Pour revenir à 0.5.0–0.9.0, lancez leur EXE avec le profil
+sauvegardé ; les anciennes versions ne connaissent pas les nouveaux champs de
+`state.json` et peuvent perdre favoris, organisation, collections et
+statistiques lors de l’enregistrement. Sauvegardez d’abord le profil 0.10 ;
+`pronunciation.json` et les modèles restent intacts. Sauvegardez régulièrement ;
+les données sont stockées sans chiffrement.
+
 ## Español
 
 Ctrl+F abre la búsqueda, F3 y Mayús+F3 recorren los resultados. Ctrl+B añade
@@ -362,6 +606,92 @@ herramientas y el diálogo Ir a muestran los datos completos de capítulo y
 libro también en ventanas estrechas. Los nuevos atajos se cambian en Ajustes →
 Atajos de teclado. Los modelos de voz y las voces no se incluyen en el ZIP;
 `pronunciation.json` sigue aparte en `data`.
+
+**Biblioteca:** En la cabecera del estante, **⋯** (**Más acciones**) abre un menú
+con **Estadísticas**, **Crear copia de seguridad** y **Restaurar copia de
+seguridad**. Clic derecho en un libro → **Detalles del libro** muestra la sección
+**Organización** con **Favorito**, **Género**, **Serie** y **Tomo** (0 = sin
+número), **Idioma**, **Etiquetas (separadas por comas)** y **Colecciones**
+(marca las conocidas o usa **Nueva colección** + **Añadir**); **Guardar
+organización** las guarda sin cambiar el progreso ni las fechas. Encima de la
+lista puedes filtrar por **Autor**, **Idioma**, **Estado** (**Sin leer**, **En
+curso**, **Leído**), **Colección** y **Favoritos**; la búsqueda incluye también
+serie, género, etiquetas y colecciones, y el orden añade **Serie** (tomos
+numéricos) y **Última lectura**. El estado sigue el progreso: **Leído** desde el
+99,5 % (sigue Leído tras reabrirlo), **En curso** tras la primera apertura o con
+progreso, si no **Sin leer**. Las portadas muestran estrella de favorito, barra
+de progreso y porcentaje y fecha de última lectura. Las importaciones nuevas
+leen el idioma de los metadatos EPUB; los libros antiguos lo reciben una vez sin
+reimportar, y un valor existente tiene prioridad. En libros antiguos, una fecha
+de última lectura guardada cuenta como apertura anterior, incluso sin metadatos
+de idioma: esos libros empiezan como **En curso** en lugar de **Sin leer**. Los
+libros nunca abiertos siguen **Sin leer**. El progreso, el tiempo de lectura,
+las palabras, la velocidad y la finalización no se estiman para lecturas
+anteriores.
+
+**Estadísticas:** Muestra tiempo de lectura activo, velocidad de lectura
+estimada en palabras/min y libros terminados. Solo cuenta si la ventana está
+activa y la zona de lectura está libre, es decir, no con diálogos, menús,
+ajustes, editor ni zoom de imagen. Cada entrada mantiene el recuento como máximo
+120 segundos; después se cuenta aún la parte hasta el límite y luego se detiene.
+Solo una nueva entrada lo vuelve a iniciar, y las palabras del tramo saltado no
+se recuperan. La lectura en voz alta en pausa sin tu propia lectura no cuenta;
+si sigues leyendo a propósito durante la pausa, el recuento vuelve a funcionar.
+Las palabras solo cuentan al leer hacia delante, hasta 500 palabras por paso;
+los saltos (búsqueda, índice, barra de desplazamiento), leer hacia atrás y los
+cambios de capítulo no cuentan, y no se vuelve a sumar desde el principio del
+capítulo. La velocidad es una media redondeada y aparece solo a partir de un
+minuto de lectura.
+
+**Copia de seguridad y restauración:** Cierra antes todas las demás instancias y
+comprueba el espacio libre; la app no lo comprueba de antemano. Una copia
+necesita en la carpeta de destino aproximadamente el doble del tamaño del
+perfil; una restauración necesita junto a la carpeta de datos espacio para los
+archivos extraídos y el perfil anterior. **⋯ → Crear copia de seguridad** elige
+una carpeta y escribe allí `e-reader-backup-<PID>-<…>.zip`; ambas acciones se
+bloquean mientras haya un guardado o importación en curso o si la carpeta de
+datos es de solo lectura. El ZIP sin cifrar contiene solo `library.sqlite3`
+(originales, versiones editadas, metadatos y portadas como instantánea
+coherente), `state.json` (todos los ajustes, perfiles de lectura, posiciones de
+lectura, marcadores, voces, posiciones de escucha, organización, colecciones y
+estadísticas) y, si existe, `pronunciation.json` (reglas de pronunciación
+propias y editadas). Los modelos de voz en `tts\languages` y los archivos ajenos
+no se incluyen. Límites: ZIP y `library.sqlite3` 2 GiB cada uno, `state.json` y
+`pronunciation.json` 16 MiB cada uno, como máximo 3 entradas. Conserva las
+copias fuera de la carpeta de perfil, preferiblemente en otro disco. **⋯ →
+Restaurar copia de seguridad** solo funciona desde el estante (cierra antes
+cualquier libro abierto), pide el ZIP y confirmación; el perfil actual se
+sustituye por completo por la copia. Primero se valida todo; después los
+archivos de perfil anteriores pasan a `e-reader-previous-<…>` junto a la carpeta
+de datos, y los archivos ajenos y `tts` quedan intactos. Si la copia no incluye
+diccionario, el anterior se mueve a esa carpeta previa.
+`e-reader-previous-<…>` contiene el perfil anterior solo tras una restauración
+correcta. **Vuelta manual:** cierra entonces la app, copia `library.sqlite3`,
+`state.json` y, si existe, `pronunciation.json` desde `e-reader-previous-<…>` de
+vuelta a la carpeta de datos y reinicia; borra la carpeta anterior solo cuando
+todo esté correcto. Si la app avisa de un retorno incompleto, el perfil queda
+bloqueado y ya no se escribe automáticamente: primero guarda y revisa por
+separado todas las carpetas afectadas (carpeta de datos, la
+`e-reader-previous-<…>` indicada y posibles `e-reader-restore-<…>`), sin
+sobrescribir ni copiar a ciegas.
+
+**Mover y actualizar:** Cierra la app y copia toda la carpeta. En
+`data\library.sqlite3` están los libros; `data\state.json` guarda ajustes,
+posiciones de lectura, marcadores, voz por libro, posiciones de escucha,
+perfiles de lectura (fuente, diseño, modo de lectura, colores del libro),
+organización, colecciones y estadísticas. Las reglas de pronunciación están
+aparte en `data\pronunciation.json`. Los modelos y voces en `tts\languages` no
+están en el ZIP y se copian por separado. Para actualizar desde 0.5.0–0.9.0,
+cierra todas las instancias, guarda aparte la carpeta anterior del programa con
+`data`, `portable.flag` y `tts\languages`, y copia `data` a la nueva carpeta del
+programa. Conserva `portable.flag` junto al EXE; sin él se usa
+`%APPDATA%\e-reader`. Las versiones anteriores no tienen menú de copia; un ZIP
+para restaurar en 0.10.0 debe contener solo `library.sqlite3`, `state.json` y,
+si existe, `pronunciation.json`. Para volver a 0.5.0–0.9.0, inicia su EXE con el
+perfil guardado; las versiones anteriores no conocen los campos nuevos de
+`state.json` y pueden perder favoritos, organización, colecciones y estadísticas
+al guardar. Guarda antes el perfil 0.10; `pronunciation.json` y los modelos
+quedan intactos. Guarda copias con regularidad; los datos no están cifrados.
 
 **Backup / Sauvegarde / Copia de seguridad:** Close the app / Fermez
 l’application / Cierra la aplicación → copy / copiez / copia `data\`
