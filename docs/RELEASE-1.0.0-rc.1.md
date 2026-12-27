@@ -21,9 +21,11 @@ Bedienung bei echter hoher Windows-Skalierung.
   sichtbar.
 - **Oberfläche:** Auswahlrahmen wie bei „Inhalt“, mittiger Zurücksetzen-Knopf,
   zwei Spalten für Darstellung, Typografie und Ausspracheeinträge bei genügend
-  Platz. Das Regal zeigt ein Zahnrad und eigene Knöpfe für Statistik und
-  Sicherungen. Suche, Sortierung und Filter stehen auf breiten Fenstern in
-  einer Zeile. Autorennamen lassen sich über die Suche finden; der separate
+  Platz. Die Boxen in den Einstellungen sind zeilenweise ausgerichtet,
+  auch wenn lange Beschriftungen bei den Tastenkürzeln umbrechen. Das Regal
+  zeigt ein Zahnrad und eigene Knöpfe für Statistik und Sicherungen. Suche,
+  Sortierung und Filter stehen in breiten Fenstern in einer Zeile.
+  Autorennamen lassen sich über die Suche finden; der separate
   Autorfilter und die Autorensortierung entfallen.
 - **Am Kapitelende stoppen:** Das Zeitmenü des Einschlaftimers bietet
   zusätzlich **Am Kapitelende stoppen** anstelle einer Minutenwahl. Die aktive

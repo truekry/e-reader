@@ -20,6 +20,7 @@ use super::widgets::{button_surface, restore_popup_focus, with_alpha, wrapped_la
 use super::{Chrome, ChromeState, HexField};
 
 const SWATCH_HEIGHT: f32 = 104.0;
+const PANEL_GAP: f32 = 16.0;
 
 /// Settings categories shown in the navigation bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -162,18 +163,78 @@ pub(super) fn column(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// Refined bordered panel that fills the available width.
-pub(super) fn panel<R>(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn panel_frame(palette: &Palette) -> Frame {
     Frame::new()
         .fill(palette.panel)
         .stroke(Stroke::new(1.0, palette.border))
         .corner_radius(12)
         .inner_margin(Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            add(ui)
-        })
-        .inner
+}
+
+pub(super) fn panel(ui: &mut Ui, palette: &Palette, add: impl FnOnce(&mut Ui)) {
+    panel_frame(palette).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        add(ui);
+    });
+}
+
+pub(super) fn panel_gap(ui: &mut Ui) {
+    ui.add_space(PANEL_GAP - ui.spacing().item_spacing.y);
+}
+
+pub(super) fn panel_pair(ui: &mut Ui, frame: Frame, add: impl FnOnce(&mut Ui, &mut Ui)) {
+    let spacing = ui.spacing().item_spacing;
+    ui.spacing_mut().item_spacing.x = PANEL_GAP;
+    ui.columns_const(|[left, right]| {
+        let mut a = frame.begin(left);
+        let mut b = frame.begin(right);
+        for content in [&mut a.content_ui, &mut b.content_ui] {
+            content.spacing_mut().item_spacing = spacing;
+            content.set_min_width(content.available_width());
+        }
+        add(&mut a.content_ui, &mut b.content_ui);
+        // Wait for both contents before painting, so wrapping changes the entire row.
+        let bottom = a
+            .content_ui
+            .min_rect()
+            .bottom()
+            .max(b.content_ui.min_rect().bottom());
+        for content in [&mut a.content_ui, &mut b.content_ui] {
+            content.expand_to_include_rect(content.min_rect().with_max_y(bottom));
+        }
+        a.end(left);
+        b.end(right);
+    });
+    ui.spacing_mut().item_spacing = spacing;
+}
+
+fn settings_grid(
+    ui: &mut Ui,
+    palette: &Palette,
+    top_left: impl FnOnce(&mut Ui),
+    bottom_left: impl FnOnce(&mut Ui),
+    top_right: impl FnOnce(&mut Ui),
+    bottom_right: impl FnOnce(&mut Ui),
+) {
+    if ui.available_width() >= 1200.0 {
+        panel_pair(ui, panel_frame(palette), |left, right| {
+            top_left(left);
+            top_right(right);
+        });
+        panel_gap(ui);
+        panel_pair(ui, panel_frame(palette), |left, right| {
+            bottom_left(left);
+            bottom_right(right);
+        });
+    } else {
+        panel(ui, palette, top_left);
+        panel_gap(ui);
+        panel(ui, palette, bottom_left);
+        panel_gap(ui);
+        panel(ui, palette, top_right);
+        panel_gap(ui);
+        panel(ui, palette, bottom_right);
+    }
 }
 
 pub(super) fn panel_title(ui: &mut Ui, text: &str, palette: &Palette) {
@@ -480,24 +541,6 @@ pub(crate) fn show_settings_page(
 // Appearance: theme, language and highlight colour
 // ---------------------------------------------------------------------------
 
-fn settings_columns(
-    ui: &mut Ui,
-    prefs: &mut Preferences,
-    left: impl FnOnce(&mut Ui, &mut Preferences),
-    right: impl FnOnce(&mut Ui, &mut Preferences),
-) {
-    if ui.available_width() >= 1200.0 {
-        ui.columns(2, |cols| {
-            left(&mut cols[0], prefs);
-            right(&mut cols[1], prefs);
-        });
-    } else {
-        left(ui, prefs);
-        ui.add_space(12.0);
-        right(ui, prefs);
-    }
-}
-
 fn appearance_controls(
     ui: &mut Ui,
     prefs: &mut Preferences,
@@ -505,23 +548,19 @@ fn appearance_controls(
     palette: &Palette,
     chrome: &mut Chrome,
 ) {
-    settings_columns(
+    settings_grid(
         ui,
-        prefs,
-        |ui, prefs| {
-            panel(ui, palette, |ui| {
-                panel_title(ui, &i18n.tr("settings.language"), palette);
-                language_choices(ui, &mut prefs.language, i18n, palette);
-            });
-            ui.add_space(12.0);
-            panel(ui, palette, |ui| {
-                panel_title(ui, &i18n.tr("settings.theme"), palette);
-                theme_swatches(ui, &mut prefs.theme, i18n, palette);
-            });
+        palette,
+        |ui| {
+            panel_title(ui, &i18n.tr("settings.language"), palette);
+            language_choices(ui, &mut prefs.language, i18n, palette);
         },
-        |ui, prefs| {
-            highlight_panel(ui, &mut prefs.highlight_rgb, i18n, palette, chrome);
-            ui.add_space(12.0);
+        |ui| {
+            panel_title(ui, &i18n.tr("settings.theme"), palette);
+            theme_swatches(ui, &mut prefs.theme, i18n, palette);
+        },
+        |ui| highlight_panel(ui, &mut prefs.highlight_rgb, i18n, palette, chrome),
+        |ui| {
             reader_colors_panel(
                 ui,
                 &mut prefs.reader_bg_rgb,
@@ -542,62 +581,60 @@ fn reader_colors_panel(
     i18n: &I18n,
     palette: &Palette,
 ) {
-    panel(ui, palette, |ui| {
-        panel_title(ui, &i18n.tr("settings.reader_colors"), palette);
-        wrapped_label(
-            ui,
-            &i18n.tr("settings.reader_colors_hint"),
-            palette.muted,
-            false,
-        );
-        ui.add_space(4.0);
-        let default_bg = [palette.bg.r(), palette.bg.g(), palette.bg.b()];
-        let default_text = [palette.text.r(), palette.text.g(), palette.text.b()];
-        reader_color_row(
-            ui,
-            palette,
-            i18n,
-            "settings.reader_bg_default",
-            &i18n.tr("settings.reader_bg"),
-            reader_bg_rgb,
-            default_bg,
-        );
-        reader_color_row(
-            ui,
-            palette,
-            i18n,
-            "settings.reader_text_default",
-            &i18n.tr("settings.reader_text"),
-            reader_text_rgb,
-            default_text,
-        );
-        ui.add_space(6.0);
-        ui.add(
-            Label::new(
-                RichText::new(i18n.tr("settings.highlight_preview"))
-                    .size(13.0)
-                    .color(palette.muted),
-            )
-            .selectable(false),
-        );
-        let preview = palette.with_reader_colors(*reader_bg_rgb, *reader_text_rgb);
-        Frame::new()
-            .fill(preview.bg)
-            .stroke(Stroke::new(1.0, preview.border))
-            .corner_radius(8)
-            .inner_margin(Margin::symmetric(10, 8))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.add(
-                    Label::new(
-                        RichText::new(i18n.tr("settings.highlight_preview_sentence"))
-                            .size(17.0)
-                            .color(preview.text),
-                    )
-                    .selectable(false),
-                );
-            });
-    });
+    panel_title(ui, &i18n.tr("settings.reader_colors"), palette);
+    wrapped_label(
+        ui,
+        &i18n.tr("settings.reader_colors_hint"),
+        palette.muted,
+        false,
+    );
+    ui.add_space(4.0);
+    let default_bg = [palette.bg.r(), palette.bg.g(), palette.bg.b()];
+    let default_text = [palette.text.r(), palette.text.g(), palette.text.b()];
+    reader_color_row(
+        ui,
+        palette,
+        i18n,
+        "settings.reader_bg_default",
+        &i18n.tr("settings.reader_bg"),
+        reader_bg_rgb,
+        default_bg,
+    );
+    reader_color_row(
+        ui,
+        palette,
+        i18n,
+        "settings.reader_text_default",
+        &i18n.tr("settings.reader_text"),
+        reader_text_rgb,
+        default_text,
+    );
+    ui.add_space(6.0);
+    ui.add(
+        Label::new(
+            RichText::new(i18n.tr("settings.highlight_preview"))
+                .size(13.0)
+                .color(palette.muted),
+        )
+        .selectable(false),
+    );
+    let preview = palette.with_reader_colors(*reader_bg_rgb, *reader_text_rgb);
+    Frame::new()
+        .fill(preview.bg)
+        .stroke(Stroke::new(1.0, preview.border))
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.add(
+                Label::new(
+                    RichText::new(i18n.tr("settings.highlight_preview_sentence"))
+                        .size(17.0)
+                        .color(preview.text),
+                )
+                .selectable(false),
+            );
+        });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -650,124 +687,122 @@ fn highlight_panel(
         edit.text = hex_text(*highlight_rgb);
         edit.value = *highlight_rgb;
     }
-    panel(ui, palette, |ui| {
-        panel_title(ui, &i18n.tr("settings.highlight"), palette);
-        wrapped_label(
-            ui,
-            &i18n.tr("settings.highlight_hint"),
-            palette.muted,
-            false,
+    panel_title(ui, &i18n.tr("settings.highlight"), palette);
+    wrapped_label(
+        ui,
+        &i18n.tr("settings.highlight_hint"),
+        palette.muted,
+        false,
+    );
+    ui.add_space(4.0);
+    let default_rgb = [palette.accent.r(), palette.accent.g(), palette.accent.b()];
+    let default_label = i18n.tr("settings.highlight_default");
+    let picker_label = i18n.tr("settings.highlight_picker");
+    let hex_label_text = i18n.tr("settings.highlight_hex");
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        if choice_button(ui, palette, &default_label, highlight_rgb.is_none()) {
+            *highlight_rgb = None;
+            edit.text.clear();
+            edit.value = None;
+        }
+        let mut rgb = highlight_rgb.unwrap_or(default_rgb);
+        let picker = ui.color_edit_button_srgb(&mut rgb);
+        restore_popup_focus(
+            ui.ctx(),
+            picker.id,
+            egui::Popup::is_id_open(ui.ctx(), picker.id.with("popup")),
         );
-        ui.add_space(4.0);
-        let default_rgb = [palette.accent.r(), palette.accent.g(), palette.accent.b()];
-        let default_label = i18n.tr("settings.highlight_default");
-        let picker_label = i18n.tr("settings.highlight_picker");
-        let hex_label_text = i18n.tr("settings.highlight_hex");
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-            if choice_button(ui, palette, &default_label, highlight_rgb.is_none()) {
+        picker.widget_info(|| WidgetInfo::labeled(Role::Button, true, picker_label.clone()));
+        let picker = picker.on_hover_text(&picker_label);
+        if picker.changed() {
+            *highlight_rgb = Some(rgb);
+            edit.text = format_hex_color(rgb);
+            edit.value = Some(rgb);
+        }
+        let hex_label = ui.label(&hex_label_text);
+        let before = edit.text.clone();
+        let hex_edit = ui.add(
+            TextEdit::singleline(&mut edit.text)
+                .desired_width(110.0)
+                .hint_text(format_hex_color(default_rgb)),
+        );
+        hex_edit.labelled_by(hex_label.id);
+        if edit.text != before {
+            if edit.text.trim().is_empty() {
                 *highlight_rgb = None;
-                edit.text.clear();
                 edit.value = None;
-            }
-            let mut rgb = highlight_rgb.unwrap_or(default_rgb);
-            let picker = ui.color_edit_button_srgb(&mut rgb);
-            restore_popup_focus(
-                ui.ctx(),
-                picker.id,
-                egui::Popup::is_id_open(ui.ctx(), picker.id.with("popup")),
-            );
-            picker.widget_info(|| WidgetInfo::labeled(Role::Button, true, picker_label.clone()));
-            let picker = picker.on_hover_text(&picker_label);
-            if picker.changed() {
+            } else if let Some(rgb) = parse_hex_color(&edit.text) {
                 *highlight_rgb = Some(rgb);
-                edit.text = format_hex_color(rgb);
                 edit.value = Some(rgb);
             }
-            let hex_label = ui.label(&hex_label_text);
-            let before = edit.text.clone();
-            let hex_edit = ui.add(
-                TextEdit::singleline(&mut edit.text)
-                    .desired_width(110.0)
-                    .hint_text(format_hex_color(default_rgb)),
-            );
-            hex_edit.labelled_by(hex_label.id);
-            if edit.text != before {
-                if edit.text.trim().is_empty() {
-                    *highlight_rgb = None;
-                    edit.value = None;
-                } else if let Some(rgb) = parse_hex_color(&edit.text) {
-                    *highlight_rgb = Some(rgb);
-                    edit.value = Some(rgb);
-                }
-            }
-        });
-        let invalid = !edit.text.trim().is_empty() && parse_hex_color(&edit.text).is_none();
-        if invalid {
-            wrapped_label(
-                ui,
-                &i18n.tr("settings.highlight_invalid"),
-                palette.error,
-                false,
-            );
         }
-        ui.add_space(6.0);
-        ui.add(
-            Label::new(
-                RichText::new(i18n.tr("settings.highlight_preview"))
-                    .size(13.0)
-                    .color(palette.muted),
-            )
-            .selectable(false),
+    });
+    let invalid = !edit.text.trim().is_empty() && parse_hex_color(&edit.text).is_none();
+    if invalid {
+        wrapped_label(
+            ui,
+            &i18n.tr("settings.highlight_invalid"),
+            palette.error,
+            false,
         );
-        let preview = Palette::for_preferences(palette.mode, *highlight_rgb);
+    }
+    ui.add_space(6.0);
+    ui.add(
+        Label::new(
+            RichText::new(i18n.tr("settings.highlight_preview"))
+                .size(13.0)
+                .color(palette.muted),
+        )
+        .selectable(false),
+    );
+    let preview = Palette::for_preferences(palette.mode, *highlight_rgb);
+    Frame::new()
+        .fill(preview.sentence)
+        .stroke(Stroke::new(1.0, preview.sentence_outline))
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.add(
+                Label::new(
+                    RichText::new(i18n.tr("settings.highlight_preview_sentence"))
+                        .size(17.0)
+                        .color(preview.text),
+                )
+                .selectable(false),
+            );
+        });
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
         Frame::new()
-            .fill(preview.sentence)
-            .stroke(Stroke::new(1.0, preview.sentence_outline))
-            .corner_radius(8)
-            .inner_margin(Margin::symmetric(10, 8))
+            .fill(preview.accent)
+            .corner_radius(6)
+            .inner_margin(Margin::symmetric(10, 5))
             .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
                 ui.add(
                     Label::new(
-                        RichText::new(i18n.tr("settings.highlight_preview_sentence"))
-                            .size(17.0)
+                        RichText::new(i18n.tr("settings.highlight_preview_button"))
+                            .color(preview.on_accent),
+                    )
+                    .selectable(false),
+                );
+            });
+        Frame::new()
+            .fill(preview.selection)
+            .stroke(Stroke::new(1.0, preview.accent))
+            .corner_radius(6)
+            .inner_margin(Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.add(
+                    Label::new(
+                        RichText::new(i18n.tr("settings.highlight_preview_selection"))
                             .color(preview.text),
                     )
                     .selectable(false),
                 );
             });
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-            Frame::new()
-                .fill(preview.accent)
-                .corner_radius(6)
-                .inner_margin(Margin::symmetric(10, 5))
-                .show(ui, |ui| {
-                    ui.add(
-                        Label::new(
-                            RichText::new(i18n.tr("settings.highlight_preview_button"))
-                                .color(preview.on_accent),
-                        )
-                        .selectable(false),
-                    );
-                });
-            Frame::new()
-                .fill(preview.selection)
-                .stroke(Stroke::new(1.0, preview.accent))
-                .corner_radius(6)
-                .inner_margin(Margin::symmetric(10, 5))
-                .show(ui, |ui| {
-                    ui.add(
-                        Label::new(
-                            RichText::new(i18n.tr("settings.highlight_preview_selection"))
-                                .color(preview.text),
-                        )
-                        .selectable(false),
-                    );
-                });
-        });
     });
 }
 
@@ -952,203 +987,196 @@ fn typography_controls(
     palette: &Palette,
     fonts: &[String],
 ) {
-    settings_columns(
+    settings_grid(
         ui,
-        prefs,
-        |ui, prefs| {
-            panel(ui, palette, |ui| {
-                panel_title(ui, &i18n.tr("settings.typography"), palette);
+        palette,
+        |ui| {
+            panel_title(ui, &i18n.tr("settings.typography"), palette);
 
-                let label = ui.label(i18n.tr("settings.reading_font"));
-                let serif = i18n.tr("settings.font.serif");
-                let selected = prefs
-                    .system_font
-                    .as_ref()
-                    .filter(|name| fonts.contains(name));
-                let font_combo = ComboBox::from_id_salt("reading-font")
-                    .width(ui.available_width().min(360.0))
-                    .selected_text(selected.unwrap_or(&serif))
-                    .show_ui(ui, |ui| {
+            // Match the two checkbox rows across from the font controls.
+            let label = ui
+                .horizontal(|ui| ui.label(i18n.tr("settings.reading_font")))
+                .inner;
+            let serif = i18n.tr("settings.font.serif");
+            let selected = prefs
+                .system_font
+                .as_ref()
+                .filter(|name| fonts.contains(name));
+            let font_combo = ComboBox::from_id_salt("reading-font")
+                .width(ui.available_width().min(360.0))
+                .selected_text(selected.unwrap_or(&serif))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(prefs.system_font.is_none(), &serif)
+                        .clicked()
+                    {
+                        prefs.system_font = None;
+                        prefs.reading_font = ReadingFont::Serif;
+                    }
+                    for name in fonts {
                         if ui
-                            .selectable_label(prefs.system_font.is_none(), &serif)
+                            .selectable_label(prefs.system_font.as_ref() == Some(name), name)
                             .clicked()
                         {
-                            prefs.system_font = None;
+                            prefs.system_font = Some(name.clone());
                             prefs.reading_font = ReadingFont::Serif;
-                        }
-                        for name in fonts {
-                            if ui
-                                .selectable_label(prefs.system_font.as_ref() == Some(name), name)
-                                .clicked()
-                            {
-                                prefs.system_font = Some(name.clone());
-                                prefs.reading_font = ReadingFont::Serif;
-                            }
-                        }
-                    });
-                restore_popup_focus(
-                    ui.ctx(),
-                    font_combo.response.id,
-                    ComboBox::is_open(ui.ctx(), font_combo.response.id),
-                );
-                font_combo.response.labelled_by(label.id);
-                ui.add_space(4.0);
-
-                // Font size, 12..=40 in whole points.
-                let font_label = ui.label(i18n.tr("settings.font_size"));
-                let mut font_px = prefs.font_size.round() as i32;
-                let resp = ui
-                    .add(
-                        Slider::new(&mut font_px, FONT_SIZE_MIN as i32..=FONT_SIZE_MAX as i32)
-                            .custom_formatter(|n, _| format_font_size(i18n, n))
-                            .custom_parser(parse_leading_number),
-                    )
-                    .labelled_by(font_label.id);
-                if resp.changed() {
-                    prefs.font_size = font_px as f32;
-                }
-
-                // Line height, 1.1..=2.0 in 0.05 steps.
-                let line_label = ui.label(i18n.tr("settings.line_height"));
-                let mut line_height = f64::from(prefs.line_height);
-                let resp = ui
-                    .add(
-                        Slider::new(
-                            &mut line_height,
-                            f64::from(LINE_HEIGHT_MIN)..=f64::from(LINE_HEIGHT_MAX),
-                        )
-                        .step_by(0.05)
-                        .custom_formatter(|n, _| format_line_height(i18n, n))
-                        .custom_parser(parse_leading_number),
-                    )
-                    .labelled_by(line_label.id);
-                if resp.changed() {
-                    prefs.line_height = (((line_height * 20.0).round() / 20.0) as f32)
-                        .clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX);
-                }
-            });
-
-            ui.add_space(12.0);
-            panel(ui, palette, |ui| {
-                panel_title(ui, &i18n.tr("settings.layout"), palette);
-
-                // Maximum column width, 400..=1000 in 10-point steps.
-                let column_label = ui.label(i18n.tr("settings.max_column_width"));
-                let mut column_width = prefs.max_column_width.round() as i32;
-                let resp = ui
-                    .add(
-                        Slider::new(
-                            &mut column_width,
-                            COLUMN_WIDTH_MIN as i32..=COLUMN_WIDTH_MAX as i32,
-                        )
-                        .step_by(10.0)
-                        .custom_formatter(|n, _| format_px(i18n, n))
-                        .custom_parser(parse_leading_number),
-                    )
-                    .labelled_by(column_label.id);
-                if resp.changed() {
-                    prefs.max_column_width = column_width as f32;
-                }
-
-                // Inner margin, 8..=64 in whole points.
-                let margin_label = ui.label(i18n.tr("settings.margin"));
-                let mut margin = prefs.margin.round() as i32;
-                let resp = ui
-                    .add(
-                        Slider::new(&mut margin, MARGIN_MIN as i32..=MARGIN_MAX as i32)
-                            .custom_formatter(|n, _| format_px(i18n, n))
-                            .custom_parser(parse_leading_number),
-                    )
-                    .labelled_by(margin_label.id);
-                if resp.changed() {
-                    prefs.margin = margin as f32;
-                }
-
-                let cover_label = ui.label(i18n.tr("settings.cover_width"));
-                let mut cover_width = prefs.cover_width.round() as i32;
-                let resp = ui
-                    .add(
-                        Slider::new(
-                            &mut cover_width,
-                            COVER_WIDTH_MIN as i32..=COVER_WIDTH_MAX as i32,
-                        )
-                        .custom_formatter(|n, _| format_px(i18n, n))
-                        .custom_parser(parse_leading_number),
-                    )
-                    .labelled_by(cover_label.id);
-                if resp.changed() {
-                    prefs.cover_width = cover_width as f32;
-                }
-            });
-        },
-        |ui, prefs| {
-            panel(ui, palette, |ui| {
-                panel_title(ui, &i18n.tr("settings.text_layout"), palette);
-                ui.checkbox(&mut prefs.justify, i18n.tr("settings.justify"));
-                ui.checkbox(&mut prefs.hyphenation, i18n.tr("settings.hyphenation"));
-
-                // Paragraph spacing, 0.5..=2.5 in 0.05 steps.
-                let spacing_label = ui.label(i18n.tr("settings.paragraph_spacing"));
-                let mut spacing = f64::from(prefs.paragraph_spacing);
-                let resp = ui
-                    .add(
-                        Slider::new(
-                            &mut spacing,
-                            f64::from(PARAGRAPH_SPACING_MIN)..=f64::from(PARAGRAPH_SPACING_MAX),
-                        )
-                        .step_by(0.05)
-                        .custom_formatter(|n, _| format_paragraph_spacing(i18n, n))
-                        .custom_parser(parse_leading_number),
-                    )
-                    .labelled_by(spacing_label.id);
-                if resp.changed() {
-                    prefs.paragraph_spacing = (((spacing * 20.0).round() / 20.0) as f32)
-                        .clamp(PARAGRAPH_SPACING_MIN, PARAGRAPH_SPACING_MAX);
-                }
-
-                // Extra letter spacing, 0.0..=4.0 in 0.1 steps.
-                let letter_label = ui.label(i18n.tr("settings.letter_spacing"));
-                let mut letter = f64::from(prefs.letter_spacing);
-                let resp = ui
-                    .add(
-                        Slider::new(
-                            &mut letter,
-                            f64::from(LETTER_SPACING_MIN)..=f64::from(LETTER_SPACING_MAX),
-                        )
-                        .step_by(0.1)
-                        .custom_formatter(|n, _| format_letter_spacing(i18n, n))
-                        .custom_parser(parse_leading_number),
-                    )
-                    .labelled_by(letter_label.id);
-                if resp.changed() {
-                    prefs.letter_spacing = (((letter * 10.0).round() / 10.0) as f32)
-                        .clamp(LETTER_SPACING_MIN, LETTER_SPACING_MAX);
-                }
-            });
-
-            ui.add_space(12.0);
-            panel(ui, palette, |ui| {
-                panel_title(ui, &i18n.tr("settings.reading_mode"), palette);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                    for (mode, key) in [
-                        (ReadingMode::Scroll, "settings.mode.scroll"),
-                        (ReadingMode::SinglePage, "settings.mode.single"),
-                        (ReadingMode::DoublePage, "settings.mode.double"),
-                    ] {
-                        let label = i18n.tr(key);
-                        if choice_button(ui, palette, &label, prefs.reading_mode == mode) {
-                            prefs.reading_mode = mode;
-                            if mode != ReadingMode::Scroll {
-                                prefs.auto_scroll = false;
-                            }
                         }
                     }
                 });
-                ui.add_space(6.0);
-                ui.checkbox(&mut prefs.auto_chapter, i18n.tr("settings.auto_chapter"));
-            });
+            restore_popup_focus(
+                ui.ctx(),
+                font_combo.response.id,
+                ComboBox::is_open(ui.ctx(), font_combo.response.id),
+            );
+            font_combo.response.labelled_by(label.id);
 
+            // Font size, 12..=40 in whole points.
+            let font_label = ui.label(i18n.tr("settings.font_size"));
+            let mut font_px = prefs.font_size.round() as i32;
+            let resp = ui
+                .add(
+                    Slider::new(&mut font_px, FONT_SIZE_MIN as i32..=FONT_SIZE_MAX as i32)
+                        .custom_formatter(|n, _| format_font_size(i18n, n))
+                        .custom_parser(parse_leading_number),
+                )
+                .labelled_by(font_label.id);
+            if resp.changed() {
+                prefs.font_size = font_px as f32;
+            }
+
+            // Line height, 1.1..=2.0 in 0.05 steps.
+            let line_label = ui.label(i18n.tr("settings.line_height"));
+            let mut line_height = f64::from(prefs.line_height);
+            let resp = ui
+                .add(
+                    Slider::new(
+                        &mut line_height,
+                        f64::from(LINE_HEIGHT_MIN)..=f64::from(LINE_HEIGHT_MAX),
+                    )
+                    .step_by(0.05)
+                    .custom_formatter(|n, _| format_line_height(i18n, n))
+                    .custom_parser(parse_leading_number),
+                )
+                .labelled_by(line_label.id);
+            if resp.changed() {
+                prefs.line_height = (((line_height * 20.0).round() / 20.0) as f32)
+                    .clamp(LINE_HEIGHT_MIN, LINE_HEIGHT_MAX);
+            }
+        },
+        |ui| {
+            panel_title(ui, &i18n.tr("settings.layout"), palette);
+
+            // Maximum column width, 400..=1000 in 10-point steps.
+            let column_label = ui.label(i18n.tr("settings.max_column_width"));
+            let mut column_width = prefs.max_column_width.round() as i32;
+            let resp = ui
+                .add(
+                    Slider::new(
+                        &mut column_width,
+                        COLUMN_WIDTH_MIN as i32..=COLUMN_WIDTH_MAX as i32,
+                    )
+                    .step_by(10.0)
+                    .custom_formatter(|n, _| format_px(i18n, n))
+                    .custom_parser(parse_leading_number),
+                )
+                .labelled_by(column_label.id);
+            if resp.changed() {
+                prefs.max_column_width = column_width as f32;
+            }
+
+            // Inner margin, 8..=64 in whole points.
+            let margin_label = ui.label(i18n.tr("settings.margin"));
+            let mut margin = prefs.margin.round() as i32;
+            let resp = ui
+                .add(
+                    Slider::new(&mut margin, MARGIN_MIN as i32..=MARGIN_MAX as i32)
+                        .custom_formatter(|n, _| format_px(i18n, n))
+                        .custom_parser(parse_leading_number),
+                )
+                .labelled_by(margin_label.id);
+            if resp.changed() {
+                prefs.margin = margin as f32;
+            }
+
+            let cover_label = ui.label(i18n.tr("settings.cover_width"));
+            let mut cover_width = prefs.cover_width.round() as i32;
+            let resp = ui
+                .add(
+                    Slider::new(
+                        &mut cover_width,
+                        COVER_WIDTH_MIN as i32..=COVER_WIDTH_MAX as i32,
+                    )
+                    .custom_formatter(|n, _| format_px(i18n, n))
+                    .custom_parser(parse_leading_number),
+                )
+                .labelled_by(cover_label.id);
+            if resp.changed() {
+                prefs.cover_width = cover_width as f32;
+            }
+        },
+        |ui| {
+            panel_title(ui, &i18n.tr("settings.text_layout"), palette);
+            ui.checkbox(&mut prefs.justify, i18n.tr("settings.justify"));
+            ui.checkbox(&mut prefs.hyphenation, i18n.tr("settings.hyphenation"));
+
+            // Paragraph spacing, 0.5..=2.5 in 0.05 steps.
+            let spacing_label = ui.label(i18n.tr("settings.paragraph_spacing"));
+            let mut spacing = f64::from(prefs.paragraph_spacing);
+            let resp = ui
+                .add(
+                    Slider::new(
+                        &mut spacing,
+                        f64::from(PARAGRAPH_SPACING_MIN)..=f64::from(PARAGRAPH_SPACING_MAX),
+                    )
+                    .step_by(0.05)
+                    .custom_formatter(|n, _| format_paragraph_spacing(i18n, n))
+                    .custom_parser(parse_leading_number),
+                )
+                .labelled_by(spacing_label.id);
+            if resp.changed() {
+                prefs.paragraph_spacing = (((spacing * 20.0).round() / 20.0) as f32)
+                    .clamp(PARAGRAPH_SPACING_MIN, PARAGRAPH_SPACING_MAX);
+            }
+
+            // Extra letter spacing, 0.0..=4.0 in 0.1 steps.
+            let letter_label = ui.label(i18n.tr("settings.letter_spacing"));
+            let mut letter = f64::from(prefs.letter_spacing);
+            let resp = ui
+                .add(
+                    Slider::new(
+                        &mut letter,
+                        f64::from(LETTER_SPACING_MIN)..=f64::from(LETTER_SPACING_MAX),
+                    )
+                    .step_by(0.1)
+                    .custom_formatter(|n, _| format_letter_spacing(i18n, n))
+                    .custom_parser(parse_leading_number),
+                )
+                .labelled_by(letter_label.id);
+            if resp.changed() {
+                prefs.letter_spacing = (((letter * 10.0).round() / 10.0) as f32)
+                    .clamp(LETTER_SPACING_MIN, LETTER_SPACING_MAX);
+            }
+        },
+        |ui| {
+            panel_title(ui, &i18n.tr("settings.reading_mode"), palette);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for (mode, key) in [
+                    (ReadingMode::Scroll, "settings.mode.scroll"),
+                    (ReadingMode::SinglePage, "settings.mode.single"),
+                    (ReadingMode::DoublePage, "settings.mode.double"),
+                ] {
+                    let label = i18n.tr(key);
+                    if choice_button(ui, palette, &label, prefs.reading_mode == mode) {
+                        prefs.reading_mode = mode;
+                        if mode != ReadingMode::Scroll {
+                            prefs.auto_scroll = false;
+                        }
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.checkbox(&mut prefs.auto_chapter, i18n.tr("settings.auto_chapter"));
             ui.add_space(4.0);
             wrapped_label(ui, &i18n.tr("settings.profile_hint"), palette.muted, false);
         },

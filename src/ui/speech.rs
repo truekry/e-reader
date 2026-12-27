@@ -7,7 +7,10 @@ use eframe::egui::{
     StrokeKind, TextEdit, Ui, WidgetInfo,
 };
 
-use super::settings::{column, format_auto_scroll_speed, panel, panel_title, parse_leading_number};
+use super::settings::{
+    column, format_auto_scroll_speed, panel, panel_frame, panel_gap, panel_pair, panel_title,
+    parse_leading_number,
+};
 use super::widgets::{nav_button, restore_popup_focus, with_alpha, wrapped_label, Icon};
 use super::Chrome;
 use crate::model::{
@@ -32,8 +35,6 @@ const RULE_WIDE_MIN: f32 = 680.0;
 const RULE_CARD_INSET: f32 = 22.0;
 /// Two dictionary columns only when both cards keep their wide single-row form.
 const DICTIONARY_TWO_COLUMN_MIN: f32 = 2.0 * (RULE_WIDE_MIN + RULE_CARD_INSET) + DICTIONARY_GAP;
-/// Egui memory key for the preview's natural content height.
-const PREVIEW_HEIGHT_KEY: &str = "speech-preview-natural-height";
 /// Maximum length of the preview test sentence in Unicode scalar values.
 const PREVIEW_TEST_MAX_CHARS: usize = 120;
 
@@ -77,50 +78,21 @@ pub(super) fn controls(
         *synced = speech.rules.clone();
     }
 
-    let stored_preview_height = ui
-        .data(|data| data.get_temp::<f32>(Id::unique(PREVIEW_HEIGHT_KEY)))
-        .unwrap_or(0.0);
     if ui.available_width() >= 860.0 {
-        let gap = 16.0;
-        let col_w = ((ui.available_width() - gap) * 0.5).max(120.0);
-        let mut voice_height = 0.0;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            column(ui, col_w, |ui| {
-                let natural = voice_panel(
-                    ui,
-                    prefs,
-                    i18n,
-                    palette,
-                    speech,
-                    speech_info_open,
-                    stored_preview_height,
-                );
-                voice_height = natural.max(stored_preview_height);
-            });
-            column(ui, col_w, |ui| {
-                let natural =
-                    preview_panel(ui, prefs, i18n, palette, speech, test, draft, voice_height);
-                ui.data_mut(|data| {
-                    data.insert_temp(Id::unique(PREVIEW_HEIGHT_KEY), natural);
-                });
-                if natural != stored_preview_height {
-                    ui.ctx().request_repaint();
-                }
-            });
+        panel_pair(ui, panel_frame(palette), |left, right| {
+            voice_panel(left, prefs, i18n, palette, speech, speech_info_open);
+            preview_panel(right, prefs, i18n, palette, speech, test, draft);
         });
     } else {
-        voice_panel(ui, prefs, i18n, palette, speech, speech_info_open, 0.0);
-        ui.add_space(12.0);
-        let natural = preview_panel(ui, prefs, i18n, palette, speech, test, draft, 0.0);
-        ui.data_mut(|data| {
-            data.insert_temp(Id::unique(PREVIEW_HEIGHT_KEY), natural);
+        panel(ui, palette, |ui| {
+            voice_panel(ui, prefs, i18n, palette, speech, speech_info_open);
         });
-        if natural != stored_preview_height {
-            ui.ctx().request_repaint();
-        }
+        panel_gap(ui);
+        panel(ui, palette, |ui| {
+            preview_panel(ui, prefs, i18n, palette, speech, test, draft);
+        });
     }
-    ui.add_space(12.0);
+    panel_gap(ui);
     dictionary_panel(ui, i18n, palette, draft, speech);
 
     if *speech_info_open {
@@ -438,24 +410,6 @@ fn pause_slider(ui: &mut Ui, label_text: &str, value: &mut u32) {
     .labelled_by(label.id);
 }
 
-/// Panel card that is at least `min_height` of content tall and reports its
-/// natural content height, so side-by-side cards can match the taller one.
-fn card<R>(
-    ui: &mut Ui,
-    palette: &Palette,
-    min_height: f32,
-    add: impl FnOnce(&mut Ui) -> R,
-) -> (R, f32) {
-    panel(ui, palette, |ui| {
-        ui.set_min_height(min_height);
-        ui.scope(|ui| {
-            let ret = add(ui);
-            (ret, ui.min_rect().height())
-        })
-        .inner
-    })
-}
-
 /// Top left: voice selection, rescan and pause options. The circled "i" in the
 /// title row opens the installation status popup.
 fn voice_panel(
@@ -465,191 +419,183 @@ fn voice_panel(
     palette: &Palette,
     speech: &mut SpeechUi,
     info_open: &mut bool,
-    min_height: f32,
-) -> f32 {
-    card(ui, palette, min_height, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let (bar, _) = ui.allocate_exact_size(vec2(3.5, 16.0), Sense::hover());
-            ui.painter().rect_filled(bar, 2.0, palette.accent);
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (bar, _) = ui.allocate_exact_size(vec2(3.5, 16.0), Sense::hover());
+        ui.painter().rect_filled(bar, 2.0, palette.accent);
+        ui.add(
+            Label::new(
+                RichText::new(i18n.tr("settings.read_aloud_voices"))
+                    .size(15.5)
+                    .strong()
+                    .color(palette.text),
+            )
+            .selectable(false),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if info_button(ui, palette, &i18n.tr("settings.voice_info")) {
+                *info_open = true;
+            }
+        });
+    });
+    ui.add_space(4.0);
+
+    let scanning = speech.scanning;
+    let ordered = ordered_voice_labels(i18n, &speech.catalog.voices);
+    let ids: Vec<String> = ordered
+        .iter()
+        .map(|(index, _)| speech.catalog.voices[*index].id.clone())
+        .collect();
+    let effective_voice = effective_voice_id(speech, prefs).map(str::to_owned);
+    let choose_label = i18n.tr("settings.read_aloud_choose");
+    let selected_text = effective_voice
+        .as_deref()
+        .and_then(|id| {
+            ids.iter()
+                .position(|known| known == id)
+                .map(|index| ordered[index].1.clone())
+        })
+        .unwrap_or_else(|| choose_label.clone());
+    let combo_width = ui.available_width().clamp(140.0, 420.0);
+    let mut picked: Option<String> = None;
+    let has_choices = !speech.catalog.voices.is_empty() && !scanning;
+    let combo = ui
+        .add_enabled_ui(has_choices, |ui| {
+            ComboBox::from_id_salt("settings-voice-select")
+                .selected_text(selected_text.clone())
+                .width(combo_width)
+                .show_ui(ui, |ui| {
+                    for ((_, label), id) in ordered.iter().zip(ids.iter()) {
+                        let selected = effective_voice.as_deref() == Some(id.as_str());
+                        if ui.selectable_label(selected, label).clicked() {
+                            picked = Some(id.clone());
+                            ui.close();
+                        }
+                    }
+                })
+        })
+        .inner;
+    let combo_label = i18n.tr("settings.read_aloud_select");
+    restore_popup_focus(
+        ui.ctx(),
+        combo.response.id,
+        ComboBox::is_open(ui.ctx(), combo.response.id),
+    );
+    combo.response.widget_info(|| {
+        let mut info = WidgetInfo::new(Role::ComboBox);
+        info.enabled = has_choices;
+        info.label = Some(combo_label.clone());
+        info.current_text_value = Some(selected_text.clone());
+        info
+    });
+    let shown_voice = picked.clone().or(effective_voice);
+    if let Some(id) = picked {
+        prefs.voice_id = Some(id);
+    }
+    if let Some(id) = shown_voice.as_deref() {
+        if !scanning && !speech.catalog.voices.iter().any(|v| v.id == id) {
+            let message = i18n.tr_args("settings.read_aloud_missing", &[("id", id)]);
+            wrapped_label(ui, &message, palette.warning, true);
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        let rescan = i18n.tr("settings.read_aloud_rescan");
+        if ui.add_enabled(!scanning, Button::new(rescan)).clicked() {
+            speech.command = Some(SpeechCommand::Scan);
+        }
+        if scanning {
             ui.add(
                 Label::new(
-                    RichText::new(i18n.tr("settings.read_aloud_voices"))
-                        .size(15.5)
-                        .strong()
-                        .color(palette.text),
+                    RichText::new(i18n.tr("settings.read_aloud_scanning")).color(palette.muted),
                 )
                 .selectable(false),
             );
+        }
+    });
+    let volume_label = i18n.tr("settings.volume");
+    let volume_label_id = ui
+        .horizontal(|ui| {
+            let label = ui.add(
+                Label::new(RichText::new(&volume_label).color(palette.text)).selectable(false),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if info_button(ui, palette, &i18n.tr("settings.voice_info")) {
-                    *info_open = true;
-                }
-            });
-        });
-        ui.add_space(4.0);
-
-        let scanning = speech.scanning;
-        let ordered = ordered_voice_labels(i18n, &speech.catalog.voices);
-        let ids: Vec<String> = ordered
-            .iter()
-            .map(|(index, _)| speech.catalog.voices[*index].id.clone())
-            .collect();
-        let effective_voice = effective_voice_id(speech, prefs).map(str::to_owned);
-        let choose_label = i18n.tr("settings.read_aloud_choose");
-        let selected_text = effective_voice
-            .as_deref()
-            .and_then(|id| {
-                ids.iter()
-                    .position(|known| known == id)
-                    .map(|index| ordered[index].1.clone())
-            })
-            .unwrap_or_else(|| choose_label.clone());
-        let combo_width = ui.available_width().clamp(140.0, 420.0);
-        let mut picked: Option<String> = None;
-        let has_choices = !speech.catalog.voices.is_empty() && !scanning;
-        let combo = ui
-            .add_enabled_ui(has_choices, |ui| {
-                ComboBox::from_id_salt("settings-voice-select")
-                    .selected_text(selected_text.clone())
-                    .width(combo_width)
-                    .show_ui(ui, |ui| {
-                        for ((_, label), id) in ordered.iter().zip(ids.iter()) {
-                            let selected = effective_voice.as_deref() == Some(id.as_str());
-                            if ui.selectable_label(selected, label).clicked() {
-                                picked = Some(id.clone());
-                                ui.close();
-                            }
-                        }
-                    })
-            })
-            .inner;
-        let combo_label = i18n.tr("settings.read_aloud_select");
-        restore_popup_focus(
-            ui.ctx(),
-            combo.response.id,
-            ComboBox::is_open(ui.ctx(), combo.response.id),
-        );
-        combo.response.widget_info(|| {
-            let mut info = WidgetInfo::new(Role::ComboBox);
-            info.enabled = has_choices;
-            info.label = Some(combo_label.clone());
-            info.current_text_value = Some(selected_text.clone());
-            info
-        });
-        let shown_voice = picked.clone().or(effective_voice);
-        if let Some(id) = picked {
-            prefs.voice_id = Some(id);
-        }
-        if let Some(id) = shown_voice.as_deref() {
-            if !scanning && !speech.catalog.voices.iter().any(|v| v.id == id) {
-                let message = i18n.tr_args("settings.read_aloud_missing", &[("id", id)]);
-                wrapped_label(ui, &message, palette.warning, true);
-            }
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            let rescan = i18n.tr("settings.read_aloud_rescan");
-            if ui.add_enabled(!scanning, Button::new(rescan)).clicked() {
-                speech.command = Some(SpeechCommand::Scan);
-            }
-            if scanning {
                 ui.add(
-                    Label::new(
-                        RichText::new(i18n.tr("settings.read_aloud_scanning")).color(palette.muted),
-                    )
-                    .selectable(false),
-                );
-            }
-        });
-        let volume_label = i18n.tr("settings.volume");
-        let volume_label_id = ui
-            .horizontal(|ui| {
-                let label = ui.add(
-                    Label::new(RichText::new(&volume_label).color(palette.text)).selectable(false),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(
-                        Label::new(
-                            RichText::new(format!("{} %", prefs.volume)).color(palette.muted),
-                        )
+                    Label::new(RichText::new(format!("{} %", prefs.volume)).color(palette.muted))
                         .selectable(false),
-                    );
-                });
-                label.id
-            })
-            .inner;
-        let quiet = i18n.tr("settings.volume_quiet");
-        let loud = i18n.tr("settings.volume_loud");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.add(Label::new(RichText::new(&quiet).color(palette.muted)).selectable(false));
-            let width = (ui.available_width() - 64.0).clamp(60.0, 260.0);
-            ui.spacing_mut().slider_width = width;
-            let slider = ui
-                .add(Slider::new(&mut prefs.volume, 0..=100).show_value(false))
-                .on_hover_text(&volume_label);
-            slider.labelled_by(volume_label_id);
-            ui.add(Label::new(RichText::new(&loud).color(palette.muted)).selectable(false));
-        });
-        let rate_label = i18n.tr("settings.speech_rate");
-        let rate_text = format!("{:.2}", prefs.speech_rate);
-        let rate_value = i18n.tr_args(
-            "settings.speech_rate_value",
-            &[("value", rate_text.as_str())],
-        );
-        let rate_label_id = ui
-            .horizontal(|ui| {
-                let label = ui.add(
-                    Label::new(RichText::new(&rate_label).color(palette.text)).selectable(false),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(
-                        Label::new(RichText::new(&rate_value).color(palette.muted))
-                            .selectable(false),
-                    );
-                });
-                label.id
-            })
-            .inner;
-        let rate = ui
-            .scope(|ui| {
-                ui.spacing_mut().slider_width = (ui.available_width() - 16.0).clamp(120.0, 320.0);
+            });
+            label.id
+        })
+        .inner;
+    let quiet = i18n.tr("settings.volume_quiet");
+    let loud = i18n.tr("settings.volume_loud");
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add(Label::new(RichText::new(&quiet).color(palette.muted)).selectable(false));
+        let width = (ui.available_width() - 64.0).clamp(60.0, 260.0);
+        ui.spacing_mut().slider_width = width;
+        let slider = ui
+            .add(Slider::new(&mut prefs.volume, 0..=100).show_value(false))
+            .on_hover_text(&volume_label);
+        slider.labelled_by(volume_label_id);
+        ui.add(Label::new(RichText::new(&loud).color(palette.muted)).selectable(false));
+    });
+    let rate_label = i18n.tr("settings.speech_rate");
+    let rate_text = format!("{:.2}", prefs.speech_rate);
+    let rate_value = i18n.tr_args(
+        "settings.speech_rate_value",
+        &[("value", rate_text.as_str())],
+    );
+    let rate_label_id = ui
+        .horizontal(|ui| {
+            let label = ui
+                .add(Label::new(RichText::new(&rate_label).color(palette.text)).selectable(false));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add(
-                    Slider::new(&mut prefs.speech_rate, SPEECH_RATE_MIN..=SPEECH_RATE_MAX)
-                        .step_by(0.05)
-                        .show_value(false),
-                )
-                .on_hover_text(&rate_label)
-            })
-            .inner;
-        rate.labelled_by(rate_label_id);
-        if !scanning && speech.catalog.unavailable.is_none() && speech.catalog.voices.is_empty() {
-            wrapped_label(
-                ui,
-                &i18n.tr("settings.read_aloud_empty"),
-                palette.muted,
-                false,
-            );
-        }
-        if shown_voice.is_none() && !scanning {
-            wrapped_label(
-                ui,
-                &i18n.tr("settings.read_aloud_none"),
-                palette.muted,
-                false,
-            );
-        }
+                    Label::new(RichText::new(&rate_value).color(palette.muted)).selectable(false),
+                );
+            });
+            label.id
+        })
+        .inner;
+    let rate = ui
+        .scope(|ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 16.0).clamp(120.0, 320.0);
+            ui.add(
+                Slider::new(&mut prefs.speech_rate, SPEECH_RATE_MIN..=SPEECH_RATE_MAX)
+                    .step_by(0.05)
+                    .show_value(false),
+            )
+            .on_hover_text(&rate_label)
+        })
+        .inner;
+    rate.labelled_by(rate_label_id);
+    if !scanning && speech.catalog.unavailable.is_none() && speech.catalog.voices.is_empty() {
+        wrapped_label(
+            ui,
+            &i18n.tr("settings.read_aloud_empty"),
+            palette.muted,
+            false,
+        );
+    }
+    if shown_voice.is_none() && !scanning {
+        wrapped_label(
+            ui,
+            &i18n.tr("settings.read_aloud_none"),
+            palette.muted,
+            false,
+        );
+    }
 
-        ui.add_space(6.0);
-        let pause_sentence = i18n.tr("settings.pause_sentence");
-        pause_slider(ui, &pause_sentence, &mut prefs.sentence_pause_ms);
-        let pause_line = i18n.tr("settings.pause_line");
-        pause_slider(ui, &pause_line, &mut prefs.line_pause_ms);
-        let pause_paragraph = i18n.tr("settings.pause_paragraph");
-        pause_slider(ui, &pause_paragraph, &mut prefs.paragraph_pause_ms);
-    })
-    .1
+    ui.add_space(6.0);
+    let pause_sentence = i18n.tr("settings.pause_sentence");
+    pause_slider(ui, &pause_sentence, &mut prefs.sentence_pause_ms);
+    let pause_line = i18n.tr("settings.pause_line");
+    pause_slider(ui, &pause_line, &mut prefs.line_pause_ms);
+    let pause_paragraph = i18n.tr("settings.pause_paragraph");
+    pause_slider(ui, &pause_paragraph, &mut prefs.paragraph_pause_ms);
 }
 
 /// Installation status contents shared by the popup.
@@ -778,7 +724,6 @@ fn speech_info_popup(
 
 /// Top right: dictionary preview with an empty test sentence (no example, no
 /// hint), preview playback and the Stop button.
-#[allow(clippy::too_many_arguments)]
 fn preview_panel(
     ui: &mut Ui,
     prefs: &Preferences,
@@ -787,101 +732,96 @@ fn preview_panel(
     speech: &mut SpeechUi,
     test: &mut String,
     draft: &[Rule],
-    min_height: f32,
-) -> f32 {
-    card(ui, palette, min_height, |ui| {
-        panel_title(ui, &i18n.tr("settings.dictionary_preview"), palette);
-        let test_label_text = i18n.tr("settings.dictionary_test");
-        let test_label = ui.label(&test_label_text);
-        let width = ui.available_width();
-        // Starts empty and shows no placeholder example.
-        let edit = ui.add(
-            TextEdit::singleline(test)
-                .char_limit(PREVIEW_TEST_MAX_CHARS)
-                .desired_width(width),
-        );
-        edit.labelled_by(test_label.id);
-        ui.add_space(6.0);
-        let book_line = i18n.tr_args(
-            "settings.dictionary_preview_book",
-            &[("text", test.as_str())],
-        );
-        wrapped_label(ui, &book_line, palette.text, false);
-        let validation = dictionary::validate(draft);
-        if validation.is_ok() {
-            for (key, code) in [
-                (
-                    "settings.dictionary_preview_english",
-                    dictionary::LANGUAGE_ENGLISH,
-                ),
-                (
-                    "settings.dictionary_preview_german",
-                    dictionary::LANGUAGE_GERMAN,
-                ),
-            ] {
-                let spoken = Dictionary::prepare(draft, code).apply(test);
-                let line = i18n.tr_args(key, &[("text", spoken.as_str())]);
-                wrapped_label(ui, &line, palette.text, false);
-            }
+) {
+    panel_title(ui, &i18n.tr("settings.dictionary_preview"), palette);
+    let test_label_text = i18n.tr("settings.dictionary_test");
+    let test_label = ui.label(&test_label_text);
+    let width = ui.available_width();
+    // Starts empty and shows no placeholder example.
+    let edit = ui.add(
+        TextEdit::singleline(test)
+            .char_limit(PREVIEW_TEST_MAX_CHARS)
+            .desired_width(width),
+    );
+    edit.labelled_by(test_label.id);
+    ui.add_space(6.0);
+    let book_line = i18n.tr_args(
+        "settings.dictionary_preview_book",
+        &[("text", test.as_str())],
+    );
+    wrapped_label(ui, &book_line, palette.text, false);
+    let validation = dictionary::validate(draft);
+    if validation.is_ok() {
+        for (key, code) in [
+            (
+                "settings.dictionary_preview_english",
+                dictionary::LANGUAGE_ENGLISH,
+            ),
+            (
+                "settings.dictionary_preview_german",
+                dictionary::LANGUAGE_GERMAN,
+            ),
+        ] {
+            let spoken = Dictionary::prepare(draft, code).apply(test);
+            let line = i18n.tr_args(key, &[("text", spoken.as_str())]);
+            wrapped_label(ui, &line, palette.text, false);
         }
-        if let Err(key) = validation {
-            if !draft.is_empty() {
-                wrapped_label(ui, &i18n.tr(key), palette.error, false);
-            }
+    }
+    if let Err(key) = validation {
+        if !draft.is_empty() {
+            wrapped_label(ui, &i18n.tr(key), palette.error, false);
         }
-        ui.add_space(8.0);
+    }
+    ui.add_space(8.0);
 
-        let has_voice = speech.selected(prefs).is_some();
-        let can_play = has_voice
-            && !speech.saving
-            && speech.dictionary_error.is_none()
-            && validation.is_ok()
-            && !test.trim().is_empty()
-            && speech.playback == Playback::Idle;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-            let play_label = i18n.tr("settings.preview_play");
-            let tip = if has_voice {
-                &play_label
+    let has_voice = speech.selected(prefs).is_some();
+    let can_play = has_voice
+        && !speech.saving
+        && speech.dictionary_error.is_none()
+        && validation.is_ok()
+        && !test.trim().is_empty()
+        && speech.playback == Playback::Idle;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        let play_label = i18n.tr("settings.preview_play");
+        let tip = if has_voice {
+            &play_label
+        } else {
+            &i18n.tr("header.no_voice")
+        };
+        let play = ui
+            .add_enabled_ui(can_play, |ui| {
+                nav_button(ui, palette, Icon::Play, &play_label, None, tip)
+            })
+            .inner;
+        if play.clicked() {
+            // Unsaved draft rules apply to the preview as edited.
+            speech.command = Some(SpeechCommand::Preview(test.clone(), draft.to_vec()));
+        }
+        let stop_label = i18n.tr("header.stop");
+        let stop = ui
+            .add_enabled_ui(speech.playback != Playback::Idle, |ui| {
+                nav_button(ui, palette, Icon::Stop, &stop_label, None, &stop_label)
+            })
+            .inner;
+        if stop.clicked() {
+            speech.command = Some(SpeechCommand::Stop);
+        }
+        if matches!(speech.playback, Playback::Loading | Playback::Buffering) {
+            let status = if speech.playback == Playback::Loading {
+                i18n.tr("header.voice_loading")
             } else {
-                &i18n.tr("header.no_voice")
+                i18n.tr("header.voice_buffering")
             };
-            let play = ui
-                .add_enabled_ui(can_play, |ui| {
-                    nav_button(ui, palette, Icon::Play, &play_label, None, tip)
-                })
-                .inner;
-            if play.clicked() {
-                // Unsaved draft rules apply to the preview as edited.
-                speech.command = Some(SpeechCommand::Preview(test.clone(), draft.to_vec()));
-            }
-            let stop_label = i18n.tr("header.stop");
-            let stop = ui
-                .add_enabled_ui(speech.playback != Playback::Idle, |ui| {
-                    nav_button(ui, palette, Icon::Stop, &stop_label, None, &stop_label)
-                })
-                .inner;
-            if stop.clicked() {
-                speech.command = Some(SpeechCommand::Stop);
-            }
-            if matches!(speech.playback, Playback::Loading | Playback::Buffering) {
-                let status = if speech.playback == Playback::Loading {
-                    i18n.tr("header.voice_loading")
-                } else {
-                    i18n.tr("header.voice_buffering")
-                };
-                let spinner = ui.add(Spinner::new().size(16.0).color(palette.accent));
-                spinner
-                    .on_hover_text(&status)
-                    .accessible_name(status.clone());
-                ui.add(
-                    Label::new(RichText::new(status).size(13.0).color(palette.muted))
-                        .selectable(false),
-                );
-            }
-        });
-    })
-    .1
+            let spinner = ui.add(Spinner::new().size(16.0).color(palette.accent));
+            spinner
+                .on_hover_text(&status)
+                .accessible_name(status.clone());
+            ui.add(
+                Label::new(RichText::new(status).size(13.0).color(palette.muted)).selectable(false),
+            );
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------

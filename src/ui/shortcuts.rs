@@ -2,7 +2,7 @@
 //! drawn as small keycaps (modifier and key caps, painted glyphs for arrows
 //! and operators) and a compact add key while a slot is free.
 
-use super::settings::panel;
+use super::settings::{panel, panel_gap, panel_pair};
 use super::widgets::{lerp_color, with_alpha, wrapped_label};
 use super::Chrome;
 use crate::model::{
@@ -95,18 +95,30 @@ pub(super) fn shortcuts_controls(
     }
 
     let font = FontId::proportional(KEYCAP_FONT);
-    if ui.available_width() >= TWO_COLUMN_MIN_WIDTH {
-        ui.columns(2, |cols| {
-            for (i, command) in ShortcutCommand::ALL.into_iter().enumerate() {
-                let col = &mut cols[i % 2];
-                shortcut_row(col, command, keyboard, i18n, palette, chrome, &font);
-                col.add_space(6.0);
-            }
-        });
+    let frame = Frame::new()
+        .fill(lerp_color(palette.panel, palette.panel_alt, 0.6))
+        .stroke(Stroke::new(1.0, palette.border))
+        .corner_radius(ROW_RADIUS)
+        .inner_margin(Margin::symmetric(10, 4));
+    let columns = if ui.available_width() >= TWO_COLUMN_MIN_WIDTH {
+        2
     } else {
-        for command in ShortcutCommand::ALL {
+        1
+    };
+    for (index, row) in ShortcutCommand::ALL.chunks(columns).enumerate() {
+        if index > 0 {
+            panel_gap(ui);
+        }
+        let mut draw = |ui: &mut Ui, command| {
             shortcut_row(ui, command, keyboard, i18n, palette, chrome, &font);
-            ui.add_space(6.0);
+        };
+        if let &[a, b] = row {
+            panel_pair(ui, frame, |left, right| {
+                draw(left, a);
+                draw(right, b);
+            });
+        } else {
+            frame.show(ui, |ui| draw(ui, row[0]));
         }
     }
 }
@@ -126,52 +138,44 @@ fn shortcut_row(
     let keys = keyboard.keys_for(command).to_vec();
     let can_add = keys.len() < MAX_BINDINGS_PER_COMMAND;
     let name = i18n.tr(command.key());
-    Frame::new()
-        .fill(lerp_color(palette.panel, palette.panel_alt, 0.6))
-        .stroke(Stroke::new(1.0, palette.border))
-        .corner_radius(ROW_RADIUS)
-        .inner_margin(Margin::symmetric(10, 7))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            let avail = ui.available_width().max(1.0);
-            let label_w = ui
-                .painter()
-                .layout_no_wrap(name.clone(), FontId::proportional(ROW_FONT), palette.text)
-                .size()
-                .x;
-            let keys_w = keys_width(
-                ui,
-                &keys,
-                can_add,
-                chrome.recording_shortcut,
-                command,
-                i18n,
-                font,
+    ui.set_min_width(ui.available_width());
+    let avail = ui.available_width().max(1.0);
+    let label_w = ui
+        .painter()
+        .layout_no_wrap(name.clone(), FontId::proportional(ROW_FONT), palette.text)
+        .size()
+        .x;
+    let keys_w = keys_width(
+        ui,
+        &keys,
+        can_add,
+        chrome.recording_shortcut,
+        command,
+        i18n,
+        font,
+    );
+    let inline = label_w + keys_w + 14.0 <= avail && label_w <= avail * 0.62;
+    if inline {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let label = ui.add(
+                Label::new(RichText::new(&name).size(ROW_FONT).color(palette.text))
+                    .selectable(false),
             );
-            let inline = label_w + keys_w + 14.0 <= avail && label_w <= avail * 0.62;
-            if inline {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let label = ui.add(
-                        Label::new(RichText::new(&name).size(ROW_FONT).color(palette.text))
-                            .selectable(false),
-                    );
-                    let gap = (avail - label.rect.width() - keys_w).max(8.0);
-                    ui.add_space(gap);
-                    draw_keys(ui, command, &keys, can_add, i18n, palette, chrome, font);
-                });
-            } else {
-                ui.add(
-                    Label::new(RichText::new(&name).size(ROW_FONT).color(palette.text))
-                        .selectable(false),
-                );
-                ui.add_space(5.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    draw_keys(ui, command, &keys, can_add, i18n, palette, chrome, font);
-                });
-            }
+            let gap = (avail - label.rect.width() - keys_w).max(8.0);
+            ui.add_space(gap);
+            draw_keys(ui, command, &keys, can_add, i18n, palette, chrome, font);
         });
+    } else {
+        ui.add(
+            Label::new(RichText::new(&name).size(ROW_FONT).color(palette.text)).selectable(false),
+        );
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            draw_keys(ui, command, &keys, can_add, i18n, palette, chrome, font);
+        });
+    }
 }
 
 /// Width of everything [`draw_keys`] adds for one command, so the inline

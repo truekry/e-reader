@@ -1084,8 +1084,10 @@ The release ZIP excludes speech models and voices. See the
 - **Shelf and settings:** the shelf has direct buttons for statistics, backup
   and restore, and a labelled gear at all widths. Author names use text search;
   the dedicated author filter and sort are gone. Appearance, typography and
-  pronunciation rules use two columns when space permits. The reset button
-  is centred in the settings bar.
+  pronunciation rules use two columns when space permits. `panel_pair` aligns
+  both frames to the taller content in the same pass, including wrapped
+  shortcuts and the voice and preview panels. The reset button is centred in
+  the settings bar.
 - **Chapter-end sleep (`src/tts/mod.rs`, `src/app/speech.rs`,
   `src/ui/header.rs`, `src/ui/speech.rs`):** `SpeechUi.sleep_at_chapter_end:
   bool` is exclusive with `sleep_deadline`. `start_sleep_chapter()` clears the

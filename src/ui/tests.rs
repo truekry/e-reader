@@ -3221,6 +3221,31 @@ fn sidebar_tabs_share_the_close_row_and_search_preserves_both_panels() {
 
 #[test]
 fn settings_at_1600_by_900_use_two_columns_in_each_language() {
+    fn check_grid(frame: &FrameResult) {
+        let mut cards: Vec<_> = rect_strokes(&frame.shapes)
+            .into_iter()
+            .map(|(rect, _)| rect)
+            .filter(|r| (700.0..800.).contains(&r.width()) && r.height() > 80.)
+            .collect();
+        cards.sort_by(|a, b| {
+            a.top()
+                .total_cmp(&b.top())
+                .then(a.left().total_cmp(&b.left()))
+        });
+        assert_eq!(cards.len(), 4, "{cards:?}");
+        for [left, right] in cards.as_chunks::<2>().0 {
+            assert_eq!(left.y_range(), right.y_range(), "{cards:?}");
+            assert!((left.width() - right.width()).abs() < 1., "{cards:?}");
+        }
+        assert_eq!(cards[0].x_range(), cards[2].x_range());
+        assert_eq!(cards[1].x_range(), cards[3].x_range());
+        let gap = cards[1].left() - cards[0].right();
+        assert!(
+            gap > 0. && (cards[2].top() - cards[0].bottom() - gap).abs() < 1.,
+            "{cards:?}"
+        );
+    }
+
     let book = sample_book();
     let scene = Scene::reading(&book.index, 0);
     for language in [Language::En, Language::De, Language::Fr, Language::Es] {
@@ -3236,6 +3261,7 @@ fn settings_at_1600_by_900_use_two_columns_in_each_language() {
             })
             .to_vec();
         let r = h.warm(&scene, 4);
+        check_grid(&r);
         let list = nodes(&r.ak, r.ppp);
         let reset = node_center(only_button(&list, &i18n.tr("settings.reset")));
         assert!((reset.x - 800.).abs() < 2.);
@@ -3243,9 +3269,24 @@ fn settings_at_1600_by_900_use_two_columns_in_each_language() {
         assert!(node_center(only_button(&list, &i18n.tr("settings.reader_bg_default"))).x > 800.);
         click_settings_tab(&mut h, &scene, &i18n.tr("settings.typography"));
         let r = h.warm(&scene, 3);
+        check_grid(&r);
         let list = nodes(&r.ak, r.ppp);
         assert!(node_center(only_combo(&list)).x < 800.);
         assert!(node_center(only_checkbox(&list, &i18n.tr("settings.auto_chapter"))).x > 800.);
+        let sliders = sorted_sliders(&list);
+        for [left, right] in sliders[..4].as_chunks::<2>().0 {
+            assert!(
+                (node_center(left).y - node_center(right).y).abs() < 1.,
+                "{language:?}: {left:?}, {right:?}"
+            );
+        }
+        click_settings_tab(&mut h, &scene, &i18n.tr("settings.shortcuts"));
+        let r = h.warm(&scene, 3);
+        let list = nodes(&r.ak, r.ppp);
+        for key in ["Alt+Shift+Left", "Alt+Shift+Right"] {
+            let rect = only_button(&list, key).rect.unwrap();
+            assert!(rect.bottom() <= 880., "{language:?}: {key} {rect:?}");
+        }
         click_settings_tab(&mut h, &scene, &i18n.tr("settings.read_aloud"));
         let r = h.warm(&scene, 4);
         let list = nodes(&r.ak, r.ppp);
@@ -3261,6 +3302,38 @@ fn settings_at_1600_by_900_use_two_columns_in_each_language() {
             assert!(
                 rect.right() < 1600. && rect.bottom() < 900.,
                 "{language:?}: {rect:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wrapped_shortcuts_keep_both_columns_aligned() {
+    let book = sample_book();
+    let scene = Scene::reading(&book.index, 0);
+    for language in [Language::En, Language::De, Language::Fr, Language::Es] {
+        let mut h = Harness::new(820., 1600.);
+        let i18n = I18n::load(LanguagePref::System, language);
+        h.i18n = i18n.clone();
+        h.chrome.open_settings();
+        h.warm(&scene, 3);
+        click_settings_tab(&mut h, &scene, &i18n.tr("settings.shortcuts"));
+        let frame = h.warm(&scene, 3);
+        let cards: Vec<_> = rect_strokes(&frame.shapes)
+            .into_iter()
+            .map(|(rect, _)| rect)
+            .filter(|r| (340.0..380.).contains(&r.width()) && r.height() > 30.)
+            .collect();
+        assert_eq!(
+            cards.len(),
+            crate::model::ShortcutCommand::ALL.len(),
+            "{language:?}: {cards:?}"
+        );
+        for [left, right] in cards.as_chunks::<2>().0 {
+            assert_eq!(
+                left.y_range(),
+                right.y_range(),
+                "{language:?}: {left:?}, {right:?}"
             );
         }
     }

@@ -1,0 +1,2 @@
+# The voice scanner checks these files byte-for-byte against the embedded copies.
+packaging/tts/config/*.yaml text eol=lf
