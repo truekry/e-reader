@@ -1,5 +1,4 @@
 //! XHTML parsing, text layout, images and reading position.
-//! Owned by Subagent 2 (`src/reader/`, `assets/fonts/`).
 
 use std::collections::BTreeMap;
 

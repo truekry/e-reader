@@ -1,6 +1,6 @@
 //! Hard resource limits for archive and XML processing.
 //!
-//! The defaults match `docs/INTERFACES.md`. Tests construct smaller limits to
+//! Tests construct smaller limits to
 //! exercise the checks without allocating large data.
 
 use crate::model::ReaderError;

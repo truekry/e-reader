@@ -415,6 +415,35 @@ impl Storage {
         &self.data_dir
     }
 
+    /// One reader per local profile, including across Windows sessions. The
+    /// mutex survives profile restores and disappears on exit, even after a crash.
+    pub fn try_lock_profile(&self) -> std::io::Result<Option<std::os::windows::io::OwnedHandle>> {
+        use sha2::{Digest, Sha256};
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+
+        let path = match self.data_dir.canonicalize() {
+            Ok(path) => path,
+            Err(_) if self.read_only && !self.data_dir.try_exists()? => {
+                std::path::absolute(&self.data_dir)?
+            }
+            Err(error) => return Err(error),
+        };
+        let id = Sha256::digest(path.to_string_lossy().to_uppercase().as_bytes());
+        let name: Vec<_> = format!("Global\\e-reader-{id:x}\0")
+            .encode_utf16()
+            .collect();
+        // SAFETY: name is NUL-terminated. Each non-null result owns one handle.
+        let raw = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if raw.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        Ok((!exists).then_some(handle))
+    }
+
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -626,6 +655,23 @@ mod tests {
         assert!(root.join("e-reader").is_dir());
         // No local data folder is created next to the executable.
         assert!(!exe.join("data").exists());
+    }
+
+    #[test]
+    fn profile_lock_blocks_shared_appdata_but_allows_independent_portable_data() {
+        let dir = TestDir::new("instance");
+        let exe = dir.exe_dir();
+        let root = dir.config_root();
+        let first = Storage::with_paths(&exe, Some(&root));
+        let other = Storage::with_paths(&dir.path, Some(&root));
+        let guard = first.try_lock_profile().unwrap().unwrap();
+        assert!(other.try_lock_profile().unwrap().is_none());
+        fs::write(exe.join("portable.flag"), b"").unwrap();
+        let portable = Storage::with_paths(&exe, Some(&root));
+        let _independent = portable.try_lock_profile().unwrap().unwrap();
+        assert!(portable.try_lock_profile().unwrap().is_none());
+        drop(guard);
+        assert!(other.try_lock_profile().unwrap().is_some());
     }
 
     #[test]

@@ -9,7 +9,7 @@ Sprache etwa 220 MB Speicherplatz zuzüglich der Stimmen.
    Beachte die [Modellkarte](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning)
    und die dort angegebene [Lizenz CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
    einschließlich Namensnennung und Kennzeichnung von Änderungen.
-2. Wähle `german` oder `english`. Lade `model.safetensors`, `tokenizer.json`
+2. Wähle `german`, `english`, `french` oder `spanish`. Lade `model.safetensors`, `tokenizer.json`
    und mindestens eine Stimme aus `embeddings` **derselben Sprache** herunter.
    Nutze den Download der Datei; eine gespeicherte HTML-Seite oder ein Git-LFS-Zeiger
    genügt nicht. Weitere Stimmen brauchen nur ihre eigene Datei.
@@ -26,6 +26,14 @@ tts/languages/
     tokenizer.json
     embeddings/alba.safetensors
     embeddings/anna.safetensors
+  french/
+    model.safetensors
+    tokenizer.json
+    embeddings/alba.safetensors
+  spanish/
+    model.safetensors
+    tokenizer.json
+    embeddings/alba.safetensors
 ```
 
 4. Wähle **Erneut einlesen** und die gewünschte Stimme. Fehlt eine frühere
@@ -33,9 +41,10 @@ tts/languages/
    Ordnernamen, die Revision und die Größe der Dateien. Stelle bei beschädigter
    Engine oder Konfiguration die Originaldateien aus dem Reader-ZIP wieder her.
    Nutze keine eigenen YAML-Dateien oder ausführbaren Dateien aus Modellordnern.
-5. Starte im Buch am sichtbaren Satz. Pause hält die Position. Manuelles
-   Scrollen beendet das automatische Mitführen bis zum nächsten Start.
-   Der Reader stoppt am Kapitelende und beim Öffnen der Einstellungen.
+5. Starte im Buch mit **Strg+R**. Bis zum Stopp bleibt manuelles Scrollen
+   und Blättern im Kapitel gesperrt, auch während einer Pause. Bei aktivem
+   automatischem Kapitelwechsel liest der Reader im nächsten Kapitel weiter.
+   Das Öffnen der Einstellungen beendet die Wiedergabe.
 
 **Pausen:** Unter **Vorlesen** kannst du für Satzende, festen Zeilenumbruch
 und Absatzende getrennt 0 bis 5000 ms wählen (Standard 200, 350 und 600 ms).
@@ -47,7 +56,8 @@ Rechenleistung kommen natürliche Sprechpausen und Ladezeiten hinzu.
 
 **Wörterbuch:** Wähle unter **Vorlesen** Englisch und trage beispielsweise `Pegasi` mit der
 Sprechweise `pegasee` ein. Teste `Two Pegasi fly. Pegasus stays.` Die Vorschau
-funktioniert ohne Stimme. Im Buch bleibt der Originaltext erhalten. Sichere
+zeigt die Ausgabe für alle vier Sprachen auch ohne installierte Stimme.
+Im Buch bleibt der Originaltext erhalten. Sichere
 `pronunciation.json` zusammen mit den anderen Dateien im Datenordner.
 Beim Update die selbst installierten Sprachordner separat übernehmen.
 

@@ -1,7 +1,4 @@
 //! Shared data types and pure helpers used by every module.
-//!
-//! Owned by the coordinator. Module owners must not change the public shape
-//! without asking the coordinator first.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -1080,7 +1077,7 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
-    /// Translation key; parameters are listed in `docs/INTERFACES.md`.
+    /// Translation key in the embedded language catalogs.
     pub fn key(self) -> &'static str {
         match self {
             Self::FileNotFound => "error.file_not_found",

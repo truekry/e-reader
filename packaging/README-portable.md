@@ -2,17 +2,18 @@
 
 ## Deutsch
 
-**Vorabversion 1.0.0-rc.1:** keine stabile 1.0-Freigabe. Reale Screenreader,
-Windows-Hoch-DPI und menschliches Hören sind noch offen zu prüfen.
+**Version 1.0.0** · [Versionshinweise](../docs/RELEASE-1.0.0.md) · [Systemvoraussetzungen](../docs/SYSTEMVORAUSSETZUNGEN.md)
 
 Entpacke das ZIP in einen beschreibbaren Ordner und starte `e-reader.exe`.
 Ziehe ein oder mehrere Bücher ins Regal oder nutze den Import. Unterstützt
 werden EPUB, PDF mit Text, DOCX, ODT, TXT, Markdown und HTML. Der Reader
 legt eine eigene Kopie an. Öffnest du eine Datei über die Kommandozeile,
 wird sie ebenfalls importiert und direkt angezeigt.
+Pro Datenordner startet nur ein Reader. Bei einem zweiten Start erscheint ein
+Hinweis. Ziehe weitere Bücher ins bereits geöffnete Regal.
 
 - **Regal:** Ein Klick auf das Cover öffnet das Buch an der letzten Lesestelle.
-  Ein Rechtsklick zeigt Details, Bearbeiten, Export und Löschen. Die fokussierte
+  Ein Rechtsklick zeigt Buchdetails, Export und Löschen. Die fokussierte
   Buchkarte öffnet mit Enter oder Leertaste; Umschalt+F10 oder die Menütaste
   öffnet dasselbe Kontextmenü wie der Rechtsklick. Pfeile, Enter, Esc und ein
   sichtbarer Fokus führen durch Regal, Menüs und Dialoge; Sortierung und Filter
@@ -124,11 +125,12 @@ wird sie ebenfalls importiert und direkt angezeigt.
   Stimme können Artefakte auftreten. Die Buchstimme wird pro Buch gespeichert
   und ist von der globalen Stimmwahl getrennt; öffnest du ein Buch ohne
   gespeicherte Stimme, wird eine passende installierte Stimme für die
-  Buchsprache nur vorgeschlagen und vorausgewählt (Deutsch oder Englisch), nicht
-  automatisch als Buchstimme gespeichert. Der zuletzt gehörte Satz wird pro Buch
-  gespeichert; manuelles Scrollen oder ein Sprung im Kapitel hat Vorrang für die
-  Leseposition, die Hörposition läuft weiter und beim Stoppen springt die
-  Leseposition nicht zum gehörten Satz zurück. Nach einem Neustart setzt das
+  Buchsprache nur vorgeschlagen und vorausgewählt (Deutsch, Englisch,
+  Französisch oder Spanisch). Die Vorschau zeigt alle vier Sprachen.
+  Der Reader speichert den zuletzt gehörten Satz pro Buch. Bis zum Stopp
+  ist manuelles Scrollen und Blättern im Kapitel auch in Pausen gesperrt.
+  Ein gezielter Sprung über Suche oder Lesezeichen hat Vorrang vor der
+  Hörposition. Nach einem Neustart setzt das
   Vorlesen dort fort, wenn die Leseposition im selben Kapitel noch auf denselben
   Satz zeigt.
   Öffne **Einstellungen → Vorlesen**. Das eingekreiste i zeigt die Installation.
@@ -140,11 +142,12 @@ wird sie ebenfalls importiert und direkt angezeigt.
   Die Textvorschau und das Wörterbuch funktionieren auch ohne Stimmen.
 - **Bibliothek:** In der Kopfzeile des Regals findest du einzelne Knöpfe für
   **Statistik**, **Bibliothek sichern** und **Sicherung
-  wiederherstellen**. Rechtsklick auf ein Buch → **Buchdetails** zeigt den
+  wiederherstellen**. Rechtsklick auf ein Buch → **Buchdetails** öffnet die
+  Bearbeitung im gesamten Fenster. Neben Titel, Autor und Beschreibung findest du den
   Abschnitt **Organisation** mit **Favorit**, **Genre**, **Buchreihe** und
   **Band** (0 = ohne Nummer), **Sprache**, **Schlagwörter (durch Komma
   getrennt)** und **Sammlungen** (bekannte ankreuzen oder **Neue Sammlung** +
-  **Hinzufügen**); **Organisation speichern** übernimmt die Angaben, Fortschritt
+  **Hinzufügen**). **Speichern** übernimmt alle Änderungen. Fortschritt
   und Zeiten bleiben erhalten. Autorennamen gibst du in die Suche ein. Filter gibt es für
   **Sprache**, **Status** (**Ungelesen**, **In Bearbeitung**, **Gelesen**),
   **Sammlung** und **Favoriten**; die Suche findet auch Buchreihe, Genre,
@@ -218,7 +221,7 @@ wird sie ebenfalls importiert und direkt angezeigt.
   kannst du zusätzlich **⋯ → Bibliothek sichern** nutzen; ein Profil aus 0.10.0
   wird ohne Umbau übernommen. Behalte `portable.flag` neben der EXE. Ohne diese
   Datei wird `%APPDATA%\e-reader` verwendet. Ältere Fassungen (0.5.0–0.9.0)
-  haben kein Sicherungsmenü; für die Wiederherstellung in 1.0.0-rc.1 darf ein
+  haben kein Sicherungsmenü; für die Wiederherstellung in 1.0.0 darf ein
   ZIP nur `library.sqlite3`, `state.json` und gegebenenfalls
   `pronunciation.json` enthalten. Bei der Rückkehr zu 0.5.0–0.10.0 die
   aufbewahrte frühere Version mit dem gesicherten Profil starten; 0.5.0–0.9.0 kennen
@@ -229,8 +232,7 @@ wird sie ebenfalls importiert und direkt angezeigt.
 
 ## English
 
-**Prerelease 1.0.0-rc.1:** not a stable 1.0 release. Real screen readers,
-Windows high-DPI and human listening are still open for review.
+**Version 1.0.0** · Windows 10/11 x64
 
 Ctrl+F searches, F3 and Shift+F3 move between matches; Tab leads to the result
 list (open with Enter), and hits are reachable with Tab and opened with Enter.
@@ -242,7 +244,8 @@ Esc closes the frontmost menu first (for example a selection in Settings), then
 Settings, and returns to the document; otherwise it clears the text selection
 and then leaves full screen.
 
-Extract the ZIP to a writable folder and run `e-reader.exe`. Import or drop
+Extract the ZIP to a writable folder and run `e-reader.exe`. Only one reader
+can use each data folder. If it is already open, use its shelf to import or drop
 books onto the shelf. EPUB, text PDFs, DOCX, ODT, TXT, Markdown and HTML are
 supported. Click a cover to read, right-click for book actions. Adjust cover
 size in Settings → Typography. Esc leaves settings. Use the book actions
@@ -293,11 +296,11 @@ paused and can be resumed. Set Speech rate under Settings → Read aloud from
 artifacts can occur depending on the voice. The book voice is stored per book
 and kept separate from the global voice choice; when a book has no stored
 voice, an installed voice matching the book language is only suggested and
-preselected (German or English), not automatically saved as the book voice.
-The last heard sentence is stored per book; manual scrolling or a jump within
-the chapter takes precedence for the reading position, the hearing position
-keeps advancing, and stop does not jump the reading position back to the heard
-sentence. After a restart read-aloud resumes there when the reading position
+preselected (German, English, French or Spanish). The preview shows all four
+languages. The last heard sentence is stored per book. Manual scrolling and
+page turns within the chapter stay locked until you stop playback, including
+during pauses. An explicit jump via search or bookmarks takes precedence over
+the listening position. After a restart read-aloud resumes when the reading position
 still points to the same sentence in the same chapter.
 
 Under Settings → Typography choose the reading mode (Scroll, Single page, Two
@@ -345,10 +348,11 @@ listening have not been accepted and remain open for review.
 
 **Library:** The shelf header has separate buttons for
 **Statistics**, **Back up library** and **Restore backup**. Right-click a book →
-**Book details** shows the **Organization** section with **Favorite**, **Genre**,
+**Book details** opens a full-window editor for title, author, description
+and **Organization** with **Favorite**, **Genre**,
 **Series** and **Volume** (0 = unnumbered), **Language**, **Tags (comma
 separated)** and **Collections** (check known ones or use **New collection** +
-**Add**); **Save organization** stores them while progress and dates stay
+**Add**). **Save** stores all changes while progress and dates stay
 unchanged. Search for authors by name. Above the list you can filter by **Language**, **Status**
 (**Unread**, **In progress**, **Read**), **Collection** and **Favorites**;
 search also covers series, genre, tags and collections, and sorting adds
@@ -416,7 +420,7 @@ including `data`, `portable.flag` and `tts\languages` separately, then copy
 profile for returning. With 0.10.0 you can also use **⋯ → Back up library**; a
 0.10.0 profile is taken over unchanged. Keep `portable.flag` next to the EXE;
 without it `%APPDATA%\e-reader` is used. Older versions (0.5.0–0.9.0) have no
-backup menu; a ZIP for restoring in 1.0.0-rc.1 must contain only
+backup menu; a ZIP for restoring in 1.0.0 must contain only
 `library.sqlite3`, `state.json` and, if present, `pronunciation.json`. To
 return to 0.5.0–0.10.0, start the kept previous version with the saved profile;
 0.5.0–0.9.0 do not know the 0.10 `state.json` fields and may drop favorites,
@@ -426,9 +430,7 @@ regularly; data is stored unencrypted.
 
 ## Français
 
-**Version préliminaire 1.0.0-rc.1 :** pas encore de version 1.0 stable. Les
-lecteurs d’écran réels, le high-DPI Windows et l’écoute humaine restent à
-vérifier.
+**Version 1.0.0** · Windows 10/11 x64
 
 Ctrl+F lance la recherche, F3 et Maj+F3 parcourent les résultats ; Tab mène à
 la liste des résultats (ouvrir avec Entrée), et les résultats sont accessibles
@@ -442,7 +444,8 @@ dans les réglages), puis les réglages et revient au document ; sinon efface la
 sélection du texte, puis quitte le plein écran.
 
 Décompressez le ZIP dans un dossier accessible en écriture et lancez
-`e-reader.exe`. Importez ou déposez les livres dans la bibliothèque (EPUB,
+`e-reader.exe`. Un seul lecteur peut utiliser le même dossier de données.
+Importez ou déposez les livres dans la bibliothèque déjà ouverte (EPUB,
 PDF texte, DOCX, ODT, TXT, Markdown, HTML). Cliquez pour lire, faites un clic
 droit pour les actions. Réglez la taille des couvertures dans les réglages
 de typographie. Échap ferme les réglages. Modifiez les métadonnées dans la
@@ -498,12 +501,12 @@ par pas de 0,05 ; la hauteur du son reste aussi inchangée que possible, des
 artefacts pouvant apparaître selon la voix. La voix du livre est enregistrée
 par livre et séparée du choix global ; si un livre n’a pas de voix
 enregistrée, une voix installée correspondant à la langue du livre est
-seulement proposée et présélectionnée (allemand ou anglais), sans être
-enregistrée automatiquement comme voix du livre. La dernière phrase entendue
-est enregistrée par livre ; un défilement manuel ou un saut dans le chapitre
-est prioritaire pour la position de lecture, la position d’écoute continue
-d’avancer et l’arrêt ne ramène pas la position de lecture à la phrase
-entendue. Après un redémarrage, la lecture à voix haute reprend là si la
+seulement proposée et présélectionnée (allemand, anglais, français ou espagnol).
+L’aperçu affiche les quatre langues. La dernière phrase entendue est enregistrée
+par livre. Le défilement manuel et le changement de page dans le chapitre sont
+bloqués jusqu’à l’arrêt de la lecture à voix haute, même en pause. Un saut via
+la recherche ou un signet a priorité sur la position d’écoute.
+Après un redémarrage, la lecture à voix haute reprend si la
 position de lecture pointe encore vers la même phrase du même chapitre.
 
 Sous Réglages → Typographie, choisissez le mode de lecture (Défilement, Page
@@ -556,11 +559,12 @@ high-DPI Windows et l’écoute humaine ne sont pas validés et restent à véri
 
 **Bibliothèque :** L’en-tête propose des boutons distincts pour
 **Statistiques**, **Sauvegarder la bibliothèque** et **Restaurer une
-sauvegarde**. Clic droit sur un livre → **Détails du livre** montre la section
+sauvegarde**. Clic droit sur un livre → **Détails du livre** ouvre un éditeur
+qui occupe toute la fenêtre : titre, auteur, description et section
 **Organisation** avec **Favori**, **Genre**, **Série** et **Tome** (0 = sans
 numéro), **Langue**, **Mots-clés (séparés par des virgules)** et **Collections**
 (cocher les collections connues ou **Nouvelle collection** + **Ajouter**) ;
-**Enregistrer l'organisation** les sauvegarde sans changer la progression ni
+**Enregistrer** sauvegarde toutes les modifications sans changer la progression ni
 les dates. Recherchez les auteurs par nom. Filtrez par **Langue**, **Statut**
 (**Non lu**, **En cours**, **Lu**), **Collection** et **Favoris** ; la recherche
 couvre aussi série, genre, mots-clés et collections, et le tri ajoute **Série**
@@ -638,7 +642,7 @@ conservez la version précédente avec son profil pour y revenir. Avec 0.10.0,
 utilisez aussi **⋯ → Sauvegarder la bibliothèque** ; un profil 0.10.0 est repris
 sans modification. Gardez `portable.flag` près de l’EXE ; sans lui,
 `%APPDATA%\e-reader` est utilisé. Les anciennes versions (0.5.0–0.9.0) n’ont pas
-de menu de sauvegarde ; un ZIP à restaurer dans 1.0.0-rc.1 ne doit contenir que
+de menu de sauvegarde ; un ZIP à restaurer dans 1.0.0 ne doit contenir que
 `library.sqlite3`, `state.json` et, s’il existe, `pronunciation.json`. Pour
 revenir à 0.5.0–0.10.0, lancez la version précédente conservée avec le profil
 sauvegardé ; 0.5.0–0.9.0 ne connaissent pas les champs 0.10 de `state.json` et
@@ -649,9 +653,7 @@ les données sont stockées sans chiffrement.
 
 ## Español
 
-**Versión preliminar 1.0.0-rc.1:** no es una versión 1.0 estable. Los lectores
-de pantalla reales, el high-DPI de Windows y la escucha humana siguen pendientes
-de comprobación.
+**Versión 1.0.0** · Windows 10/11 x64
 
 Ctrl+F abre la búsqueda, F3 y Mayús+F3 recorren los resultados; Tab lleva a la
 lista de resultados (abrir con Intro), y los resultados se alcanzan con Tab y se
@@ -665,6 +667,8 @@ los ajustes), luego los ajustes y vuelve al documento; si no borra la selección
 de texto y después sale de la pantalla completa.
 
 Extrae el ZIP en una carpeta con permiso de escritura y ejecuta `e-reader.exe`.
+Solo un lector puede usar la misma carpeta de datos a la vez. Si el lector
+ya está abierto, utiliza esa ventana.
 Importa o arrastra libros a la biblioteca (EPUB, PDF con texto, DOCX, ODT,
 TXT, Markdown, HTML). Haz clic para leer o clic derecho para ver las acciones.
 Ajusta las portadas en Ajustes → Tipografía. Esc cierra los ajustes.
@@ -720,10 +724,11 @@ reanudar. La Velocidad de lectura se ajusta en Ajustes → Leer en voz alta de
 pueden aparecer artefactos según la voz. La voz del libro se guarda por libro y
 separada de la elección global; si un libro no tiene voz guardada, una voz
 instalada adecuada para el idioma del libro solo se propone y preselecciona
-(alemán o inglés), sin guardarse automáticamente como voz del libro. La última
-frase escuchada se guarda por libro; el desplazamiento manual o un salto dentro
-del capítulo tiene prioridad para la posición de lectura, la posición de
-escucha sigue avanzando y al detener no se vuelve a la frase escuchada. Tras
+(alemán, inglés, francés o español). La vista previa muestra los cuatro idiomas.
+La última frase escuchada se guarda por libro. El desplazamiento manual y el
+paso de página dentro del capítulo se bloquean hasta detener la lectura en voz
+alta, incluso durante las pausas. Los saltos desde la búsqueda o los marcadores
+tienen prioridad sobre la posición de escucha. Tras
 reiniciar, la lectura en voz alta continúa ahí si la posición de lectura sigue
 apuntando a la misma frase del mismo capítulo.
 
@@ -779,11 +784,12 @@ pendientes de comprobación.
 
 **Biblioteca:** La cabecera del estante ofrece botones independientes para
 **Estadísticas**, **Crear copia de seguridad** y **Restaurar copia de
-seguridad**. Clic derecho en un libro → **Detalles del libro** muestra la sección
+seguridad**. Clic derecho en un libro → **Detalles del libro** abre un editor
+que ocupa toda la ventana, con título, autor, descripción y la sección
 **Organización** con **Favorito**, **Género**, **Serie** y **Tomo** (0 = sin
 número), **Idioma**, **Etiquetas (separadas por comas)** y **Colecciones**
-(marca las conocidas o usa **Nueva colección** + **Añadir**); **Guardar
-organización** las guarda sin cambiar el progreso ni las fechas. Encima de la
+(marca las conocidas o usa **Nueva colección** + **Añadir**). **Guardar**
+aplica todos los cambios sin modificar el progreso ni las fechas. Encima de la
 lista puedes buscar por autor y filtrar por **Idioma**, **Estado** (**Sin leer**, **En
 curso**, **Leído**), **Colección** y **Favoritos**; la búsqueda incluye también
 serie, género, etiquetas y colecciones, y el orden añade **Serie** (tomos
@@ -858,7 +864,7 @@ programa y conserva la versión anterior con su perfil para volver a ella. Con
 0.10.0 puedes usar además **⋯ → Crear copia de seguridad**; un perfil de 0.10.0
 se adopta sin cambios. Conserva `portable.flag` junto al EXE; sin él se usa
 `%APPDATA%\e-reader`. Las versiones anteriores (0.5.0–0.9.0) no tienen menú de
-copia; un ZIP para restaurar en 1.0.0-rc.1 debe contener solo `library.sqlite3`,
+copia; un ZIP para restaurar en 1.0.0 debe contener solo `library.sqlite3`,
 `state.json` y, si existe, `pronunciation.json`. Para volver a 0.5.0–0.10.0,
 inicia la versión anterior conservada con el perfil guardado; 0.5.0–0.9.0 no
 conocen los campos de 0.10 en `state.json` y pueden perder favoritos,

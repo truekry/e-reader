@@ -3088,17 +3088,15 @@ fn dictionary_add_save_preview_and_delete_rules() {
     ] {
         assert!(has_text(&list, label), "missing {label:?}");
     }
-    // Empty dictionary previews the original sentence for both voices.
+    // Text previews work for all supported languages without any installed voice.
     let texts = text_shapes(&r.shapes);
     assert!(texts
         .iter()
         .any(|t| t.text == "In the book and highlight: Two Pegasi fly. Pegasus stays."));
-    assert!(texts
-        .iter()
-        .any(|t| t.text == "For the English voice: Two Pegasi fly. Pegasus stays."));
-    assert!(texts
-        .iter()
-        .any(|t| t.text == "For the German voice: Two Pegasi fly. Pegasus stays."));
+    for language in ["English", "German", "French", "Spanish"] {
+        let preview = format!("For the {language} voice: Two Pegasi fly. Pegasus stays.");
+        assert!(texts.iter().any(|t| t.text == preview), "missing {preview}");
+    }
 
     // Add entry: empty rule shows validation hint and Save stays disabled.
     let add = only_button(&list, "Add entry").clone();

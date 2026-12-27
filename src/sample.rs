@@ -1,7 +1,7 @@
 //! Shared in-memory sample book for UI/reader development and tests.
 //!
 //! Two chapters, nested TOC entries and two fragments inside the second
-//! chapter. Owned by the coordinator.
+//! chapter.
 
 use std::collections::BTreeMap;
 

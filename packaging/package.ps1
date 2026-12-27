@@ -125,7 +125,8 @@ try {
     # Copy program, marker, README, fonts, catalogs, icon, docs
     # ------------------------------------------------------------------
     Copy-Item -LiteralPath $exePath -Destination (Join-Path $stageDir $exeName)
-    Copy-Item -LiteralPath (Join-Path $scriptDir 'README-portable.md') -Destination (Join-Path $stageDir 'README.md')
+    $manual = Read-TextFile (Join-Path $scriptDir 'README-portable.md')
+    [System.IO.File]::WriteAllText((Join-Path $stageDir 'README.md'), $manual.Replace('](../docs/', '](docs/'), $utf8NoBom)
 
     $flagText = "Portable mode marker for $appName.`r`n" +
         "Keep this file to store library.sqlite3 and state.json in the data folder beside the program.`r`n" +
@@ -152,7 +153,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $docsDir 'EINSCHRAENKUNGEN.md') -Destination (Join-Path $stageDocs 'EINSCHRAENKUNGEN.md')
     Copy-Item -LiteralPath (Join-Path $docsDir "RELEASE-$version.md") -Destination $stageDocs
     $ttsFiles = @('tts/pocket-tts.exe','tts/LICENSE-pocket-tts.txt',
-                  'tts/config/english.yaml','tts/config/german.yaml','tts/languages/README.md')
+                  'tts/config/english.yaml','tts/config/german.yaml','tts/config/french.yaml',
+                  'tts/config/spanish.yaml','tts/languages/README.md')
     $engineHash = '813cabfc2f8fc7a4e5310deda6025426b3164610dd9f3c3098a6078e5cc1895a'
     if ((Get-FileHash (Join-Path $scriptDir 'tts/pocket-tts.exe')).Hash -ne $engineHash) {
         throw 'Unexpected Pocket TTS binary'

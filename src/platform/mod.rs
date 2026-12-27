@@ -1,6 +1,5 @@
 //! Platform services: system language, system theme, palette, i18n and
 //! configurable shortcuts.
-//! Owned by Subagent 4 (`src/platform/`, `src/settings/`, `assets/i18n/`).
 
 pub mod i18n;
 pub mod palette;

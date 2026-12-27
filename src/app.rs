@@ -1,5 +1,4 @@
-//! Coordinator: window integration, background jobs, reading state and
-//! persistence. Owned by the coordinator.
+//! Window integration, background jobs, reading state and persistence.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -70,7 +69,7 @@ enum LibraryResult {
         languages: BTreeMap<String, String>,
     },
     ChapterSaved(Box<OpenedBookData>),
-    Saved,
+    Saved(String, Option<Box<Organization>>),
     Deleted(String),
     Done,
     Opened(Box<OpenedBookData>),
@@ -300,8 +299,12 @@ pub struct ReaderApp {
 }
 
 impl ReaderApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, initial_path: Option<PathBuf>) -> Self {
-        let mut app = Self::with_storage(cc.egui_ctx.clone(), Storage::discover(), initial_path);
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        storage: Storage,
+        initial_path: Option<PathBuf>,
+    ) -> Self {
+        let mut app = Self::with_storage(cc.egui_ctx.clone(), storage, initial_path);
         app.scan_voices();
         app.dictionary_job(None);
         let tx = app.tx.clone();
@@ -1546,9 +1549,7 @@ impl eframe::App for ReaderApp {
                 self.nav.note_open() || self.nav.dialog_open() || self.reader.zoom.is_some();
             let input_dialog_open =
                 self.chrome.tools_open() || ctx.memory(|m| m.top_modal_layer().is_some());
-            // While read-aloud is starting but has not marked its first
-            // sentence yet, auto-scroll must not request an automatic chapter
-            // change that would abort the loading speech session.
+            // Protect the chapter position even before the first sentence is marked.
             let speech_loading = self.pending_speech.is_some()
                 || (self.speech.as_ref().is_some_and(|session| !session.preview)
                     && self.reader.marked_sentence().is_none());
@@ -1628,7 +1629,8 @@ impl eframe::App for ReaderApp {
                                 has_next: bool,
                                 input_enabled: bool|
              -> ReaderOutput {
-                let show_input = input_enabled && !overlay_open && !input_dialog_open;
+                let show_input =
+                    input_enabled && !overlay_open && !input_dialog_open && !speech_loading;
                 if show_input && !busy {
                     edit = chapter::gesture(ui, i18n, reader, &mut menu);
                     document_drawn = true;
@@ -1693,21 +1695,6 @@ impl eframe::App for ReaderApp {
         }
         if tools_were_open && !self.chrome.tools_open() {
             restore_focus = true;
-        }
-
-        if !self.speech_manual
-            && self.speech.as_ref().is_some_and(|session| !session.preview)
-            && !self.reader.follows_speech()
-        {
-            if self.paused_at_chapter_end {
-                // Manual scrolling while paused at the chapter end drops the pending jump.
-                self.speech_manual = true;
-                self.position_override = None;
-                self.stop_speech();
-            } else {
-                self.speech_manual = true;
-                self.position_override = None;
-            }
         }
 
         // Escape leaves fullscreen after popups, dialogs and settings had their turn.
@@ -3175,7 +3162,7 @@ mod tests {
         app.command(Command::Open(id.clone()));
         app.command(Command::Delete(id.clone()));
         app.command(Command::Edit(id.clone()));
-        app.command(Command::Save(entry.clone()));
+        app.command(Command::Save(entry.clone(), None));
         app.command(Command::Organize(id.clone(), Organization::default()));
         app.command(Command::Backup);
         app.command(Command::Restore);
@@ -4185,7 +4172,7 @@ mod tests {
     }
 
     #[test]
-    fn shelf_context_menu_and_modal_block_global_shortcuts() {
+    fn shelf_context_menu_and_full_window_details_block_global_shortcuts() {
         use eframe::egui::accesskit::Role;
         use egui::{Key, Modifiers};
         let size = egui::vec2(1000., 700.);
@@ -4259,17 +4246,33 @@ mod tests {
         for _ in 0..3 {
             let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
         }
-        assert!(
-            app.ctx.memory(|m| m.top_modal_layer().is_some()),
-            "details modal is open"
-        );
+        assert!(app.shelf.editing());
+        assert!(app.ctx.memory(|m| m.top_modal_layer().is_none()));
+        let output = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
+        let nodes = test_nodes(&output, app.ctx.pixels_per_point());
+        assert!(!nodes.iter().any(|node| node.role == Role::Button
+            && node
+                .label
+                .as_deref()
+                .is_some_and(|label| label.contains(&title))));
+        let field = |label: &str| {
+            nodes
+                .iter()
+                .find(|node| {
+                    node.role == Role::TextInput && node.names.iter().any(|name| name == label)
+                })
+                .and_then(|node| node.rect)
+                .unwrap_or_else(|| panic!("missing field: {label}"))
+        };
+        assert!(field("Title").left() < 60.);
+        assert!(field("Genre").right() > size.x - 60.);
         let _ = render_test_output_sized(
             &mut app,
             &mut frame,
             size,
             vec![key_event(Key::L, Modifiers::CTRL, true)],
         );
-        assert!(!app.library_busy, "Ctrl+L must not run behind a modal");
+        assert!(!app.library_busy, "Ctrl+L must not interrupt editing");
         let _ = render_test_output_sized(
             &mut app,
             &mut frame,
@@ -4281,6 +4284,71 @@ mod tests {
             let _ = render_test_output_sized(&mut app, &mut frame, size, Vec::new());
         }
         assert!(app.ctx.memory(|m| m.top_modal_layer().is_none()));
+        assert!(!app.shelf.editing());
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saving_book_details_updates_the_edition_and_the_profile_together() {
+        let (mut app, root, _frame) = test_app("book-details");
+        app.refresh_shelf(vec![PathBuf::from("tests/fixtures/epub2_nested.epub")]);
+        settle_library(&mut app);
+        let mut book = app.entries[0].clone();
+        let id = book.id.clone();
+        app.command(Command::Edit(id.clone()));
+        book.title = "Updated edition".into();
+        let org = Organization {
+            genre: "Mystery".into(),
+            favorite: true,
+            ..Default::default()
+        };
+        app.command(Command::Save(book, Some(Box::new(org))));
+        settle_library(&mut app);
+        assert!(!app.shelf.editing());
+        assert_eq!(app.entries[0].title, "Updated edition");
+        let saved = app.storage.load();
+        assert!(saved.library[&id].favorite);
+        assert_eq!(saved.library[&id].genre, "Mystery");
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_book_details_save_keeps_the_draft_and_original_organization() {
+        let (mut app, root, _frame) = test_app("book-details-error");
+        app.refresh_shelf(vec![PathBuf::from("tests/fixtures/epub2_nested.epub")]);
+        settle_library(&mut app);
+        let mut book = app.entries[0].clone();
+        let id = book.id.clone();
+        app.command(Command::Edit(id.clone()));
+        let original = app.data.library[&id].clone();
+        let org = Box::new(Organization {
+            favorite: true,
+            collections: vec!["Mystery".into()],
+            ..Default::default()
+        });
+        book.id = "missing".into();
+        app.command(Command::Save(book.clone(), Some(org.clone())));
+        settle_library(&mut app);
+        assert!(app.library_error.take().is_some() && app.shelf.editing());
+        assert_eq!(app.data.library[&id], original);
+        assert!(!app.data.library.contains_key("missing"));
+
+        // A directory in place of the temporary state file forces the second write to fail.
+        std::fs::create_dir(app.storage.data_dir().join("state.json.tmp")).unwrap();
+        book.id = id.clone();
+        book.title = "Updated edition".into();
+        app.command(Command::Save(book, Some(org)));
+        settle_library(&mut app);
+        assert_eq!(app.entries[0].title, "Updated edition");
+        assert_eq!(
+            app.library_error,
+            Some(app.i18n.tr("error.organization_save"))
+        );
+        assert!(app.shelf.editing());
+        assert_eq!(app.data.library[&id], original);
+        assert!(app.data.collections.is_empty());
         drop(app);
         std::fs::remove_dir_all(root).unwrap();
     }

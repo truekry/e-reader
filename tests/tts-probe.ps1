@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Reproducible Windows probe for Pocket TTS (voice_roadmap.md, step 1).
+    Reproducible Windows probe for Pocket TTS with English and German voices.
 
 .DESCRIPTION
     Starts the supplied pocket-tts.exe once per voice from a separate engine
@@ -990,7 +990,7 @@ function Write-ProbeSummary {
 }
 
 try {
-    Write-Host '=== TTS probe (voice_roadmap.md, step 1) ==='
+    Write-Host '=== Pocket TTS probe ==='
     Write-Host 'OFFLINE PREREQUISITE (operator): block network access for pocket-tts.exe externally'
     Write-Host '(firewall or network). This script downloads nothing and changes no firewall, proxy,'
     Write-Host 'DNS or other network settings. It only connects to 127.0.0.1. A fresh cache is'
@@ -1144,7 +1144,7 @@ try {
     }
 
     $record = [ordered]@{
-        Probe           = 'tests/tts-probe.ps1 (voice_roadmap.md step 1)'
+        Probe           = 'tests/tts-probe.ps1'
         StartedAt       = $startedAt
         CompletedAt     = (Get-Date).ToString('o')
         EngineDir       = $engineRoot

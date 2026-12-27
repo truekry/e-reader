@@ -1,13 +1,12 @@
 # Grenzen des Readers
 
-Diese Grenzen gelten für die Vorabversion 1.0.0-rc.1 (keine stabile
-1.0-Freigabe).
+Stand: e-reader 1.0.0 für Windows x64.
 
 - Die Suche findet Text innerhalb eines Absatzes und zeigt bis zu 10.000
   Treffer. Nicht lesbare Kapitel liefern keine Treffer. Bei manuellen
   Kapitelwechseln endet die laufende Sprachausgabe.
 
-- Vorlesen unterstützt die lokalen Varianten `english` und `german`. Die
+- Vorlesen unterstützt `german`, `english`, `french` und `spanish`. Die
   Satzgrenzen werden geschätzt. Abkürzungen und sehr lange Sätze können
   unpassende Pausen verursachen. Die tatsächliche Aussprache hängt von der
   Stimme ab. Standardmäßig wird am Kapitelende im nächsten lesbaren
@@ -31,16 +30,17 @@ Diese Grenzen gelten für die Vorabversion 1.0.0-rc.1 (keine stabile
   unverändert lässt; je nach Stimme können Artefakte auftreten. Eine falsch
   einsortierte, technisch kompatible Stimme lässt sich nicht zuverlässig
   erkennen. Die Buchstimme wird pro Buch gespeichert und ist von der globalen
-  Stimmwahl getrennt; einen Sprachvorschlag aus den EPUB-Metadaten gibt es nur
-  für Deutsch und Englisch und nur, wenn eine passende Stimme installiert ist.
+  Stimmwahl getrennt. Bei passender installierter Stimme gibt es für Deutsch,
+  Englisch, Französisch und Spanisch einen Vorschlag aus den EPUB-Metadaten.
   Er wird nur vorausgewählt und nicht automatisch als Buchstimme gespeichert.
   Eine gespeicherte, aber fehlende Stimme bleibt erhalten und wird gemeldet.
   Die Hörposition wird nur dann zum Fortsetzen genutzt, wenn die Leseposition im
   selben Kapitel noch auf denselben Satz zeigt; sonst beginnt das Vorlesen an
-  der sichtbaren Textstelle. Manuelles Scrollen oder ein Sprung im Kapitel hat
-  Vorrang für die Leseposition; die Hörposition läuft weiter, und beim Stoppen
-  springt die Leseposition nicht zum gehörten Satz zurück. Ohne manuelles
-  Scrollen oder Sprung bleibt der zuletzt gehörte Satz auch über mehrfaches
+  der sichtbaren Textstelle. Während des Vorlesens und in Pausen ist das
+  manuelle Scrollen und Blättern im Kapitel bis zum Stopp gesperrt. Ein
+  gezielter Sprung über Suche oder Lesezeichen hat Vorrang für die
+  Leseposition; die Hörposition läuft weiter. Ohne solchen Sprung
+  bleibt der zuletzt gehörte Satz auch über mehrfaches
   Speichern erhalten. Der Einschlaftimer zählt die Laufzeit ab Start herunter
   (kein fester Uhrzeitpunkt); die Kapitelende-Wahl speichert keinen Zeitpunkt.
   Beide Wahlen werden nicht über einen Neustart gespeichert.
@@ -153,13 +153,20 @@ Diese Grenzen gelten für die Vorabversion 1.0.0-rc.1 (keine stabile
   Grenzen. Die Länge ist eine Näherung anhand durch Leerraum getrennter Wörter.
 - Die Datenbank enthält die importierten Originale und bei Bedarf zusätzliche
   Lesefassungen. Für Änderungen wird zeitweise weiterer Platz benötigt.
-  Zum Kopieren alle Instanzen schließen. Gleichzeitiges Bearbeiten desselben
-  Buchs in mehreren Instanzen kann Änderungen überschreiben.
+  Pro Datenordner kann auf demselben Windows-Rechner nur eine Instanz ab
+  Version 1.0.0 laufen. Beim zweiten Start erscheint ein Hinweis. Eine
+  mitgegebene Datei wird dabei nicht importiert. Andere Rechner, ältere
+  Versionen und externe Programme beachten diese Sperre nicht.
 - Die lokale Bibliothek ist unverschlüsselt. Löschen im Regal entfernt die
   gespeicherten Fassungen sowie Lesestelle, Lesezeichen, Stimme,
   Hörposition, Leseprofil und Bibliotheksdatensatz des Buchs; die Quelldatei
   bleibt bestehen. Bereits gezählte Lesezeit und Wörter bleiben in der globalen
   Statistik erhalten. Vor Updates den Ordner `data` sichern.
+- **Buchdetails** speichert Titel, Autor und Beschreibung in der Bibliothek
+  und anschließend die Organisation im Profil. Scheitert der zweite Schritt,
+  bleiben die Buchdaten gespeichert. Der Reader meldet den Fehler und lässt
+  die Bearbeitung geöffnet. Bei reinen Organisationsänderungen bleibt die
+  EPUB-Datei unverändert.
 - Bibliothek und Organisation: Favorit, Genre, Buchreihe, Bandnummer, Sprache,
   Schlagwörter und Sammlungen werden nur lokal in `state.json` gespeichert,
   nicht in EPUB-Dateien geschrieben und – außer der Sprache – nicht aus
@@ -269,9 +276,9 @@ Diese Grenzen gelten für die Vorabversion 1.0.0-rc.1 (keine stabile
   Profils. Für eine Wiederherstellung werden neben dem Datenordner ein
   Staging-Ordner (`e-reader-restore-*`) mit den entpackten Dateien und nach dem
   Tausch der Ordner `e-reader-previous-*` mit den bisherigen Profildateien
-  angelegt; dieser Platz muss zusätzlich frei sein. Es gibt keine Sperre gegen
-  andere Instanzen: vor Sicherung, Wiederherstellung und manuellem Kopieren
-  alle Instanzen schließen. Sicherung und Wiederherstellung sind gesperrt,
+  angelegt; dieser Platz muss zusätzlich frei sein. Vor Sicherung und
+  Wiederherstellung ältere Versionen schließen. Zum manuellen Kopieren
+  auch den aktuellen Reader beenden. Sicherung und Wiederherstellung sind gesperrt,
   solange die Bibliothek beschäftigt ist, eine Speicherung läuft oder ein
   Dialog aktiv ist, sowie bei schreibgeschütztem Datenordner. Die
   Wiederherstellung geht nur vom Regal aus (kein geöffnetes Buch, kein

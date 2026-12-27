@@ -123,7 +123,14 @@ impl ReaderApp {
         match command {
             Command::Backup => self.start_backup_operation(false),
             Command::Restore => self.start_backup_operation(true),
-            Command::Organize(id, organization) => self.organize_book(id, organization),
+            Command::Save(..) | Command::Organize(..) if self.storage.read_only() => {
+                self.library_error = Some(self.i18n.tr("notice.read_only_storage"));
+            }
+            Command::Organize(id, organization) => {
+                if self.organize_book(id, organization) {
+                    self.shelf.return_to_shelf(&self.ctx);
+                }
+            }
             Command::Import => self.run_library(|db| match file_dialog().pick_files() {
                 Some(paths) => import_files(db, paths),
                 None => Ok(LibraryResult::Done),
@@ -143,13 +150,14 @@ impl ReaderApp {
             }),
             Command::Edit(id) => {
                 if let Some(entry) = self.entries.iter().find(|e| e.id == id) {
-                    self.shelf.set_draft(entry.clone());
+                    self.shelf
+                        .set_draft(entry.clone(), self.data.library.get(&id));
                     self.ctx.request_repaint();
                 }
             }
-            Command::Save(entry) => self.run_library(move |db| {
+            Command::Save(entry, organization) => self.run_library(move |db| {
                 library::save_metadata(db, &entry)?;
-                Ok(LibraryResult::Saved)
+                Ok(LibraryResult::Saved(entry.id, organization))
             }),
             Command::Export(id, original) => {
                 let Some(entry) = self.entries.iter().find(|e| e.id == id) else {
@@ -235,42 +243,43 @@ impl ReaderApp {
         self.run_library(move |db| backup::choose(db, restore, &confirm));
     }
 
-    fn organize_book(&mut self, id: String, organization: Organization) {
+    fn organize_book(&mut self, id: String, organization: Organization) -> bool {
         if id.trim().is_empty() || id.contains('\0') {
-            return;
+            return false;
         }
         if self.persist_locked {
             self.show_recovery_error();
-            return;
+            return false;
         }
-        let previous = self
-            .data
-            .library
-            .get(&id)
-            .map(|record| record.collections.clone())
-            .unwrap_or_default();
+        let previous = self.data.library.get(&id).cloned();
+        let collections = self.data.collections.clone();
         self.data
             .library
             .entry(id.clone())
             .or_default()
             .apply_organization(&organization);
-        let current = self
-            .data
-            .library
-            .get(&id)
-            .map(|record| record.collections.clone())
-            .unwrap_or_default();
+        let current = &self.data.library[&id].collections;
         let removed: Vec<String> = previous
-            .into_iter()
+            .iter()
+            .flat_map(|record| &record.collections)
             .filter(|name| !current.iter().any(|kept| kept.eq_ignore_ascii_case(name)))
+            .cloned()
             .collect();
         merge_collections(&mut self.data, &removed);
         self.data.sanitize();
         if self.persist_checked().is_err() {
+            self.data.collections = collections;
+            if let Some(record) = previous {
+                self.data.library.insert(id, record);
+            } else {
+                self.data.library.remove(&id);
+            }
             self.storage_notice_once();
+            return false;
         }
         self.shelf.invalidate();
         self.ctx.request_repaint();
+        true
     }
 
     fn apply_book_languages(&mut self, languages: &BTreeMap<String, String>) -> bool {
@@ -434,11 +443,16 @@ impl ReaderApp {
                 let path = self.view.book.as_ref().unwrap().source_path.clone();
                 self.finish_open(path, *book);
             }
-            Ok(LibraryResult::Saved) => {
-                self.shelf.saved();
+            Ok(LibraryResult::Saved(id, organization)) => {
+                if organization.is_none_or(|org| self.organize_book(id, *org)) {
+                    self.shelf.return_to_shelf(&self.ctx);
+                } else {
+                    self.library_error = Some(self.i18n.tr("error.organization_save"));
+                }
                 self.refresh_shelf(Vec::new());
             }
             Ok(LibraryResult::Deleted(id)) => {
+                self.shelf.close_editor();
                 self.shelf.invalidate();
                 self.entries.retain(|e| e.id != id);
                 let removed_collections = self

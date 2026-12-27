@@ -1301,7 +1301,8 @@ mod tests {
         let de = I18n::load(LanguagePref::De, Language::En);
         assert_eq!(language_label(&de, "english"), "Englisch");
         assert_eq!(language_label(&de, "german"), "Deutsch");
-        assert_eq!(language_label(&de, "french"), "French");
+        assert_eq!(language_label(&de, "french"), "Französisch");
+        assert_eq!(language_label(&de, "spanish"), "Spanisch");
         let en = I18n::load(LanguagePref::En, Language::En);
         assert_eq!(language_label(&en, "english"), "English");
         assert_eq!(language_label(&en, "german"), "German");

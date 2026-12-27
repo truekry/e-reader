@@ -1,8 +1,4 @@
-//! Library shelf: a responsive, virtualized cover grid with search and sort,
-//! a details/context-menu flow (read, edit, export,
-//! delete with confirmation) and an editor dialog for metadata.
-//! The editor tracks unsaved changes and asks before discarding
-//! them, including on window close.
+//! Library shelf with a searchable cover grid and full-window book details.
 
 use std::collections::HashMap;
 #[cfg(test)]
@@ -29,7 +25,6 @@ use crate::ui::widgets::{paint_icon, Icon};
 enum MenuAction {
     Read,
     Details,
-    Edit,
     ExportOriginal,
     ExportCurrent,
     Delete,
@@ -77,7 +72,7 @@ pub enum Command {
     Delete(String),
     /// Load the book into the editor; the host answers with [`Shelf::set_draft`].
     Edit(String),
-    Save(Entry),
+    Save(Entry, Option<Box<Organization>>),
     /// Export a book; `bool` is `true` for the original EPUB, `false` for the edited one.
     Export(String, bool),
     /// Replace the personal organization data of a book.
@@ -91,10 +86,8 @@ pub struct Shelf {
     sort: SortKey,
     filters: Filters,
     stats_open: bool,
-    details: Option<String>,
-    /// Editable organization draft while the details dialog is open.
-    org: Option<OrgDraft>,
-    confirm_delete: bool,
+    org: OrgDraft,
+    confirm_delete: Option<String>,
     working: Option<Entry>,
     baseline: Option<Entry>,
     saving: bool,
@@ -176,9 +169,8 @@ impl Filters {
     }
 }
 
-/// Editable organization fields shown in the details dialog.
+#[derive(Default)]
 struct OrgDraft {
-    id: String,
     org: Organization,
     /// Comma-separated tag input, parsed when saving.
     tags_text: String,
@@ -187,10 +179,9 @@ struct OrgDraft {
 }
 
 impl OrgDraft {
-    fn new(id: &str, record: Option<&BookRecord>) -> Self {
+    fn new(record: Option<&BookRecord>) -> Self {
         let org = record.map(BookRecord::organization).unwrap_or_default();
         Self {
-            id: id.to_owned(),
             tags_text: org.tags.join(", "),
             org,
             new_collection: String::new(),
@@ -234,9 +225,8 @@ impl Default for Shelf {
             sort: SortKey::Title,
             filters: Filters::default(),
             stats_open: false,
-            details: None,
-            org: None,
-            confirm_delete: false,
+            org: OrgDraft::default(),
+            confirm_delete: None,
             working: None,
             baseline: None,
             saving: false,
@@ -320,14 +310,6 @@ impl Shelf {
 
         self.refresh_options(entries, library);
 
-        // Closing the window while editing must not lose edits: cancel the OS
-        // close request and route it through the normal discard confirmation.
-        if !busy && self.working.is_some() && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.confirm_discard = true;
-            self.close_after_discard = true;
-        }
-
         // A save request that never made the host busy again may be retried.
         if self.saving && !busy {
             self.saving = false;
@@ -340,8 +322,44 @@ impl Shelf {
         let frame = Frame::new()
             .fill(ui.visuals().panel_fill)
             .inner_margin(Margin::symmetric(pad, if narrow { 16 } else { 22 }));
+        let mut close = false;
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             ui.spacing_mut().button_padding = vec2(14., 8.);
+            if let (Some(w), Some(baseline)) = (&mut self.working, &self.baseline) {
+                if busy || self.confirm_discard || self.confirm_delete.is_some() {
+                    ui.disable();
+                }
+                let escape = ui.is_enabled()
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                let out = editor_ui(
+                    ui,
+                    w,
+                    baseline,
+                    &mut self.org,
+                    library,
+                    lang,
+                    self.saving,
+                    &mut self.covers,
+                );
+                cmd = out.command;
+                if out.dirty && ctx.input(|i| i.viewport().close_requested()) {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                    self.confirm_discard = true;
+                    self.close_after_discard = true;
+                } else if out.delete {
+                    self.confirm_delete = Some(w.id.clone());
+                } else if matches!(cmd, Some(Command::Save(..) | Command::Organize(..))) {
+                    self.saving = true;
+                } else if out.close || escape {
+                    if out.dirty {
+                        self.confirm_discard = true;
+                        self.close_after_discard = false;
+                    } else {
+                        close = true;
+                    }
+                }
+                return;
+            }
             header(ui, entries, self, lang, busy, &mut cmd);
             self.refresh_order(entries, library);
             let filters_active = self.filters.active();
@@ -361,7 +379,6 @@ impl Shelf {
                 if covers.len() > 128 {
                     covers.clear();
                 }
-                let details = &mut self.details;
                 let confirm_delete = &mut self.confirm_delete;
                 let row_w = cols as f32 * card_w + GAP * cols.saturating_sub(1) as f32;
                 let offset = ((avail - row_w) * 0.5).max(0.0);
@@ -469,7 +486,6 @@ impl Shelf {
                                                 action,
                                                 &entry.id,
                                                 &mut cmd,
-                                                details,
                                                 confirm_delete,
                                             );
                                             ui.data_mut(|data| {
@@ -499,60 +515,37 @@ impl Shelf {
             }
         });
 
-        if let Some(id) = self.details.clone() {
+        if let Some(id) = self.confirm_delete.clone() {
             if let Some(entry) = entries.iter().find(|e| e.id == id) {
-                if self.org.as_ref().map(|draft| draft.id.as_str()) != Some(id.as_str()) {
-                    self.org = Some(OrgDraft::new(&id, library.library.get(&id)));
-                }
-                let width = (ctx.content_rect().width() - 56.0).clamp(280.0, 580.0);
-                let covers = &mut self.covers;
-                let confirm_delete = &mut self.confirm_delete;
-                let org = self.org.as_mut().expect("organization draft exists");
-                let mut close = false;
-                let mut dcmd: Option<Command> = None;
-                let modal = Modal::new(Id::unique("shelf-details")).show(&ctx, |ui| {
-                    ui.set_width(width);
-                    let (c, cc) = ScrollArea::vertical()
-                        .id_salt("detail-body")
-                        .max_height(ctx.content_rect().height() - 48.)
-                        .show(ui, |ui| {
-                            details_ui(
-                                ui,
-                                entry,
-                                library.library.get(&id),
-                                t,
-                                lang,
-                                busy,
-                                covers,
-                                confirm_delete,
-                                &library.collections,
-                                org,
-                            )
-                        })
-                        .inner;
-                    close = c;
-                    dcmd = cc;
-                });
-                let had_command = dcmd.is_some();
-                if let Some(c) = dcmd {
-                    cmd = Some(c);
-                }
-                if close || modal.should_close() {
-                    let closed_id = self.details.take();
-                    self.org = None;
-                    self.confirm_delete = false;
-                    if !had_command {
-                        if let Some(id) = closed_id {
-                            if entries.iter().any(|entry| entry.id == id) {
-                                defer_focus(&ctx, card_widget_id(&id));
-                            }
+                let modal = Modal::new(Id::unique("shelf-delete")).show(&ctx, |ui| {
+                    ui.set_width((ctx.content_rect().width() - 56.).clamp(250., 420.));
+                    ui.heading(t.delete_confirm_title);
+                    ui.add(
+                        Label::new(
+                            RichText::new(truncate_chars(display_title(entry, t), 100)).strong(),
+                        )
+                        .wrap(),
+                    );
+                    ui.add(Label::new(t.delete_confirm_body).wrap());
+                    ui.add_space(10.);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(t.cancel).clicked() {
+                            ui.close();
                         }
+                        if danger_button(ui, t.delete_confirm).clicked() {
+                            cmd = Some(Command::Delete(id.clone()));
+                            ui.close();
+                        }
+                    });
+                });
+                if modal.should_close() {
+                    self.confirm_delete = None;
+                    if cmd.is_none() && !self.editing() {
+                        defer_focus(&ctx, card_widget_id(&id));
                     }
                 }
             } else {
-                self.details = None;
-                self.org = None;
-                self.confirm_delete = false;
+                self.confirm_delete = None;
             }
         }
 
@@ -573,100 +566,60 @@ impl Shelf {
             }
         }
 
-        if self.working.is_some() {
-            let dirty = match (&self.working, &self.baseline) {
-                (Some(w), Some(b)) => draft_differs(w, b),
-                _ => false,
-            };
-            let width = (ctx.content_rect().width() - 56.0).clamp(300.0, 700.0);
-            let saving = self.saving;
-            let working = &mut self.working;
-            let editing_id = working.as_ref().map(|w| w.id.clone());
-            let mut out = EditorOut::default();
-            let modal = Modal::new(Id::unique("shelf-editor")).show(&ctx, |ui| {
-                ui.set_width(width);
-                if busy {
-                    ui.disable();
-                }
-                if let Some(w) = working.as_mut() {
-                    out = editor_ui(ui, w, t, busy, saving, dirty);
-                }
-            });
-            // While the discard prompt is on top it owns Escape and backdrop closes.
-            let modal_close = !self.confirm_discard && modal.should_close();
-
-            if out.save && !busy && !self.saving {
-                if let Some(w) = self.working.as_ref() {
-                    cmd = Some(Command::Save(w.clone()));
-                    self.saving = true;
-                }
-            } else if !busy && !self.confirm_discard && (out.close || modal_close) {
-                if dirty {
-                    self.confirm_discard = true;
-                    self.close_after_discard = false;
-                } else {
-                    self.close_editor();
-                    if let Some(id) = editing_id.as_deref() {
-                        if entries.iter().any(|entry| entry.id == id) {
-                            defer_focus(&ctx, card_widget_id(id));
-                        }
+        if self.confirm_discard && !busy {
+            let cw = (ctx.content_rect().width() - 56.0).clamp(280.0, 400.0);
+            let mut discard = false;
+            let mut keep = false;
+            let resp = Modal::new(Id::unique("shelf-discard")).show(&ctx, |ui| {
+                ui.set_width(cw);
+                let v = ui.visuals().clone();
+                ui.label(RichText::new(t.discard_title).size(17.0).strong());
+                ui.add_space(6.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(t.discard_body)
+                            .size(13.0)
+                            .color(v.text_color()),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(14.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if danger_button(ui, t.discard).clicked() {
+                        discard = true;
                     }
-                }
-            }
-
-            if self.confirm_discard {
-                let cw = (ctx.content_rect().width() - 56.0).clamp(280.0, 400.0);
-                let mut discard = false;
-                let mut keep = false;
-                let resp = Modal::new(Id::unique("shelf-discard")).show(&ctx, |ui| {
-                    ui.set_width(cw);
-                    let v = ui.visuals().clone();
-                    ui.label(RichText::new(t.discard_title).size(17.0).strong());
-                    ui.add_space(6.0);
-                    ui.add(
-                        Label::new(
-                            RichText::new(t.discard_body)
-                                .size(13.0)
-                                .color(v.text_color()),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(14.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if danger_button(ui, t.discard).clicked() {
-                            discard = true;
-                        }
-                        if ui.button(t.keep_editing).clicked() {
-                            keep = true;
-                        }
-                    });
+                    if ui.button(t.keep_editing).clicked() {
+                        keep = true;
+                    }
                 });
-                let esc = resp.should_close();
-                if discard {
-                    let close_app = self.close_after_discard;
-                    self.close_editor();
-                    if let Some(id) = editing_id.as_deref() {
-                        if entries.iter().any(|entry| entry.id == id) {
-                            defer_focus(&ctx, card_widget_id(id));
-                        }
-                    }
-                    if close_app {
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                } else if keep || esc {
-                    self.confirm_discard = false;
-                    self.close_after_discard = false;
+            });
+            let esc = resp.should_close();
+            if discard {
+                close = true;
+                if self.close_after_discard {
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
+            } else if keep || esc {
+                self.confirm_discard = false;
+                self.close_after_discard = false;
             }
         }
 
         apply_deferred_focus(&ctx);
+        if close {
+            if cmd.is_none() {
+                self.return_to_shelf(&ctx);
+            } else {
+                self.close_editor();
+            }
+        }
         cmd
     }
 
     /// Load a draft into the editor. Call once when opening the editor; replaces
     /// any existing draft.
-    pub fn set_draft(&mut self, draft: Entry) {
+    pub fn set_draft(&mut self, draft: Entry, record: Option<&BookRecord>) {
+        self.org = OrgDraft::new(record);
         self.working = Some(draft.clone());
         self.baseline = Some(draft);
         self.confirm_discard = false;
@@ -674,17 +627,22 @@ impl Shelf {
         self.saving = false;
     }
 
-    /// Close the editor after the host saved the draft successfully.
-    pub fn saved(&mut self) {
+    /// Return focus to the edited book after saving or cancelling.
+    pub fn return_to_shelf(&mut self, ctx: &egui::Context) {
+        if let Some(w) = &self.working {
+            defer_focus(ctx, card_widget_id(&w.id));
+        }
         self.close_editor();
     }
 
-    /// Whether the editor dialog is open.
+    /// Whether the book details screen is open.
     pub fn editing(&self) -> bool {
         self.working.is_some()
     }
 
-    fn close_editor(&mut self) {
+    pub(crate) fn close_editor(&mut self) {
+        self.org = OrgDraft::default();
+        self.confirm_delete = None;
         self.working = None;
         self.baseline = None;
         self.confirm_discard = false;
@@ -2272,23 +2230,14 @@ fn apply_menu_action(
     action: MenuAction,
     id: &str,
     cmd: &mut Option<Command>,
-    details: &mut Option<String>,
-    confirm_delete: &mut bool,
+    confirm_delete: &mut Option<String>,
 ) {
     match action {
         MenuAction::Read => *cmd = Some(Command::Open(id.to_owned())),
-        MenuAction::Details => {
-            *details = Some(id.to_owned());
-            *confirm_delete = false;
-        }
-        MenuAction::Edit => *cmd = Some(Command::Edit(id.to_owned())),
+        MenuAction::Details => *cmd = Some(Command::Edit(id.to_owned())),
         MenuAction::ExportOriginal => *cmd = Some(Command::Export(id.to_owned(), true)),
         MenuAction::ExportCurrent => *cmd = Some(Command::Export(id.to_owned(), false)),
-        // Deleting always goes through the existing confirmation in the details dialog.
-        MenuAction::Delete => {
-            *details = Some(id.to_owned());
-            *confirm_delete = true;
-        }
+        MenuAction::Delete => *confirm_delete = Some(id.to_owned()),
     }
 }
 
@@ -2418,9 +2367,6 @@ fn context_menu_ui(ui: &mut Ui, entry: &Entry, t: &T, focus_first: bool) -> Opti
     if menu_button(ui, t.details, MenuAction::Details, &v, false, false).clicked() {
         out = Some(MenuAction::Details);
     }
-    if menu_button(ui, t.edit, MenuAction::Edit, &v, false, false).clicked() {
-        out = Some(MenuAction::Edit);
-    }
     menu_separator(ui, &v);
     if menu_button(
         ui,
@@ -2481,44 +2427,15 @@ fn section_label(ui: &mut Ui, v: &egui::Visuals, text: &str) {
     ui.add_space(3.0);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn details_ui(
     ui: &mut Ui,
-    entry: &Entry,
+    entry: &mut Entry,
     record: Option<&BookRecord>,
     t: &T,
     lang: Language,
-    busy: bool,
     covers: &mut CoverCache,
-    confirm_delete: &mut bool,
-    known_collections: &[String],
-    org: &mut OrgDraft,
-) -> (bool, Option<Command>) {
+) {
     let v = ui.visuals().clone();
-    let mut close = false;
-    let mut command = None;
-
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (mark, _) = ui.allocate_exact_size(vec2(4.0, 20.0), Sense::hover());
-        ui.painter()
-            .rect_filled(mark, 2.0, v.widgets.active.bg_stroke.color);
-        ui.label(
-            RichText::new(t.details)
-                .size(20.0)
-                .strong()
-                .color(v.strong_text_color()),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if busy {
-                ui.label("…");
-            }
-            if close_button(ui, t) {
-                close = true;
-            }
-        });
-    });
-    ui.add_space(10.0);
 
     if ui.available_width() < 360.0 {
         ui.horizontal(|ui| {
@@ -2545,103 +2462,27 @@ fn details_ui(
     }
 
     ui.add_space(12.0);
-    section_label(ui, &v, t.description);
-    let desc = entry.description.trim();
-    if desc.is_empty() {
-        ui.label(
-            RichText::new(t.no_description)
-                .size(13.0)
-                .italics()
-                .color(v.weak_text_color()),
-        );
-    } else {
-        ScrollArea::vertical()
-            .id_salt("shelf-details-desc")
-            .max_height(110.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.add(Label::new(RichText::new(desc).size(13.0).color(v.text_color())).wrap());
-            });
+    for (label, text) in [
+        (t.field_title, &mut entry.title),
+        (t.field_author, &mut entry.author),
+    ] {
+        let id = field_label_id(ui, &v, label);
+        ui.add(
+            TextEdit::singleline(text)
+                .desired_width(f32::INFINITY)
+                .hint_text(label),
+        )
+        .labelled_by(id);
+        ui.add_space(10.);
     }
-    ui.add_space(12.0);
-    organization_ui(
-        ui,
-        entry,
-        record,
-        org,
-        known_collections,
-        t,
-        &v,
-        busy,
-        &mut command,
-    );
-    ui.add_space(12.0);
-
-    let _ = ui.add_enabled_ui(!busy, |ui| {
-        if *confirm_delete {
-            let err = v.error_fg_color;
-            let tint = Color32::from_rgba_unmultiplied(
-                err.r(),
-                err.g(),
-                err.b(),
-                if v.dark_mode { 30 } else { 18 },
-            );
-            Frame::new()
-                .fill(tint)
-                .stroke(Stroke::new(1.0, err.gamma_multiply(0.6)))
-                .corner_radius(8.0)
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(t.delete_confirm_title).strong().color(err));
-                    ui.add_space(2.0);
-                    ui.add(
-                        Label::new(
-                            RichText::new(t.delete_confirm_body)
-                                .size(12.5)
-                                .color(v.text_color()),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(10.0);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if danger_button(ui, t.delete_confirm).clicked() {
-                            command = Some(Command::Delete(entry.id.clone()));
-                            close = true;
-                        }
-                        if ui.button(t.cancel).clicked() {
-                            *confirm_delete = false;
-                        }
-                    });
-                });
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                if primary_button(ui, t.read).clicked() {
-                    command = Some(Command::Open(entry.id.clone()));
-                    close = true;
-                }
-                if ui.button(t.edit).clicked() {
-                    command = Some(Command::Edit(entry.id.clone()));
-                    close = true;
-                }
-            });
-            ui.add_space(10.0);
-            section_label(ui, &v, t.export);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button(t.export_original).clicked() {
-                    command = Some(Command::Export(entry.id.clone(), true));
-                }
-                if ui.button(t.export_edited).clicked() {
-                    command = Some(Command::Export(entry.id.clone(), false));
-                }
-            });
-            ui.add_space(10.0);
-            if danger_button(ui, t.delete).clicked() {
-                *confirm_delete = true;
-            }
-        }
-    });
-
-    (close, command)
+    let id = field_label_id(ui, &v, t.field_description);
+    ui.add(
+        TextEdit::multiline(&mut entry.description)
+            .desired_width(f32::INFINITY)
+            .desired_rows(8)
+            .hint_text(t.no_description),
+    )
+    .labelled_by(id);
 }
 
 fn details_info_ui(
@@ -2652,25 +2493,6 @@ fn details_info_ui(
     lang: Language,
     v: &egui::Visuals,
 ) {
-    ui.add(
-        Label::new(
-            RichText::new(display_title(entry, t))
-                .size(19.0)
-                .strong()
-                .color(v.strong_text_color()),
-        )
-        .wrap(),
-    );
-    ui.add_space(2.0);
-    ui.add(
-        Label::new(
-            RichText::new(display_author(entry, t))
-                .size(13.5)
-                .color(v.weak_text_color()),
-        )
-        .wrap(),
-    );
-    ui.add_space(10.0);
     let status = record
         .map(BookRecord::status)
         .unwrap_or(ReadingStatus::Unread);
@@ -2680,12 +2502,7 @@ fn details_info_ui(
     } else {
         format_date(lang, entry.last_read)
     };
-    let language = record
-        .map(|r| r.language.trim())
-        .filter(|code| !code.is_empty())
-        .map(str::to_uppercase)
-        .unwrap_or_else(|| "—".to_owned());
-    let mut rows: Vec<(&'static str, String)> = vec![
+    let rows = [
         (t.format, entry.format.to_uppercase()),
         (t.words, format_words(lang, entry.words)),
         (t.added, format_date(lang, entry.added)),
@@ -2698,23 +2515,7 @@ fn details_info_ui(
                 (progress * 100.0).round() as u32
             ),
         ),
-        (t.language, language),
     ];
-    if let Some(record) = record {
-        let series = record.series.trim();
-        if !series.is_empty() {
-            let value = if record.series_index > 0 {
-                format!("{} · {} {}", series, t.volume, record.series_index)
-            } else {
-                series.to_owned()
-            };
-            rows.push((t.series, value));
-        }
-        let genre = record.genre.trim();
-        if !genre.is_empty() {
-            rows.push((t.genre, genre.to_owned()));
-        }
-    }
     meta_block(ui, "shelf-details-meta", v, &rows);
 }
 
@@ -2742,17 +2543,12 @@ fn meta_block(ui: &mut Ui, id: &str, v: &egui::Visuals, rows: &[(&str, String)])
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn organization_ui(
     ui: &mut Ui,
-    entry: &Entry,
-    record: Option<&BookRecord>,
     org: &mut OrgDraft,
     known_collections: &[String],
     t: &T,
     v: &egui::Visuals,
-    busy: bool,
-    command: &mut Option<Command>,
 ) {
     section_label(ui, v, t.organization);
     ui.checkbox(&mut org.org.favorite, t.favorite);
@@ -2904,24 +2700,6 @@ fn organization_ui(
         }
     }
     ui.add_space(10.0);
-
-    let draft = org.organization();
-    let saved = record.map(BookRecord::organization).unwrap_or_default();
-    let dirty = draft != saved;
-    ui.horizontal_wrapped(|ui| {
-        ui.add_enabled_ui(!busy && dirty, |ui| {
-            if primary_button(ui, t.save_organization).clicked() {
-                *command = Some(Command::Organize(entry.id.clone(), draft.clone()));
-            }
-        });
-        if !busy && dirty {
-            ui.label(
-                RichText::new(t.unsaved)
-                    .size(12.0)
-                    .color(v.weak_text_color()),
-            );
-        }
-    });
 }
 
 fn stats_ui(ui: &mut Ui, library: &AppData, lang: Language, t: &T) -> bool {
@@ -2986,12 +2764,14 @@ fn format_duration(lang: Language, secs: u64) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Editor dialog
+// Book details
 
 #[derive(Default)]
 struct EditorOut {
     close: bool,
-    save: bool,
+    dirty: bool,
+    delete: bool,
+    command: Option<Command>,
 }
 
 fn field_label_id(ui: &mut Ui, v: &egui::Visuals, text: &str) -> Id {
@@ -3013,20 +2793,25 @@ fn truncate_chars(s: &str, max: usize) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn editor_ui(
     ui: &mut Ui,
     w: &mut Entry,
-    t: &T,
-    busy: bool,
+    baseline: &Entry,
+    org: &mut OrgDraft,
+    library: &AppData,
+    lang: Language,
     saving: bool,
-    dirty: bool,
+    covers: &mut CoverCache,
 ) -> EditorOut {
     let v = ui.visuals().clone();
+    let t = strings(lang);
+    let record = library.library.get(&w.id);
     let mut out = EditorOut::default();
 
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(t.edit_title)
+            RichText::new(t.details)
                 .size(20.0)
                 .strong()
                 .color(v.strong_text_color()),
@@ -3039,61 +2824,79 @@ fn editor_ui(
     });
     ui.add_space(10.0);
 
-    let body_max = (ui.ctx().content_rect().height() - 230.0).clamp(160.0, 560.0);
+    let body_max = (ui.available_height() - BTN_H - 28.0).max(64.);
     ScrollArea::vertical()
-        .id_salt("shelf-editor-body")
+        .id_salt(("shelf-editor-body", &baseline.id))
         .max_height(body_max)
-        .auto_shrink([false, true])
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            let title_label = field_label_id(ui, &v, t.field_title);
-            ui.add(
-                TextEdit::singleline(&mut w.title)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(t.field_title),
-            )
-            .labelled_by(title_label);
-            ui.add_space(10.0);
-
-            let author_label = field_label_id(ui, &v, t.field_author);
-            ui.add(
-                TextEdit::singleline(&mut w.author)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(t.field_author),
-            )
-            .labelled_by(author_label);
-            ui.add_space(10.0);
-
-            let description_label = field_label_id(ui, &v, t.field_description);
-            ui.add(
-                TextEdit::multiline(&mut w.description)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(6)
-                    .hint_text(t.no_description),
-            )
-            .labelled_by(description_label);
+            let wide = ui.available_width() >= 860.;
+            ui.spacing_mut().item_spacing.x = if wide { 32. } else { 8. };
+            ui.columns(if wide { 2 } else { 1 }, |cols| {
+                cols[0].spacing_mut().item_spacing.x = 8.;
+                details_ui(&mut cols[0], w, record, t, lang, covers);
+                let ui = &mut cols[usize::from(wide)];
+                ui.spacing_mut().item_spacing.x = 8.;
+                if !wide {
+                    ui.add_space(18.);
+                }
+                organization_ui(ui, org, &library.collections, t, &v);
+                let metadata_changed = draft_differs(w, baseline);
+                out.dirty = metadata_changed
+                    || org.organization()
+                        != record.map(BookRecord::organization).unwrap_or_default();
+                ui.separator();
+                ui.add_space(8.);
+                section_label(ui, &v, t.export);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(t.export_original).clicked() {
+                        out.command = Some(Command::Export(w.id.clone(), true));
+                    }
+                    if ui
+                        .add_enabled(!metadata_changed, egui::Button::new(t.export_edited))
+                        .clicked()
+                    {
+                        out.command = Some(Command::Export(w.id.clone(), false));
+                    }
+                });
+                ui.add_space(12.);
+                ui.add_enabled_ui(!out.dirty, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(t.read).clicked() {
+                            out.command = Some(Command::Open(w.id.clone()));
+                            out.close = true;
+                        }
+                        out.delete = danger_button(ui, t.delete).clicked();
+                    });
+                });
+            });
         });
 
     ui.add_space(8.0);
-    let pending = busy || saving;
-    let status = if pending {
+    let status = if saving {
         t.saving
-    } else if dirty {
+    } else if out.dirty {
         t.unsaved
     } else {
         t.saved
     };
     ui.horizontal(|ui| {
-        let color = if dirty && !pending {
-            v.text_color()
-        } else {
-            v.weak_text_color()
-        };
-        ui.label(RichText::new(status).size(12.0).color(color));
+        if ui.available_width() > 460. {
+            ui.label(RichText::new(status).size(12.0).color(v.weak_text_color()));
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let can_save = dirty && !pending && !w.title.trim().is_empty();
+            let can_save =
+                out.dirty && !saving && (!draft_differs(w, baseline) || !w.title.trim().is_empty());
             let _ = ui.add_enabled_ui(can_save, |ui| {
                 if primary_button(ui, t.save).clicked() {
-                    out.save = true;
+                    let org = org.organization();
+                    out.command = Some(if draft_differs(w, baseline) {
+                        let changed =
+                            org != record.map(BookRecord::organization).unwrap_or_default();
+                        Command::Save(w.clone(), changed.then(|| Box::new(org)))
+                    } else {
+                        Command::Organize(w.id.clone(), org)
+                    });
                 }
             });
             if ui.button(t.cancel).clicked() {
@@ -3194,13 +2997,10 @@ struct T {
     details: &'static str,
     close: &'static str,
     read: &'static str,
-    edit: &'static str,
-    edit_title: &'static str,
     delete: &'static str,
     export: &'static str,
     export_original: &'static str,
     export_edited: &'static str,
-    description: &'static str,
     no_description: &'static str,
     format: &'static str,
     words: &'static str,
@@ -3252,7 +3052,6 @@ struct T {
     no_collections: &'static str,
     new_collection: &'static str,
     add: &'static str,
-    save_organization: &'static str,
     statistics: &'static str,
     stats_time: &'static str,
     stats_speed: &'static str,
@@ -3292,13 +3091,10 @@ static EN: T = T {
     details: "Book details",
     close: "Close",
     read: "Read",
-    edit: "Edit book",
-    edit_title: "Edit book",
     delete: "Delete",
     export: "Export",
     export_original: "Export original",
     export_edited: "Current EPUB",
-    description: "Description",
     no_description: "No description.",
     format: "Format",
     words: "Words",
@@ -3350,7 +3146,6 @@ static EN: T = T {
     no_collections: "No collections yet.",
     new_collection: "New collection",
     add: "Add",
-    save_organization: "Save organization",
     statistics: "Statistics",
     stats_time: "Reading time",
     stats_speed: "Reading speed",
@@ -3381,13 +3176,10 @@ static DE: T = T {
     details: "Buchdetails",
     close: "Schließen",
     read: "Lesen",
-    edit: "Buch bearbeiten",
-    edit_title: "Buch bearbeiten",
     delete: "Löschen",
     export: "Exportieren",
     export_original: "Original exportieren",
     export_edited: "Aktuelle Fassung als EPUB",
-    description: "Beschreibung",
     no_description: "Keine Beschreibung.",
     format: "Format",
     words: "Wörter",
@@ -3438,7 +3230,6 @@ static DE: T = T {
     no_collections: "Noch keine Sammlungen.",
     new_collection: "Neue Sammlung",
     add: "Hinzufügen",
-    save_organization: "Organisation speichern",
     statistics: "Statistik",
     stats_time: "Lesezeit",
     stats_speed: "Lesegeschwindigkeit",
@@ -3469,13 +3260,10 @@ static FR: T = T {
     details: "Détails du livre",
     close: "Fermer",
     read: "Lire",
-    edit: "Modifier le livre",
-    edit_title: "Modifier le livre",
     delete: "Supprimer",
     export: "Exporter",
     export_original: "Exporter l'original",
     export_edited: "Version actuelle en EPUB",
-    description: "Description",
     no_description: "Aucune description.",
     format: "Format",
     words: "Mots",
@@ -3526,7 +3314,6 @@ static FR: T = T {
     no_collections: "Aucune collection pour l'instant.",
     new_collection: "Nouvelle collection",
     add: "Ajouter",
-    save_organization: "Enregistrer l'organisation",
     statistics: "Statistiques",
     stats_time: "Temps de lecture",
     stats_speed: "Vitesse de lecture",
@@ -3557,13 +3344,10 @@ static ES: T = T {
     details: "Detalles del libro",
     close: "Cerrar",
     read: "Leer",
-    edit: "Editar libro",
-    edit_title: "Editar libro",
     delete: "Eliminar",
     export: "Exportar",
     export_original: "Exportar original",
     export_edited: "Versión actual en EPUB",
-    description: "Descripción",
     no_description: "Sin descripción.",
     format: "Formato",
     words: "Palabras",
@@ -3615,7 +3399,6 @@ static ES: T = T {
     no_collections: "Aún no hay colecciones.",
     new_collection: "Nueva colección",
     add: "Añadir",
-    save_organization: "Guardar organización",
     statistics: "Estadísticas",
     stats_time: "Tiempo de lectura",
     stats_speed: "Velocidad de lectura",
@@ -3728,12 +3511,12 @@ mod tests {
         let mut shelf = Shelf::default();
         assert!(!shelf.editing());
         let draft = entry("a", "Title", "Author", 10, 1, 0);
-        shelf.set_draft(draft.clone());
+        shelf.set_draft(draft.clone(), None);
         assert!(shelf.editing());
         assert!(shelf.working.is_some() && shelf.baseline.is_some());
         shelf.confirm_discard = true;
         shelf.close_after_discard = true;
-        shelf.saved();
+        shelf.close_editor();
         assert!(!shelf.editing());
         assert!(!shelf.confirm_discard && !shelf.close_after_discard);
         assert!(shelf.working.is_none() && shelf.baseline.is_none());
@@ -3853,13 +3636,10 @@ mod tests {
                 t.details,
                 t.close,
                 t.read,
-                t.edit,
-                t.edit_title,
                 t.delete,
                 t.export,
                 t.export_original,
                 t.export_edited,
-                t.description,
                 t.no_description,
                 t.format,
                 t.words,
@@ -3911,7 +3691,6 @@ mod tests {
                 t.no_collections,
                 t.new_collection,
                 t.add,
-                t.save_organization,
                 t.statistics,
                 t.stats_time,
                 t.stats_speed,
@@ -4203,10 +3982,7 @@ mod tests {
             egui::PointerButton::Primary,
         );
         assert!(matches!(cmd, Some(Command::Open(ref id)) if id.as_str() == "a"));
-        assert!(
-            shelf.details.is_none(),
-            "primary click must not open details"
-        );
+        assert!(!shelf.editing(), "primary click must not open details");
 
         // Secondary Read on the same (sorted second) card targets that card.
         let cmd = context_action(
@@ -4218,9 +3994,9 @@ mod tests {
             MenuAction::Read,
         );
         assert!(matches!(cmd, Some(Command::Open(ref id)) if id.as_str() == "a"));
-        assert!(shelf.details.is_none());
+        assert!(!shelf.editing());
 
-        // Details opens the details dialog for that card.
+        // Details opens the editor for that card.
         let cmd = context_action(
             &ctx,
             &mut shelf,
@@ -4228,21 +4004,6 @@ mod tests {
             &mut cover,
             "a",
             MenuAction::Details,
-        );
-        assert!(cmd.is_none());
-        assert_eq!(shelf.details.as_deref(), Some("a"));
-        assert!(!shelf.confirm_delete);
-        shelf.details = None;
-        shelf.confirm_delete = false;
-
-        // Edit targets the right book.
-        let cmd = context_action(
-            &ctx,
-            &mut shelf,
-            &entries,
-            &mut cover,
-            "a",
-            MenuAction::Edit,
         );
         assert!(matches!(cmd, Some(Command::Edit(ref id)) if id.as_str() == "a"));
 
@@ -4276,8 +4037,7 @@ mod tests {
             MenuAction::Delete,
         );
         assert!(cmd.is_none());
-        assert_eq!(shelf.details.as_deref(), Some("a"));
-        assert!(shelf.confirm_delete);
+        assert_eq!(shelf.confirm_delete.as_deref(), Some("a"));
         assert!(run_shelf(
             &ctx,
             &mut shelf,
@@ -4288,9 +4048,10 @@ mod tests {
             vec![]
         )
         .is_none());
-        assert!(shelf.confirm_delete, "confirmation stays until answered");
-        shelf.details = None;
-        shelf.confirm_delete = false;
+        assert!(
+            shelf.confirm_delete.is_some(),
+            "confirmation stays until answered"
+        );
     }
 
     #[test]
@@ -4413,11 +4174,10 @@ mod tests {
             egui::PointerButton::Primary,
         );
         assert!(matches!(cmd, Some(Command::Open(ref id)) if id.as_str() == "b"));
-        assert!(shelf.details.is_none());
+        assert!(!shelf.editing());
 
         // Details dialog with the delete confirmation rendered in another language.
-        shelf.details = Some("b".to_owned());
-        shelf.confirm_delete = true;
+        shelf.confirm_delete = Some("b".to_owned());
         assert!(run_shelf(
             &ctx,
             &mut shelf,
@@ -4428,20 +4188,19 @@ mod tests {
             vec![]
         )
         .is_none());
-        shelf.details = None;
-        shelf.confirm_delete = false;
+        shelf.confirm_delete = None;
 
         // Editor with a cover-less book in every language, plus the discard prompt.
         let draft = entries[1].clone();
         let mut editor = Shelf::default();
-        editor.set_draft(draft);
+        editor.set_draft(draft, None);
         editor.confirm_discard = true;
         for lang in [Language::En, Language::De, Language::Fr, Language::Es] {
             assert!(
                 run_shelf(&ctx, &mut editor, &entries, lang, false, &mut cover, vec![]).is_none()
             );
         }
-        editor.saved();
+        editor.close_editor();
         assert!(!editor.editing());
 
         // Empty library while busy, then prune the cached cover.
@@ -5069,15 +4828,12 @@ mod tests {
             r.tags = vec!["space".to_owned(), "classic".to_owned()];
             r.collections = vec!["SciFi".to_owned()];
         });
-        let draft = OrgDraft::new("a", Some(&record));
+        let draft = OrgDraft::new(Some(&record));
         assert_eq!(draft.tags_text, "space, classic");
         assert_eq!(draft.organization(), record.organization());
-        assert_eq!(
-            OrgDraft::new("missing", None).organization(),
-            Organization::default()
-        );
+        assert_eq!(OrgDraft::new(None).organization(), Organization::default());
 
-        let mut draft = OrgDraft::new("a", Some(&record));
+        let mut draft = OrgDraft::new(Some(&record));
         draft.org.favorite = true;
         draft.org.genre = "  Adventure  ".to_owned();
         draft.org.series = "  Saga  ".to_owned();
@@ -5110,23 +4866,78 @@ mod tests {
         lang: Language,
         events: Vec<egui::Event>,
     ) -> (Option<Command>, Option<egui::accesskit::TreeUpdate>) {
-        let t = strings(lang);
+        let mut library = AppData {
+            collections: known.to_vec(),
+            ..Default::default()
+        };
+        if let Some(record) = record {
+            library.library.insert(entry.id.clone(), record.clone());
+        }
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(500.0, 900.0))),
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 900.0))),
             events,
             ..Default::default()
         };
         let mut out = None;
         let output = ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                ui.set_width(480.0);
-                let v = ui.visuals().clone();
-                organization_ui(ui, entry, record, draft, known, t, &v, false, &mut out);
+                out = editor_ui(
+                    ui,
+                    &mut entry.clone(),
+                    entry,
+                    draft,
+                    &library,
+                    lang,
+                    false,
+                    &mut CoverCache::default(),
+                )
+                .command;
             });
         });
         let update = output.platform_output.accesskit_update.clone();
         output.drop_without_applying_deltas();
         (out, update)
+    }
+
+    #[test]
+    fn details_protect_unsaved_organization_and_save_both_edits_once() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let entries = [entry("a", "Story", "Ada", 100, 1, 0)];
+        let mut shelf = Shelf::default();
+        shelf.set_draft(entries[0].clone(), None);
+        shelf.org.org.favorite = true;
+        let mut cover = COVER_WIDTH_DEFAULT;
+        let mut frame = |shelf: &mut Shelf, events| {
+            run_shelf_frame(
+                &ctx,
+                shelf,
+                &entries,
+                Language::En,
+                &mut cover,
+                1200.,
+                events,
+            )
+        };
+        let escape = || vec![key_event(egui::Key::Escape, egui::Modifiers::NONE, true)];
+        frame(&mut shelf, vec![]);
+        frame(&mut shelf, escape());
+        assert!(shelf.confirm_discard && shelf.editing());
+        frame(
+            &mut shelf,
+            vec![key_event(egui::Key::Escape, egui::Modifiers::NONE, false)],
+        );
+        frame(&mut shelf, escape());
+        assert!(!shelf.confirm_discard && shelf.org.org.favorite);
+        shelf.working.as_mut().unwrap().title = "New edition".into();
+        frame(&mut shelf, vec![]);
+        let (_, update) = frame(&mut shelf, vec![]);
+        let save = accessible_button_rect(&update, "Save", ctx.pixels_per_point() as f64);
+        let click = |down| press_events(save.center(), egui::PointerButton::Primary, down);
+        assert!(frame(&mut shelf, click(true)).0.is_none());
+        assert!(
+            matches!(frame(&mut shelf, click(false)).0, Some(Command::Save(book, Some(org))) if book.title == "New edition" && org.favorite)
+        );
     }
 
     #[test]
@@ -5141,7 +4952,7 @@ mod tests {
             r.series = "Saga".to_owned();
             r.series_index = 2;
         });
-        let mut draft = OrgDraft::new("a", Some(&record));
+        let mut draft = OrgDraft::new(Some(&record));
         draft.new_collection = "  New Shelf  ".to_owned();
         let known = vec!["Classics".to_owned()];
 
@@ -5198,7 +5009,7 @@ mod tests {
             vec![],
         );
         assert!(cmd.is_none());
-        let save = accessible_button_rect(&update, t.save_organization, ppp);
+        let save = accessible_button_rect(&update, t.save, ppp);
         assert!(run_organization_ui(
             &ctx,
             &entry,
@@ -6032,7 +5843,6 @@ mod tests {
                 for label in [
                     t.read,
                     t.details,
-                    t.edit,
                     t.export_original,
                     t.export_edited,
                     t.delete,
@@ -6090,7 +5900,7 @@ mod tests {
                     Some(card_label.as_str()),
                     "{lang:?} {scale}: Escape returns card focus"
                 );
-                for label in [t.read, t.details, t.edit, t.delete] {
+                for label in [t.read, t.details, t.delete] {
                     assert!(
                         !update.nodes.iter().any(|(_, node)| {
                             node.role() == egui::accesskit::Role::Button
@@ -6250,16 +6060,14 @@ mod tests {
                 ak_focus_name(update.as_ref().expect("menu update")).as_deref(),
                 Some(t.read)
             );
-            for _ in 0..1 {
-                assert!(tap(
-                    &mut shelf,
-                    &mut cover,
-                    egui::Key::ArrowDown,
-                    egui::Modifiers::NONE
-                )
-                .iter()
-                .all(Option::is_none));
-            }
+            assert!(tap(
+                &mut shelf,
+                &mut cover,
+                egui::Key::ArrowDown,
+                egui::Modifiers::NONE
+            )
+            .iter()
+            .all(Option::is_none));
             let (_, update) = frame(&mut shelf, &mut cover, vec![]);
             assert_eq!(
                 ak_focus_name(update.as_ref().expect("details focus")).as_deref(),
@@ -6271,25 +6079,34 @@ mod tests {
                 egui::Key::Enter,
                 egui::Modifiers::NONE,
             );
-            assert!(cmds.iter().all(Option::is_none));
-            assert_eq!(shelf.details.as_deref(), Some("a"));
-            assert!(!shelf.confirm_delete);
+            assert!(
+                matches!(cmds.into_iter().flatten().collect::<Vec<_>>().as_slice(), [Command::Edit(id)] if id == "a")
+            );
+            shelf.set_draft(entries[0].clone(), library.library.get("a"));
+            assert!(shelf.confirm_delete.is_none());
             let (_, update) = frame(&mut shelf, &mut cover, vec![]);
             let details = update.expect("details dialog");
             for label in [
                 t.close,
                 t.read,
-                t.edit,
                 t.export_original,
                 t.export_edited,
                 t.delete,
-                t.save_organization,
+                t.save,
                 t.add,
             ] {
                 ak_find(&details, egui::accesskit::Role::Button, label);
             }
             ak_find(&details, egui::accesskit::Role::CheckBox, t.favorite);
-            for label in [t.genre, t.series, t.language, t.tags_hint, t.collections] {
+            for label in [
+                t.field_title,
+                t.field_author,
+                t.genre,
+                t.series,
+                t.language,
+                t.tags_hint,
+                t.collections,
+            ] {
                 ak_find(&details, egui::accesskit::Role::TextInput, label);
             }
             ak_find(&details, egui::accesskit::Role::SpinButton, t.volume);
@@ -6306,11 +6123,8 @@ mod tests {
                 vec![egui::Event::Text("SciFi".to_owned())],
             );
             assert!(cmd.is_none());
-            assert_eq!(
-                shelf.org.as_ref().expect("organization draft").org.genre,
-                "SciFi"
-            );
-            let _ = tab_to(&mut shelf, &mut cover, t.save_organization);
+            assert_eq!(shelf.org.org.genre, "SciFi");
+            let _ = tab_to(&mut shelf, &mut cover, t.save);
             let cmds = tap(
                 &mut shelf,
                 &mut cover,
@@ -6328,15 +6142,24 @@ mod tests {
             assert_eq!(organize.len(), 1, "{lang:?}: save organization once");
             assert_eq!(organize[0].0, "a");
             assert_eq!(organize[0].1.genre, "SciFi");
+            assert_eq!(organize[0].1.language, "de");
 
-            // Escape closes the details dialog and returns card focus.
+            // Reflect the successful save and check focus on leaving clean details.
+            shelf.return_to_shelf(&ctx);
+            frame(&mut shelf, &mut cover, vec![]);
+            let (_, update) = frame(&mut shelf, &mut cover, vec![]);
+            assert_eq!(
+                update.as_ref().and_then(ak_focus_name),
+                Some(card_label.clone())
+            );
+            shelf.set_draft(entries[0].clone(), library.library.get("a"));
             let _ = tap(
                 &mut shelf,
                 &mut cover,
                 egui::Key::Escape,
                 egui::Modifiers::NONE,
             );
-            assert!(shelf.details.is_none(), "{lang:?}: details closed");
+            assert!(!shelf.editing(), "{lang:?}: details closed");
             let mut closed_focus = None;
             for _ in 0..5 {
                 let (_, update) = frame(&mut shelf, &mut cover, vec![]);
@@ -6351,8 +6174,7 @@ mod tests {
                 "{lang:?}: details Escape returns card focus"
             );
 
-            // Edit, original export and edited export each emit one command.
-            for (downs, expected) in [(2, "edit"), (3, "export_original"), (4, "export_edited")] {
+            for (downs, expected) in [(2, "export_original"), (3, "export_edited")] {
                 let _ = tab_to(&mut shelf, &mut cover, &card_label);
                 assert!(tap(
                     &mut shelf,
@@ -6373,7 +6195,6 @@ mod tests {
                 }
                 let (_, update) = frame(&mut shelf, &mut cover, vec![]);
                 let label = match expected {
-                    "edit" => t.edit,
                     "export_original" => t.export_original,
                     _ => t.export_edited,
                 };
@@ -6391,7 +6212,6 @@ mod tests {
                 let fired: Vec<_> = cmds.into_iter().flatten().collect();
                 assert_eq!(fired.len(), 1, "{lang:?}: {expected} fires once");
                 match (expected, &fired[0]) {
-                    ("edit", Command::Edit(id)) => assert_eq!(id, "a"),
                     ("export_original", Command::Export(id, true)) => assert_eq!(id, "a"),
                     ("export_edited", Command::Export(id, false)) => assert_eq!(id, "a"),
                     _ => panic!("{lang:?}: unexpected command for {expected}"),
@@ -6412,7 +6232,7 @@ mod tests {
             .iter()
             .all(Option::is_none));
             let (_, _) = frame(&mut shelf, &mut cover, vec![]);
-            for _ in 0..5 {
+            for _ in 0..4 {
                 let _ = tap(
                     &mut shelf,
                     &mut cover,
@@ -6433,8 +6253,7 @@ mod tests {
                 egui::Modifiers::NONE,
             );
             assert!(cmds.iter().all(Option::is_none));
-            assert_eq!(shelf.details.as_deref(), Some("a"));
-            assert!(shelf.confirm_delete);
+            assert_eq!(shelf.confirm_delete.as_deref(), Some("a"));
             let (_, update) = frame(&mut shelf, &mut cover, vec![]);
             let confirm = update.expect("delete confirmation");
             ak_find(&confirm, egui::accesskit::Role::Button, t.delete_confirm);
@@ -6449,8 +6268,7 @@ mod tests {
             let fired: Vec<_> = cmds.into_iter().flatten().collect();
             assert_eq!(fired.len(), 1, "{lang:?}: delete fires once");
             assert!(matches!(&fired[0], Command::Delete(id) if id == "a"));
-            assert!(shelf.details.is_none());
-            assert!(!shelf.confirm_delete);
+            assert!(shelf.confirm_delete.is_none());
         }
     }
 
@@ -6766,7 +6584,7 @@ mod tests {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let mut shelf = Shelf::default();
-            shelf.set_draft(entries[0].clone());
+            shelf.set_draft(entries[0].clone(), None);
             let mut cover = COVER_WIDTH_DEFAULT;
             let card_label = card_accessible_label(&entries[0], None, lang, t);
             let (_, update) = run_shelf_frame_scaled(

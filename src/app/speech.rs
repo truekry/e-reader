@@ -1999,7 +1999,7 @@ mod tests {
     }
 
     #[test]
-    fn manual_scroll_during_playback_keeps_scroll_position_and_stop_does_not_jump_back() {
+    fn wheel_during_playback_preserves_follow_and_stop_saves_the_last_sentence() {
         use egui::{MouseWheelSource, MouseWheelUnit, TouchPhase, Vec2};
 
         let (mut app, dir, book_id) = open_fixture("speech-scroll");
@@ -2053,25 +2053,14 @@ mod tests {
         for _ in 0..40 {
             pump(&ctx, &mut app, &mut frame, Vec::new());
         }
-        let scrolled = app.reader.current_position().unwrap();
-        assert_ne!(scrolled, top, "wheel must scroll the reader");
-        assert!(app.speech_manual, "manual scroll is navigation");
-        assert_eq!(
-            app.data.positions.get(&book_id),
-            Some(&scrolled),
-            "manual scroll sets the reading position"
-        );
+        assert_eq!(app.reader.current_position().as_ref(), Some(&top));
+        assert!(!app.speech_manual);
 
         app.speech_event(32, Event::SegmentStarted(last_index));
         for _ in 0..3 {
             pump(&ctx, &mut app, &mut frame, Vec::new());
         }
-        assert_eq!(app.reader.current_position(), Some(scrolled.clone()));
-        assert_eq!(
-            app.data.positions.get(&book_id),
-            Some(&scrolled),
-            "new spoken sentence must not undo a manual scroll"
-        );
+        assert_ne!(app.reader.current_position(), Some(top));
         assert_eq!(
             app.data.speech_positions.get(&book_id).map(|p| p.block),
             Some(last.block),
@@ -2084,9 +2073,11 @@ mod tests {
             pump(&ctx, &mut app, &mut frame, Vec::new());
         }
         assert_eq!(
-            app.data.positions.get(&book_id),
-            Some(&scrolled),
-            "stop keeps the manually scrolled reading position"
+            app.data
+                .positions
+                .get(&book_id)
+                .map(|p| (p.block, p.char_offset)),
+            Some((last.block, last.start))
         );
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();

@@ -1454,7 +1454,7 @@ pub struct ReaderView {
     pending_anchor_missing: bool,
     pending_position_reset: bool,
     marked: Option<Sentence>,
-    /// Follow the marked sentence until the user scrolls or playback stops.
+    /// Follow the marked sentence until an explicit seek or playback stop.
     follow_speech: bool,
     /// Bring the marked sentence into view on the next rendered frame.
     reveal_marked: bool,
@@ -1812,6 +1812,9 @@ impl ReaderView {
     }
 
     fn keep_selection_end_visible(&mut self, (block_index, offset): (usize, usize)) {
+        if self.marked.is_some() {
+            return;
+        }
         let mode = self
             .layout_key
             .as_ref()
@@ -2727,13 +2730,13 @@ impl ReaderView {
         // Scroll commands come from the configurable bindings: page up/down
         // move ~0.9 viewport heights, line up/down one body line. Do not steal
         // keys from an active egui text edit.
-        if !content_input || interaction_cancels {
+        let can_scroll = content_input && self.marked.is_none();
+        if !can_scroll || interaction_cancels {
             self.scroll_anim = None;
         }
         let selecting = self.drag_anchor.is_some() || pointer_down;
-        let blocked_turn =
-            self.zoom.is_some() || self.footnote.is_some() || selecting || self.marked.is_some();
-        if content_input {
+        let blocked_turn = self.zoom.is_some() || self.footnote.is_some() || selecting;
+        if can_scroll {
             if !interaction_cancels && !text_edit_focused {
                 let (line_up, line_down, page_up, page_down) = ui.input(|i| {
                     (
@@ -2811,13 +2814,12 @@ impl ReaderView {
         // Automatic scrolling advances the view at the configured speed and
         // requests the next chapter at the end; it pauses while read-aloud is
         // active or an overlay owns the surface.
-        if content_input
+        if can_scroll
             && prefs.auto_scroll
             && !just_started
             && !text_edit_focused
             && self.zoom.is_none()
             && self.footnote.is_none()
-            && self.marked.is_none()
             && self.drag_anchor.is_none()
             && !pointer_down
         {
@@ -2847,6 +2849,11 @@ impl ReaderView {
         let mut footnote_click: Option<Target> = None;
         let output = egui::ScrollArea::vertical()
             .id_salt("reader-scroll")
+            .scroll_source(if can_scroll {
+                egui::scroll_area::ScrollSource::default()
+            } else {
+                egui::scroll_area::ScrollSource::NONE
+            })
             .auto_shrink(egui::Vec2b::new(false, false))
             .vertical_scroll_offset(scroll_offset)
             .show_viewport(ui, |ui, viewport| {
@@ -3085,7 +3092,7 @@ impl ReaderView {
             });
 
         let rendered_scroll = output.state.clamped_offset().y.clamp(0.0, max_scroll);
-        if modal {
+        if !can_scroll {
             self.scroll = scroll_offset;
         } else {
             if (rendered_scroll - scroll_offset).abs() > 0.5 && interaction_cancels {
@@ -3164,6 +3171,7 @@ impl ReaderView {
         let pointer_down = ui.input(|i| i.pointer.any_down());
         let text_edit_focused = ui.ctx().text_edit_focused();
         let can_turn = input_enabled
+            && self.marked.is_none()
             && !self.turn_pending
             && self.zoom.is_none()
             && self.footnote.is_none()
@@ -3287,13 +3295,7 @@ impl ReaderView {
 
         // Clicks on the outer left/right band turn the page. Links, footnote
         // clicks, image zoom and text selection take precedence.
-        if input_enabled
-            && !self.turn_pending
-            && out.link_clicked.is_none()
-            && self.zoom.is_none()
-            && self.footnote.is_none()
-            && self.drag_anchor.is_none()
-            && !ui.input(|i| i.pointer.any_down())
+        if can_turn && out.link_clicked.is_none() && self.zoom.is_none() && self.footnote.is_none()
         {
             let click = ui
                 .input(|i| {
@@ -6854,7 +6856,7 @@ mod tests {
     }
 
     #[test]
-    fn marking_scrolls_minimally_and_manual_scroll_stops_following() {
+    fn wheel_during_speech_keeps_following_the_marked_sentence() {
         let body = long_body();
         let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
         rig.height = 220.0;
@@ -6916,30 +6918,16 @@ mod tests {
         assert!((rig.view.scroll - first_top).abs() < 0.01);
         assert_highlight_matches(&rig, &full, &visible);
 
-        // Wheel scrolling ends follow mode while the mark keeps running.
+        // The chapter stays put until the next spoken sentence needs scrolling.
         let pointer = Pos2::new(rig.width * 0.5, rig.height * 0.5);
         rig.show(vec![Event::PointerMoved(pointer)]);
         rig.show(vec![wheel_event(-160.0)]);
         for _ in 0..40 {
             rig.plain();
         }
-        assert!(
-            rig.view.scroll > first_top + 10.0,
-            "wheel must scroll: {}",
-            rig.view.scroll
-        );
-        assert!(!rig.view.follow_speech, "manual scroll ends follow mode");
+        assert!((rig.view.scroll - first_top).abs() < 0.01);
+        assert!(rig.view.follows_speech());
         assert_eq!(rig.view.marked.as_ref(), Some(&visible));
-        let manual_scroll = rig.view.scroll;
-
-        // The sentence at the new anchor is highlighted without scrolling.
-        let at_anchor = rig.view.speech_sentences().into_iter().next().unwrap();
-        rig.view.mark_sentence(Some(&at_anchor));
-        let (_, full) = rig.show(Vec::new());
-        assert!((rig.view.scroll - manual_scroll).abs() < 0.01);
-        assert_highlight_matches(&rig, &full, &at_anchor);
-
-        // A sentence below the viewport is not followed any more.
         let (below_top, _) = sentence_extent(rig.layout(), &last).unwrap();
         assert!(
             below_top > rig.view.scroll + rig.height,
@@ -6947,7 +6935,7 @@ mod tests {
         );
         rig.view.mark_sentence(Some(&last));
         rig.plain();
-        assert!((rig.view.scroll - manual_scroll).abs() < 0.01);
+        assert!(rig.view.scroll > first_top + 10.0);
         assert_eq!(rig.view.marked.as_ref(), Some(&last));
 
         // None clears the highlight and re-arms following for the next start.
@@ -6959,18 +6947,14 @@ mod tests {
             highlight_rects(&full, &rig.palette).is_empty(),
             "None must clear the highlight"
         );
-        rig.view.mark_sentence(Some(&last));
-        rig.plain();
-        assert!(
-            rig.view.scroll > manual_scroll + 10.0,
-            "next start follows again: {} vs {}",
-            rig.view.scroll,
-            manual_scroll
-        );
+        let bottom = rig.view.scroll;
+        rig.show(vec![wheel_event(160.0)]);
+        rig.settle();
+        assert!(rig.view.scroll < bottom - 10.0);
     }
 
     #[test]
-    fn scrollbar_drag_ends_follow_but_programmatic_follow_and_reflow_keep_it() {
+    fn scrollbar_drag_and_reflow_preserve_speech_follow() {
         let body = long_body();
         let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
         rig.height = 220.0;
@@ -7006,8 +6990,9 @@ mod tests {
         let max_scroll = (rig.layout().total_height - rig.height).max(0.0);
         assert!(max_scroll > 200.0);
 
-        // Dragging the vertical scroll bar ends follow mode.
+        // Dragging the vertical scroll bar cannot displace the spoken sentence.
         rig.plain();
+        let before_drag = rig.view.scroll;
         let x = rig.width - 5.0;
         let start = Pos2::new(x, 30.0);
         let end = Pos2::new(x, 150.0);
@@ -7031,11 +7016,8 @@ mod tests {
                 modifiers: Modifiers::NONE,
             },
         ]);
-        assert!(rig.view.scroll > 20.0, "scroll={}", rig.view.scroll);
-        assert!(
-            !rig.view.follows_speech(),
-            "scrollbar drag ends follow mode"
-        );
+        assert_eq!(rig.view.scroll, before_drag);
+        assert!(rig.view.follows_speech());
     }
 
     #[test]
@@ -7109,41 +7091,41 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_scroll_also_stops_following_until_next_start() {
+    fn keyboard_scroll_is_locked_until_speech_stops_in_each_reading_mode() {
         let body = long_body();
-        let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
-        rig.height = 220.0;
-        rig.plain();
-        let first = rig.view.speech_sentences().into_iter().next().unwrap();
-        rig.view.mark_sentence(Some(&first));
-        rig.plain();
-        assert!(rig.view.follow_speech);
+        for mode in [
+            ReadingMode::Scroll,
+            ReadingMode::SinglePage,
+            ReadingMode::DoublePage,
+        ] {
+            let mut rig = Rig::synthetic(&body, StartPosition::ChapterStart);
+            rig.prefs.reading_mode = mode;
+            rig.height = 220.0;
+            rig.plain();
+            let first = rig.view.speech_sentences().into_iter().next().unwrap();
+            rig.view.mark_sentence(Some(&first));
+            rig.plain();
+            assert!(rig.view.follow_speech);
 
-        rig.show(vec![key_event(Key::PageDown)]);
-        rig.settle();
-        assert!(rig.view.scroll > 100.0, "scroll={}", rig.view.scroll);
-        assert!(!rig.view.follow_speech, "keyboard scroll ends follow mode");
-        assert_eq!(rig.view.marked.as_ref(), Some(&first));
-        let after_key = rig.view.scroll;
+            let top = rig.view.scroll;
+            rig.show(vec![key_event(Key::PageDown)]);
+            rig.settle();
+            assert_eq!(rig.view.scroll, top);
+            assert!(rig.view.follows_speech());
+            assert_eq!(rig.view.marked.as_ref(), Some(&first));
 
-        let below = rig.view.speech_sentences().last().unwrap().clone();
-        rig.view.mark_sentence(Some(&below));
-        rig.plain();
-        assert!(
-            (rig.view.scroll - after_key).abs() < 0.01,
-            "no auto-scroll after manual scroll"
-        );
-        assert_eq!(rig.view.marked.as_ref(), Some(&below));
+            let below = rig.view.speech_sentences().last().unwrap().clone();
+            rig.view.mark_sentence(Some(&below));
+            rig.plain();
+            assert!(rig.view.scroll > top + 10.0);
+            assert_eq!(rig.view.marked.as_ref(), Some(&below));
 
-        rig.view.mark_sentence(None);
-        rig.view.mark_sentence(Some(&below));
-        rig.plain();
-        assert!(
-            rig.view.scroll > after_key + 10.0,
-            "None resets follow for the next start: {} vs {}",
-            rig.view.scroll,
-            after_key
-        );
+            rig.view.mark_sentence(None);
+            let bottom = rig.view.scroll;
+            rig.show(vec![key_event(Key::PageUp)]);
+            rig.settle();
+            assert!(rig.view.scroll < bottom - 10.0);
+        }
     }
 
     #[test]

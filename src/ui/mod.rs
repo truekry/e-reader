@@ -1,5 +1,4 @@
 //! Window chrome, navigation, settings page and start/error views.
-//! Owned by Subagent 3 (`src/ui/`).
 
 pub(crate) mod bookmarks;
 mod header;

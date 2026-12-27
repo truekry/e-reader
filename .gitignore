@@ -3,6 +3,10 @@
 /data/
 /tts/
 /portable.flag
+/Bauplan-EPUB-Reader-Windows.md
+/Roadmap_to_release.md
+/voice_roadmap.md
+/docs/INTERFACES.md
 /packaging/tts/languages/*
 !/packaging/tts/languages/README.md
 *.epub

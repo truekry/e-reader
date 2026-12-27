@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use e_reader::app::ReaderApp;
-use e_reader::model::APP_NAME;
+use e_reader::model::{LanguagePref, APP_NAME};
+use e_reader::platform::{system_language, I18n};
+use e_reader::settings::Storage;
 use eframe::egui;
 
 /// App icon for the title bar and taskbar. The same artwork is embedded as a
@@ -41,6 +43,24 @@ fn prefer_efficiency() {
 }
 
 fn main() -> eframe::Result {
+    let storage = Storage::discover();
+    // Keep the handle through the final save and destruction of the app.
+    let _profile_lock = match storage.try_lock_profile() {
+        Ok(Some(lock)) => lock,
+        result => {
+            let key = if result.is_err() {
+                "startup.lock_failed"
+            } else {
+                "startup.already_running"
+            };
+            let i18n = I18n::load(LanguagePref::System, system_language());
+            rfd::MessageDialog::new()
+                .set_title(APP_NAME)
+                .set_description(i18n.tr(key))
+                .show();
+            return Ok(());
+        }
+    };
     #[cfg(windows)]
     prefer_efficiency();
     let initial_path = std::env::args_os().nth(1).map(PathBuf::from);
@@ -59,6 +79,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(move |cc| Ok(Box::new(ReaderApp::new(cc, initial_path)))),
+        Box::new(move |cc| Ok(Box::new(ReaderApp::new(cc, storage, initial_path)))),
     )
 }

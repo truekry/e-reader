@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-const FIXED_CONFIGS: [(&str, &[u8]); 2] = [
+const FIXED_CONFIGS: [(&str, &[u8]); 4] = [
     (
         "english",
         include_bytes!("../../packaging/tts/config/english.yaml"),
@@ -13,7 +13,19 @@ const FIXED_CONFIGS: [(&str, &[u8]); 2] = [
         "german",
         include_bytes!("../../packaging/tts/config/german.yaml"),
     ),
+    (
+        "french",
+        include_bytes!("../../packaging/tts/config/french.yaml"),
+    ),
+    (
+        "spanish",
+        include_bytes!("../../packaging/tts/config/spanish.yaml"),
+    ),
 ];
+
+pub(crate) fn languages() -> impl Iterator<Item = &'static str> {
+    FIXED_CONFIGS.iter().map(|(name, _)| *name)
+}
 
 const ENGINE_FILE: &str = "pocket-tts.exe";
 const CONFIG_DIR: &str = "config";
@@ -654,6 +666,8 @@ pub fn language_for_tag(tag: &str) -> Option<&'static str> {
     match primary.as_str() {
         "de" | "deu" | "ger" | "german" => Some("german"),
         "en" | "eng" | "english" => Some("english"),
+        "fr" | "fra" | "fre" | "french" => Some("french"),
+        "es" | "spa" | "spanish" => Some("spanish"),
         _ => None,
     }
 }
@@ -702,7 +716,8 @@ mod tests {
         ];
         assert_eq!(language_for_tag("de-DE"), Some("german"));
         assert_eq!(language_for_tag(" EN_us "), Some("english"));
-        assert_eq!(language_for_tag("fr-FR"), None);
+        assert_eq!(language_for_tag("fr-FR"), Some("french"));
+        assert_eq!(language_for_tag("es_MX"), Some("spanish"));
         assert_eq!(language_for_tag(""), None);
         // First matching voice by id, unless the current voice already fits.
         assert_eq!(
@@ -979,6 +994,10 @@ mod tests {
         write_language(root, "english");
         add_voice(root, "english", "anna");
         add_voice(root, "english", "alba");
+        for language in ["french", "spanish"] {
+            write_language(root, language);
+            add_voice(root, language, "alba");
+        }
 
         let catalog = scan(root);
         assert_eq!(catalog.root.as_path(), root);
@@ -1000,7 +1019,9 @@ mod tests {
             [
                 ("english/alba", "english", "alba"),
                 ("english/anna", "english", "anna"),
+                ("french/alba", "french", "alba"),
                 ("german/juergen", "german", "juergen"),
+                ("spanish/alba", "spanish", "alba"),
             ]
         );
         assert_eq!(
@@ -1267,11 +1288,11 @@ mod tests {
         )
         .unwrap();
 
-        let french = lang_dir(root, "french");
-        write_safetensors(&french.join("model.safetensors"), MIN_MODEL_BYTES as usize);
-        write_tokenizer(&french);
+        let unknown = lang_dir(root, "italian");
+        write_safetensors(&unknown.join("model.safetensors"), MIN_MODEL_BYTES as usize);
+        write_tokenizer(&unknown);
         write_safetensors(
-            &french.join(EMBEDDINGS_DIR).join("camille.safetensors"),
+            &unknown.join(EMBEDDINGS_DIR).join("camille.safetensors"),
             MIN_VOICE_BYTES as usize,
         );
 
@@ -1299,7 +1320,7 @@ mod tests {
         assert_eq!(
             catalog.problems,
             vec![
-                (french, "tts.problem.unsupported_language"),
+                (unknown, "tts.problem.unsupported_language"),
                 (
                     root.join(LANGUAGES_DIR).join("loose.safetensors"),
                     "tts.problem.unsupported_file"

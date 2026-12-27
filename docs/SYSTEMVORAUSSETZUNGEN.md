@@ -40,7 +40,8 @@
 
 - Lesen funktioniert offline. Externe Bilder und Links aus Büchern werden nicht abgerufen.
 - Vorlesen benötigt einen x86-64-v3-Prozessor mit AVX2, ein Audiogerät und lokale
-  [Sprachdateien](../tts/languages/README.md). Die CPU-Engine kommuniziert über
+  Sprachdateien (etwa 220 MB pro Sprache plus Stimmen). Die Anleitung steht
+  im ZIP unter `tts\languages\README.md`. Die CPU-Engine kommuniziert über
   `127.0.0.1`. Die Modellübersicht öffnet sich auf Wunsch im Browser.
 - Keine Firewall-, Proxy- oder Zertifikatskonfiguration nötig.
 

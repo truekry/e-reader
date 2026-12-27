@@ -19,7 +19,7 @@ use crate::model::{
 };
 use crate::platform::{I18n, Palette};
 use crate::tts::dictionary::{self, Dictionary, Rule};
-use crate::tts::voices::Voice;
+use crate::tts::voices::{languages, Voice};
 use crate::tts::{Command as SpeechCommand, Playback, SpeechUi};
 
 /// Official Pocket TTS voice overview, opened only when the user activates the link.
@@ -322,8 +322,9 @@ fn delete_button(ui: &mut Ui, palette: &Palette, label: &str) -> bool {
 /// Localized display name for a model language tag; unknown tags are capitalised.
 pub(crate) fn language_label(i18n: &I18n, code: &str) -> String {
     match code {
-        dictionary::LANGUAGE_ENGLISH => i18n.tr("settings.voice.language.english"),
-        dictionary::LANGUAGE_GERMAN => i18n.tr("settings.voice.language.german"),
+        name if languages().any(|lang| lang == name) => {
+            i18n.tr(&format!("settings.voice.language.{name}"))
+        }
         other => {
             let mut chars = other.chars();
             match chars.next() {
@@ -752,18 +753,12 @@ fn preview_panel(
     wrapped_label(ui, &book_line, palette.text, false);
     let validation = dictionary::validate(draft);
     if validation.is_ok() {
-        for (key, code) in [
-            (
-                "settings.dictionary_preview_english",
-                dictionary::LANGUAGE_ENGLISH,
-            ),
-            (
-                "settings.dictionary_preview_german",
-                dictionary::LANGUAGE_GERMAN,
-            ),
-        ] {
+        for code in languages() {
             let spoken = Dictionary::prepare(draft, code).apply(test);
-            let line = i18n.tr_args(key, &[("text", spoken.as_str())]);
+            let line = i18n.tr_args(
+                &format!("settings.dictionary_preview_{code}"),
+                &[("text", spoken.as_str())],
+            );
             wrapped_label(ui, &line, palette.text, false);
         }
     }
@@ -847,10 +842,7 @@ fn rule_language_combo(ui: &mut Ui, index: usize, rule: &mut Rule, i18n: &I18n, 
                 rule.language = None;
                 ui.close();
             }
-            let mut codes = vec![
-                dictionary::LANGUAGE_ENGLISH.to_owned(),
-                dictionary::LANGUAGE_GERMAN.to_owned(),
-            ];
+            let mut codes: Vec<_> = languages().map(str::to_owned).collect();
             if let Some(current) = rule.language.as_deref() {
                 if !codes.iter().any(|code| code == current) {
                     codes.push(current.to_owned());

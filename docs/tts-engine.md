@@ -1,12 +1,13 @@
-# Pocket TTS Engine für e-reader 0.5 (Schritt 1)
+# Pocket TTS für e-reader
 
-Stand: 26.12.2026
-
-**Status: Engine bereitgestellt und Quelltext geprüft. Kein Modelltest, kein Offline-Test mit leerem Cache, keine Aufzeichnung eines echten HTTP-Audiostreams und keine Freigabe.** Dieser Stand belegt nur Bereitstellung, Hashprüfung, CLI-Hilfe und die aus den Rust-Quellen abgeleiteten Eigenschaften.
+Die technische Prüfung von Pocket TTS v4.0.1 stammt aus Version 0.5.
+Die Dateiliste enthält auch die für 1.0.0 ergänzten Konfigurationen.
+[Stimmen installieren](../packaging/tts/languages/README.md) ·
+[Modelltests DE/EN](VOICE-ABNAHME.md) · [Prüfung 1.0.0](TESTPROTOKOLL-1.0.0.md)
 
 ## 1. Bereitgestellte Dateien
 
-Alle Dateien liegen unter `packaging/tts/` und sind für die spätere Übernahme als `tts/` neben `e-reader.exe` gedacht.
+Beim Paketbau werden diese Dateien nach `tts/` neben `e-reader.exe` kopiert.
 
 | Datei | Größe | SHA-256 |
 |---|---:|---|
@@ -14,10 +15,12 @@ Alle Dateien liegen unter `packaging/tts/` und sind für die spätere Übernahme
 | `packaging/tts/LICENSE-pocket-tts.txt` | 1.046 Bytes | `36516aefdc84c5d5a1e7485425913a22dbda69eb1930c5e84d6ae4972b5194b9` |
 | `packaging/tts/config/english.yaml` | 1.638 Bytes | `17eaeb84f08d653cc9c8027da24155ad098542a0045fd84cd98c4b6dac6a0459` |
 | `packaging/tts/config/german.yaml` | 1.563 Bytes | `60026fdb6ebe1ced7046aae6ada41cec6f2aa0dd7f2a2a97f714e6947a9f106e` |
+| `packaging/tts/config/french.yaml` | 1.318 Bytes | `2f6b20f484c77dcb277cdd68025ec53666cf48741fa673e90c4570768f5deb1a` |
+| `packaging/tts/config/spanish.yaml` | 1.308 Bytes | `8d5ee835405f0c33f3b459a61070a221ec3f884dcc6b2caf42266d92d4238852` |
 
-- Keine Modelle, Tokenizer, Stimm-Embeddings oder Referenzaudios wurden geladen, heruntergeladen oder abgelegt.
-- `LICENSE-pocket-tts.txt` ist die unveränderte `LICENSE` aus dem Release-Archiv (umbenannt). Der Text ist die MIT-Erlaubnis ohne Copyright-Zeile; auch die Quelldatei `LICENSE` im Tag v4.0.1 enthält keine Copyright-Zeile. Das sollte vor der Paketlizenzliste geprüft werden.
-- Die EXE ist nicht digital signiert und hat keine Version-Ressourcen (`FileVersion`/`ProductVersion` leer). `pocket-tts.exe --version` meldet `pocket-tts 3.3.0`; die abweichende Zahl im Dateinamen/Release ist laut Roadmap beabsichtigt.
+- Modelle, Tokenizer, Stimm-Embeddings und Referenzaudios sind im Paket nicht enthalten.
+- `LICENSE-pocket-tts.txt` ist die unveränderte `LICENSE` aus dem Release-Archiv (umbenannt). Der Text ist die MIT-Erlaubnis ohne Copyright-Zeile; auch die Quelldatei `LICENSE` im Tag v4.0.1 enthält keine Copyright-Zeile.
+- Die Engine ist nicht digital signiert und hat keine Versionsressourcen (`FileVersion`/`ProductVersion` leer). `pocket-tts.exe --version` meldet `pocket-tts 3.3.0` im Release v4.0.1.
 
 ## 2. Offizielle Quelle und Hashprüfung
 
@@ -51,7 +54,7 @@ CPU des Testrechners: Intel Core i7-8700K (6 Kerne/12 Threads); AVX2-Abfrage (`I
 
 ## 3. Lokale Konfigurationen
 
-Die Dateien `packaging/tts/config/english.yaml` und `german.yaml` wurden aus den offiziellen Dateien in `pocket_tts/config/` des Tags v4.0.1 erzeugt. Geändert wurden nur:
+Die vier Dateien in `packaging/tts/config/` basieren auf den [offiziellen Konfigurationen von Kyutai v4.0.1](https://github.com/kyutai-labs/pocket-tts/tree/v4.0.1/pocket_tts/config). Geändert wurden nur:
 
 - `weights_path` → lokaler Pfad `languages/<sprache>/model.safetensors` (ohne `hf://` und ohne Revisionsangabe),
 - `weights_path_without_voice_cloning` → entfernt (keine Remote-Fallback-Referenz),
@@ -68,7 +71,9 @@ tts/                                  Arbeitsverzeichnis der Engine
   config/
     english.yaml
     german.yaml
-  languages/                          wird nicht mit ausgeliefert
+    french.yaml
+    spanish.yaml
+  languages/                          nur README.md im ZIP
     english/
       model.safetensors
       tokenizer.json
@@ -79,15 +84,20 @@ tts/                                  Arbeitsverzeichnis der Engine
       tokenizer.json
       embeddings/
         <stimme>.safetensors
+    french/                           gleiche Struktur
+    spanish/                          gleiche Struktur
 ```
 
-- Das Entpacken der Laufzeitordner neben `e-reader.exe` gehört zu Schritt 1/6; hier wurde bewusst kein `tts/languages/` und keine Stimmdatei angelegt.
-- Das Arbeitsverzeichnis muss `tts/` sein. Die Engine löst relative Pfade aus YAML, Tokenizer und `--default-voice` gegen das Prozess-Arbeitsverzeichnis auf, **nicht** relativ zur YAML-Datei und **nicht** relativ zur EXE. `--config` kann absolut oder relativ zu `tts/` übergeben werden; `--default-voice` sollte wie in der Roadmap absolut übergeben werden.
-- Ob die Windows-EXE mit diesen Pfaden und den öffentlichen Dateien ohne Voice-Cloning tatsächlich lädt, ist **nicht verifiziert** (keine Modelle geladen).
+Der [Reader](../src/tts/server.rs) setzt das Arbeitsverzeichnis des
+Sprachprozesses auf `tts/`. Von dort aus löst die Engine die relativen Pfade
+zum Modell und zum Tokenizer auf. Die Argumente `--config` und
+`--default-voice` enthalten absolute lokale Pfade.
 
 Quellen der YAMLs:
 - <https://github.com/kyutai-labs/pocket-tts/blob/v4.0.1/pocket_tts/config/english.yaml>
 - <https://github.com/kyutai-labs/pocket-tts/blob/v4.0.1/pocket_tts/config/german.yaml>
+- <https://github.com/kyutai-labs/pocket-tts/blob/v4.0.1/pocket_tts/config/french.yaml>
+- <https://github.com/kyutai-labs/pocket-tts/blob/v4.0.1/pocket_tts/config/spanish.yaml>
 
 ## 4. Befunde aus den Rust-Quellen (Tag v4.0.1)
 
@@ -113,10 +123,10 @@ Die Quellen wurden aus `rust/src/` des Tags v4.0.1 gelesen. Die Aussagen in dies
 ### 4.3 Offline-Verhalten
 
 - Netzwerkzugriffe sind im Rust-Quelltext ausschließlich an die URL-Präfixe `http://`, `https://` und `hf://` in `download_if_necessary` gebunden (`download.rs` Zeilen 9–18). `hf://` nutzt `hf_hub::HFClientSync` (HF-Cache; laut Kommentar werden `HF_TOKEN`, `HF_ENDPOINT`, `HF_HOME` und ein gespeicherter Login berücksichtigt). `http(s)://` nutzt `reqwest` und einen eigenen Cache unter `~/.cache/pocket_tts` (auf Windows im Benutzerprofil), nicht den HF-Cache (`download.rs` Zeilen 36–77).
-- **Kein Offline-Nachweis:** Mit `--config` auf unser lokales YAML, lokalem `weights_path`, lokalem Tokenizer und explizitem lokalem `--default-voice` führt der Quellpfad zu keinem `http(s)://`- oder `hf://`-Aufruf. Das ist eine Quelltextableitung, kein Laufzeitnachweis; leerer Cache, gesperrtes Netz und Windows-EXE sind noch zu testen.
+- Mit lokalem `--config`, `weights_path`, Tokenizer und `--default-voice` führt der Quellpfad zu keinem `http(s)://`- oder `hf://`-Download. Die [Windows-Probe](VOICE-ABNAHME.md) beschreibt den Lauf mit leeren Caches und die Grenzen der Netzwerkmessung.
 - `--language` ist für den Offline-Betrieb ungeeignet: Die eingebetteten Original-YAMLs enthalten `hf://`-Verweise (`build.rs` Zeilen 29–42, Original-YAMLs). Der Reader muss `--config` mit den lokalen YAMLs verwenden.
 - Das HTTP-Feld `voice_url` kann ebenfalls Netzwerkzugriffe auslösen: Erlaubt sind nur `http://`, `https://`, `hf://` oder eingebaute Stimmnamen; ein lokaler Dateipfad wird mit HTTP 400 abgelehnt (`server.rs` Zeilen 189–205). Der Reader muss `voice_url` weglassen und die Standardstimme des Prozesses verwenden.
-- `HF_HUB_OFFLINE=1` wurde nicht geprüft; es ist für den lokalen Pfad auch nicht erforderlich. Ein Cache-Test muss beide genannten Cache-Orte und die Netzwerksperre berücksichtigen.
+- Der Reader setzt zusätzlich `HF_HUB_OFFLINE=1` für den gestarteten Sprachprozess.
 
 ### 4.4 HTTP-Schnittstelle und WAV-Stream
 
@@ -131,7 +141,7 @@ Endpunkte (`server.rs` Zeilen 61–66):
 Ablauf von `POST /tts` (`server.rs` Zeilen 116–276):
 
 - `application/x-www-form-urlencoded` wird als `axum::Form<Vec<(String, String)>>` gelesen; `multipart/form-data` wird ebenfalls unterstützt. Für den Reader ist UTF-8-urlencoded mit dem Feld `text` vorgesehen.
-- Die Antwort trägt `Content-Type: audio/wav` und `Content-Disposition: attachment; filename=generated_speech.wav`. Ein `Content-Length` wird nicht gesetzt; der Body ist ein Strom aus einem Kanal (`Body::from_stream`). Nach HTTP-Semantik ist bei HTTP/1.1 daher ein chunked Stream zu erwarten. **Die tatsächlichen Antwortheader und Chunk-Grenzen wurden nicht am laufenden Server aufgezeichnet.**
+- Die Antwort trägt `Content-Type: audio/wav` und `Content-Disposition: attachment; filename=generated_speech.wav`. Ein `Content-Length` wird nicht gesetzt; die Windows-Probe bestätigte `Transfer-Encoding: chunked`.
 - Der WAV-Header wird sofort als 44-Byte-Header geschrieben: PCM, mono, 16 Bit, Abtastrate aus der Modellkonfiguration (für Englisch und Deutsch `24000`). Die Audioausgabe erfolgt in PCM-Chunks, sobald sie dekodiert sind.
 - Weil der HTTP-Ausgabestrom nicht seekbar ist, setzt der Header für `RIFF`-Größe und `data`-Größe feste Fantasiewerte: `data` = **2.000.000.000 Bytes** (1.000.000.000 Frames à 2 Bytes), `RIFF` = 36 + 2.000.000.000 Bytes. Am Ende wird der Header **nicht** korrigiert. Ein Client darf diese Längenfelder nicht zum Bestimmen des Stream-Endes verwenden, sondern muss bis zum Stream-Ende lesen und die tatsächlich empfangenen PCM-Bytes auswerten. Quelle: `rust/src/audio.rs` Zeilen 159–251 (Test Zeilen 314–326).
 - Bei `finalize()` werden nach dem erzeugten Audio immer **200 ms Stille** angehängt (bei 24 kHz: 4.800 Frames = 9.600 Bytes). Bei satzweisen Anfragen enthält also jede Antwort diesen angehängten Stillblock.
@@ -144,18 +154,17 @@ Ablauf von `POST /tts` (`server.rs` Zeilen 116–276):
 - `rust/.cargo/config.toml` setzt für `x86_64` das Rust-Flag `-C target-cpu=x86-64-v3`; der Kommentar nennt AVX2 und FMA als Baseline (Intel Haswell / AMD Zen aufwärts).
 - Der Release-Workflow `.github/workflows/rust-release.yml` baut `x86_64-pc-windows-msvc` ausdrücklich mit `-C target-cpu=x86-64-v3 -C target-feature=+crt-static`; `rust/README.md` Zeilen 14–15 sagt dasselbe.
 - Es gibt im Quelltext keinen Laufzeit-Fallback auf ältere x86-64-Befehlssätze. Die EXE setzt AVX2 also voraus. `--help` auf dem Testrechner (i7-8700K, AVX2 vorhanden) belegt nur die Startbarkeit dort, nicht die Ausführung auf einem Rechner ohne AVX2.
-- Die Reader-Oberfläche soll die Vorlesefunktion ohne AVX2 sperren (Roadmap); diese Prüfung ist nicht Teil dieses Schritts.
+- Der [Stimmenscan](../src/tts/voices.rs) deaktiviert das Vorlesen, wenn AVX2 fehlt.
 
-## 5. Offene Punkte und Risiken (keine Freigabe)
+## 5. Integrität und Grenzen
 
-1. **Kein Modelltest:** Englisch und Deutsch, zwei Stimmen eines Modells, Zeit bis zum ersten Ton, CPU-/RAM-Verbrauch und lokale Pfadauflösung unter Windows sind nicht geprüft. Testdateien müssen laut Roadmap manuell außerhalb des Pakets bereitgestellt werden.
-2. **Kein Offline-Nachweis:** Weder leerer Cache noch gesperrtes Internet wurden mit der Windows-EXE getestet. Die Quelltextanalyse legt nahe, dass der lokale Pfad ohne Netzwerk auskommt, wenn `--config`, lokal gezeigte Modell-/Tokenizerpfade und `--default-voice` alle lokal sind und `voice_url` nicht gesendet wird.
-3. **Kein aufgezeichneter HTTP-Stream:** Chunked-Übertragung, tatsächliche Header, erster Chunk-Zeitpunkt, Abbruchverhalten und WAV-Längen müssen in Schritt 1 mit echtem Modell aufgenommen werden, bevor der Client festgelegt wird.
-4. **Arbeitsverzeichnis `tts/` ist zwingend:** Wird die Engine aus einem anderen Verzeichnis gestartet, schlagen die relativen Pfade in den lokalen YAMLs fehl. Der spätere Starter muss das Arbeitsverzeichnis explizit auf `tts/` setzen.
-5. **EXE nicht signiert:** Es gibt keine Authenticode-Signatur und keine Version-Ressourcen; Vertrauen stützt sich auf Release-Quelle und SHA-256. SmartScreen- oder Virenscanner-Warnungen sind auf Zielrechnern möglich und wurden hier nicht geprüft.
-6. **Keine Revisionsprüfung für manuell kopierte Dateien:** Die lokalen YAMLs ersetzen die offiziellen `hf://`-Referenzen (Revisionen `a705…`/`1e08…` für das Modell, `00ea…`/`4e1e…` für den Tokenizer) durch feste Dateinamen. Die Engine prüft keine Revision oder Herkunft, sondern erst beim Laden Struktur, Tensornamen und Tokenizer-Größe. Falsch zusammengestellte Dateien fallen daher erst beim Start auf; das ist noch zu testen.
-7. **Lizenztext ohne Copyright-Zeile:** Die Release-`LICENSE` ist unverändert übernommen; vor einer Veröffentlichung sollte die Lizenzdarstellung im Paket geprüft werden.
-8. **Keine Freigabe:** Dieser Stand ist nur die Vorbereitung aus Schritt 1; die Abnahmekriterien der Roadmap (Offline-Probelauf, Audio, Zeitmessung, Synchronisation) sind offen.
+Der Reader prüft die SHA-256-Summe der Engine und vergleicht die vier
+YAML-Dateien bytegenau mit den eingebetteten Konfigurationen. Bei selbst
+installierten Modellen, Tokenizern und Stimmen kann er die Herkunft und
+Revision nicht bestätigen. Verwende zusammengehörige Dateien aus der
+[getesteten Modellrevision](../packaging/tts/languages/README.md).
+Der Sprachdienst ist während des Vorlesens für andere Programme auf
+demselben Rechner über `127.0.0.1` erreichbar.
 
 ## 6. Quellen
 
@@ -172,4 +181,3 @@ Ablauf von `POST /tts` (`server.rs` Zeilen 116–276):
 - WAV/Streaming: <https://github.com/kyutai-labs/pocket-tts/blob/v4.0.1/rust/src/audio.rs>
 - Standardstimmen/Texte: <https://github.com/kyutai-labs/pocket-tts/blob/v4.0.1/rust/src/defaults.rs>
 - AVX2-Buildflags: <https://github.com/kyutai-labs/pocket-tts/blob/v4.0.1/rust/.cargo/config.toml>, <https://github.com/kyutai-labs/pocket-tts/blob/v4.0.1/.github/workflows/rust-release.yml>
-- Offizielle YAMLs: <https://github.com/kyutai-labs/pocket-tts/blob/v4.0.1/pocket_tts/config/english.yaml>, <https://github.com/kyutai-labs/pocket-tts/blob/v4.0.1/pocket_tts/config/german.yaml>

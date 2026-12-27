@@ -30,7 +30,7 @@ pub const LANGUAGE_GERMAN: &str = "german";
 
 /// One user-defined replacement rule.
 ///
-/// `language` is [`LANGUAGE_ENGLISH`], [`LANGUAGE_GERMAN`] or `None` for all
+/// `language` is a bundled model language or `None` for all
 /// languages. `phrase` and `spoken` are trimmed before use.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -159,7 +159,7 @@ pub fn validate(rules: &[Rule]) -> Result<(), &'static str> {
         }
         let scope = rule.language.as_deref();
         if let Some(language) = scope {
-            if language != LANGUAGE_ENGLISH && language != LANGUAGE_GERMAN {
+            if !super::voices::languages().any(|code| code == language) {
                 return Err("dictionary.error.language");
             }
         }
@@ -213,7 +213,7 @@ pub struct Dictionary {
 }
 
 impl Dictionary {
-    /// Select the rules for `language` (`"english"` or `"german"`) plus the
+    /// Select the rules for the model `language` plus the
     /// all-language rules. Empty fields are skipped defensively; call
     /// [`validate`] before to reject them with a hint.
     pub fn prepare(rules: &[Rule], language: &str) -> Self {
@@ -627,10 +627,20 @@ mod tests {
         let valid = [
             pegasus(),
             rule(Some(LANGUAGE_GERMAN), "Straße", "Strasse", false),
+            rule(Some("french"), "Pegasi", "Pégase", false),
+            rule(Some("spanish"), "Pegasi", "Pegaso", false),
             rule(None, "Pegasi", "all", true),
             rule(None, "A", "B", false),
         ];
         assert_eq!(validate(&valid), Ok(()));
+        assert_eq!(
+            Dictionary::prepare(&valid, "french").apply("Pegasi"),
+            "Pégase"
+        );
+        assert_eq!(
+            Dictionary::prepare(&valid, "spanish").apply("Pegasi"),
+            "Pegaso"
+        );
         assert_eq!(validate(&[]), Ok(()));
 
         let longest_phrase = "ä".repeat(MAX_PHRASE_CHARS);
@@ -684,7 +694,7 @@ mod tests {
 
     #[test]
     fn validate_rejects_unknown_languages() {
-        for language in ["french", "English", "german ", ""] {
+        for language in ["italian", "English", "german ", ""] {
             assert_eq!(
                 validate(&[rule(Some(language), "Pegasi", "x", false)]),
                 Err("dictionary.error.language"),
@@ -913,7 +923,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), duplicate);
 
         let unknown_language =
-            r#"{"version": 1, "rules": [{"language": "french", "phrase": "x", "spoken": "y"}]}"#;
+            r#"{"version": 1, "rules": [{"language": "italian", "phrase": "x", "spoken": "y"}]}"#;
         fs::write(&path, unknown_language).unwrap();
         assert_eq!(
             load(&dir.path),

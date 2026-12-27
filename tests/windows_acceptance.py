@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -232,6 +233,23 @@ def seed_profile(data_dir, language):
     )
 
 
+def check_second_launch(exe, env):
+    notices = {i18n(code)["startup.already_running"] for code in LANGUAGES.values()}
+    other_book = TESTS / "fixtures" / "epub3_two_ids.epub"
+    second = subprocess.Popen([exe, other_book], env=env)
+    try:
+        dialog, _ = wait_ready(
+            second, "second launch did not report the busy profile",
+            lambda els: any(e["name"] in notices for e in els),
+        )
+        post_key(dialog, win32con.VK_RETURN)
+        assert second.wait(10) == 0
+    finally:
+        if second.poll() is None:
+            second.terminate()
+            second.wait(10)
+
+
 def run_language(exe, env, data_dir, language, code):
     tr = i18n(code)
     tab_contents = tr["bookmark.tab_contents"]
@@ -255,6 +273,9 @@ def run_language(exe, env, data_dir, language, code):
         surfaces = [e for e in elements if e["type"] == "ControlType.Document"]
         assert len(surfaces) == 1, f"reader surface not unique: {surfaces}"
         surface = rect(surfaces[0])
+        if code == "de":
+            check_second_launch(exe, env)
+            assert proc.poll() is None
 
         # Bookmark via the same command path as the context menu entry.
         post_key(hwnd, ord("B"))
@@ -344,6 +365,13 @@ def run_language(exe, env, data_dir, language, code):
         assert len(entries) == 1, f"{language}: expected one bookmark: {entries}"
         assert entries[0]["position"]["chapter"] == "OEBPS/text/ch1.xhtml"
         assert BOOK_EXCERPT in entries[0]["excerpt"], entries
+        if code == "de":
+            db = sqlite3.connect((data_dir / "library.sqlite3").as_uri() + "?mode=ro", uri=True)
+            try:
+                assert db.execute("SELECT COUNT(*) FROM books").fetchone() == (1,)
+            finally:
+                db.close()
+            print("Second launch blocked before import; original reader still usable.")
 
         # Restart with the same isolated profile: bookmark status survives.
         proc = subprocess.Popen([str(exe), str(BOOK)], env=env)
