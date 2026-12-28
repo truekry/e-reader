@@ -9,6 +9,8 @@ or listen as e-reader highlights each sentence.
 [Install voices](packaging/tts/languages/README.md) ·
 [What's new in 1.0](docs/RELEASE-1.0.0.md)
 
+> **AI disclosure:** e-reader was built with GPT-6.3 Astra and DeepSeek 4.1 Flash.
+
 ![The library in light mode with 14 illustrated sample books, favorite stars, reading progress and filters](docs/screenshots/library.png)
 
 ## Open your first book
