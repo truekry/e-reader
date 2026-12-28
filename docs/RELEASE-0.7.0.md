@@ -1,49 +1,30 @@
-# e-reader 0.7.0 – Windows x64
+# e-reader 0.7.0 for Windows x64
 
-Zwischenversion für Textinteraktion. Enthalten sind Textauswahl und Kopieren,
-ein erweitertes Kontextmenü, das Zahnrad für die Einstellungen und die auf
-120 Zeichen begrenzte Vorlesevorschau.
+## Selecting, copying and editing text
 
-## Neu in 0.7.0
+- Drag across lines or paragraphs. Double-click a word or triple-click a
+  paragraph to select it. Press `Esc` to clear the selection.
+- Right-click inside the selection to keep it selected. **Copy** and `Ctrl+C`
+  copy plain text with paragraph breaks and without display line wraps.
+  **Search** and **Bookmark** remain available.
+- To edit text, right-click and choose **Edit chapter**. Double-clicking in the
+  book now selects a word. Double-clicking a bookmark still opens its location.
+- A gear replaces the **Aa** buttons in the reading toolbar and narrow library
+  view. Tooltips and accessible names are available in English, German, French
+  and Spanish.
+- **Settings → Read aloud → Preview** accepts up to 120 characters, including
+  pasted text. An umlaut counts as one character.
 
-- **Textauswahl:** Mit der Maus über Zeilen und Absätze hinweg auswählen.
-  Doppelklick wählt ein Wort, Dreifachklick einen Absatz.
-- **Kopieren:** Bei aktiver Auswahl bietet das Kontextmenü **Kopieren** an;
-  Rechtsklick in die Auswahl erhält diese, **Suche** und **Lesezeichen**
-  bleiben erreichbar. `Strg+C` und der Menüeintrag kopieren denselben Klartext
-  in die Zwischenablage. Absatzumbrüche bleiben erhalten, reine
-  Bildschirmumbrüche nicht. `Esc` hebt die Auswahl auf.
-- **Kapitel bearbeiten:** Ein Doppelklick auf den Buchtext öffnet nicht mehr den
-  Editor, sondern wählt ein Wort. Der Editor öffnet über Rechtsklick →
-  **Kapitel bearbeiten**; die Änderung betrifft nur den Buchtext. Ein Doppelklick
-  auf ein Lesezeichen springt weiterhin zur gespeicherten Stelle.
-- **Einstellungen:** Ein einheitliches Zahnradsymbol ersetzt die früheren
-  **Aa**-Schaltflächen, unter anderem in der Menüleiste im Buch und in der
-  schmalen Bibliotheksansicht. Tooltips und zugängliche Namen sind in DE, EN,
-  FR und ES verfügbar.
-- **Vorlesevorschau:** Der Testsatz unter **Einstellungen → Vorlesen → Vorschau**
-  ist auf höchstens 120 Zeichen begrenzt, auch beim Einfügen. Umlaute zählen
-  dabei als ein Zeichen.
+## Upgrading from 0.6.0 or 0.5.0
 
-## Sicherung
+1. Close all instances. Back up the old program folder, `data`, `portable.flag`
+   and any `tts/languages` files separately. Without the flag, the profile is
+   in `%APPDATA%\e-reader`. Keep the backup safe outside the new folder:
+   `library.sqlite3` and `state.json` are unencrypted.
+2. Extract the ZIP to a new writable folder. Put a **copy** of the profile in
+   `data` next to the new EXE. Keep `portable.flag` and copy voice files separately.
+3. Compare original exports, edited chapters, reading positions, settings,
+   bookmarks and pronunciation rules with the old installation.
 
-Vor einem Update alle Instanzen schließen und den bisherigen Programmordner
-samt `data`, `portable.flag` und gegebenenfalls `tts/languages` separat sichern.
-Ohne `portable.flag` liegt das Profil in `%APPDATA%\e-reader`. Die Bibliothek in
-`data\library.sqlite3` und die Einstellungen in `data\state.json` liegen
-unverschlüsselt vor; die Sicherung getrennt vom neuen Programmordner aufbewahren.
-
-## Update von 0.6.0 oder 0.5.0
-
-1. Alle Instanzen schließen und die Sicherung anlegen.
-2. Das ZIP in einen neuen, beschreibbaren Ordner entpacken. Eine **Kopie** des
-   bisherigen Profils als `data` neben die neue EXE legen. `portable.flag`
-   beibehalten. Bei Bedarf eigene Sprachmodelle und Stimmen übernehmen.
-3. Originalexport, bearbeitete Kapitel, Lesestellen, Einstellungen, Lesezeichen
-   und Ausspracheregeln mit der bisherigen Installation vergleichen.
-
-## Rückkehr zu 0.6.0 oder 0.5.0
-
-Die 0.7.0-Fassung schließen und die bisherige EXE mit dem unveränderten Profil
-starten. Änderungen aus der Testfassung getrennt aufbewahren. 0.5.0 kennt noch
-keine Lesezeichen und kann beim Speichern neue Lesezeichen entfernen.
+To roll back, close 0.7.0, keep its changes separately and start the old EXE
+with its original profile. Saving in 0.5.0 can remove bookmarks.

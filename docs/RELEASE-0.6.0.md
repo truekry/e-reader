@@ -1,56 +1,44 @@
-# e-reader 0.6.0 – Windows x64
+# e-reader 0.6.0 for Windows x64
 
-Zwischenversion für Lesen und Navigation. Enthalten sind Volltextsuche,
-Lesezeichen und Vollbild. Die fünf Layoutkorrekturen stammen seit
-0.6.0-alpha.3 und waren bereits im RC enthalten; das
-[RC-Prüfprotokoll](https://github.com/truekry/e-reader/blob/v0.6.0-rc.1/docs/TESTPROTOKOLL-0.6.0-rc.1.md)
-dokumentiert den damaligen Stand, die Wiedergabe ist inzwischen geprüft. Die
-vollständige Abnahme folgt bei 1.0 RC.
+## Search, bookmarks and full screen
 
-## Neu in 0.6.0
+- Press `Ctrl+F` or right-click and choose **Search** to search the reading copy.
+  Limit results to the current chapter, match whole words or match case.
+  `F3` and `Shift+F3` cross chapter boundaries. The arrow keys stay in the
+  input field. Expand the result count to see the list.
+- Press `Ctrl+B` or right-click and choose **Bookmark** to mark the first visible
+  passage. Give it a name if you like. Under **Contents → Bookmarks**, double-click
+  to jump or right-click to jump, rename or delete with confirmation. Each book
+  has its own bookmarks.
+- Press `F11` or use the full-screen button to switch between full screen and
+  the previous view. Move the pointer to the top edge for the toolbars. `Esc`
+  closes any open menu or dialog first.
 
-- **Volltextsuche:** `Strg+F` oder Rechtsklick → Suche durchsucht die
-  Lesefassung, optional nur das Kapitel, mit ganzen Wörtern und
-  Groß-/Kleinschreibung. `F3` / `Umschalt+F3` wechseln über Kapitelgrenzen,
-  Pfeiltasten bleiben im Eingabefeld. Trefferzähler und ausklappbare Liste.
-- **Lesezeichen:** `Strg+B` oder Rechtsklick → Lesezeichen setzt an der ersten
-  sichtbaren Stelle ein Lesezeichen, optional benannt. Unter Inhalt →
-  Lesezeichen springt Doppelklick zur Stelle; Rechtsklick öffnet Springen,
-  Umbenennen und Löschen mit Bestätigung. Pro Buch gespeichert.
-- **Vollbild:** `F11` oder Knopf wechselt zwischen Vollbild und vorheriger
-  Ansicht; Leisten blenden am oberen Rand ein, `Esc` schließt zuerst Menü oder
-  Dialog.
-- **Verbesserungen seit 0.5.0:** Die Tabs Inhaltsverzeichnis und Lesezeichen
-  teilen sich die Kopfzeile mit dem Schließen-Knopf; der Suchdialog schwebt und
-  weicht dem aktiven Treffer aus; Tastenkürzel und Wörterbuch stehen bei
-  ausreichender Breite jeweils in zwei Spalten, der Papierkorb steht mit
-  Tooltip neben der Checkbox; die Vorlesekarten sind gleich breit und gleich
-  hoch und stapeln auf schmalen Fenstern.
+This build includes the five layout fixes from the release candidate: a shared
+sidebar header, a floating dialog that avoids search matches, two-column shortcut
+and dictionary layouts on wide screens, and equally sized voice and preview
+panels that stack in narrow windows. Dictionary entries have a delete icon and
+tooltip beside the checkbox.
 
-## Update von 0.5.0 oder Vorabversionen und Rückkehr
+## Upgrading from 0.5.0 or a preview
 
-1. Alle Instanzen schließen. Den bisherigen Programmordner samt `data`,
-   `portable.flag` und gegebenenfalls `tts/languages` separat sichern. Ohne
-   `portable.flag` liegt das Profil in `%APPDATA%\e-reader`.
-2. Das ZIP in einen neuen, beschreibbaren Ordner entpacken. Eine **Kopie** des
-   bisherigen Profils als `data` neben die neue EXE legen. `portable.flag`
-   beibehalten. Bei Bedarf eigene Sprachmodelle und Stimmen übernehmen.
-3. Originalexport, bearbeitete Kapitel, Lesestellen, Einstellungen,
-   Lesezeichen und Ausspracheregeln mit der bisherigen Installation vergleichen.
-4. Zur Rückkehr die Testfassung schließen und die bisherige EXE mit dem
-   unveränderten Profil starten. Änderungen aus der Testfassung getrennt
-   aufbewahren. 0.5.0 kann beim Speichern neue Lesezeichen entfernen.
+1. Close all instances. Back up the program folder, `data`, `portable.flag`
+   and any `tts/languages` files. Without the flag, back up `%APPDATA%\e-reader`.
+2. Extract the ZIP to a new writable folder. Put a **copy** of the profile in
+   `data` next to the new EXE. Keep `portable.flag` and copy voice files separately.
+3. Check original exports, edited chapters, reading positions, preferences,
+   bookmarks and pronunciation rules against the old installation.
+4. To roll back, close this version, save changes separately and run the old EXE
+   with its untouched profile. Saving in 0.5.0 can remove new bookmarks.
 
-## Restprüfungen
+## Verification
 
-- **Wiedergabe:** Mit der mitgelieferten Engine und dem verifizierten Modell
-  `english`/`alba` stumm bei App-Lautstärke 0 abgenommen: Such- und
-  Lesezeichensprung jeweils während aktiver und pausierter Wiedergabe sowie
-  Fortsetzen stabil (12 bzw. 15 s). Kein Hörtest.
-- **Sprachen:** Gezielter Windows-UIA-Test für Suche und Lesezeichen nach
-  Neustart in DE, EN, FR und ES zweimal bestanden; F11 normal und maximiert
-  bestanden.
-- **Skalierung:** 100–200 % in egui simuliert; beide realen Monitore laufen mit
-  100 %, keine Änderung an Windows.
-- **Offen für 1.0 RC:** Vollständige Maus- und Tastaturabnahme bei echter hoher
-  DPI für alle vier Sprachen, einschließlich schmalem Fenster und Vollbild.
+Since the [candidate report](https://github.com/truekry/e-reader/blob/main/docs/TEST-REPORT-0.6.0-rc.1.md),
+search and bookmark jumps have passed with `english/alba` playing and paused.
+Playback remained stable after resuming for 12 and 15 seconds respectively.
+App volume was zero; sound quality was not assessed.
+
+Windows UI Automation checks after restart passed twice in all four languages.
+`F11` passed from normal and maximized windows. egui simulated 100–200% scaling;
+both physical displays stayed at 100%. Full keyboard and mouse checks at high
+DPI, including narrow windows and full screen, remain for the 1.0 candidate.

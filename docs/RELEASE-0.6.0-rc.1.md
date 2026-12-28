@@ -1,38 +1,28 @@
-# e-reader 0.6.0-rc.1 – Windows x64
+# e-reader 0.6.0-rc.1 for Windows x64
 
-Freigabekandidat für die gemeinsame Prüfung von Suche, Lesezeichen und Vollbild.
-Die reale Prüfung mit aktiver und pausierter Sprachausgabe sowie verschiedenen
-Windows-Skalierungen steht noch aus.
+Release candidate for search, bookmarks and full screen.
 
-## Korrekturen seit 0.6.0-alpha.3
+## Fixes since 0.6.0-alpha.3
 
-- **Seitenleiste:** Inhalts- und Lesezeichen-Tabs teilen sich die Kopfzeile mit
-  dem Schließen-Knopf. Auf schmalen Fenstern kürzen die Beschriftungen mit
-  Auslassung; die Suche erhält beide Panels.
-- **Suche:** Der Trefferdialog verschiebt die Lesefläche nicht mehr und weicht
-  dem aktiven Treffer aus.
-- **Tastenkürzel:** Die Befehle stehen bei ausreichender Breite in zwei Spalten.
-- **Wörterbuch:** Bei ausreichender Breite stehen zwei Einträge pro Reihe.
-  Löschen ist als Mülleimer mit Tooltip in derselben Zeile wie die Checkbox.
-- **Vorlesen:** Stimme und Vorschau stehen als gleich breite, gleich hohe Karten
-  nebeneinander und stapeln auf schmalen Fenstern.
+- The contents and bookmarks tabs now share a header with the close button.
+  Long labels shorten with an ellipsis in narrow windows. Search preserves both panels.
+- The floating search dialog keeps the reading area in place and moves out of
+  the way of the active match.
+- Wide windows show two columns of shortcuts and two dictionary entries per row.
+  Each entry has a delete icon with a tooltip beside its checkbox.
+- The voice and preview panels have matching dimensions and stack in narrow windows.
 
-## Offen vor der Freigabe
+Testing with an installed voice during active and paused playback is pending.
+The full mouse and keyboard checks in English, German, French and Spanish at
+different Windows display scales, including full screen, are also pending.
 
-- Reale Prüfung mit installierter Stimme bei aktiver und pausierter Wiedergabe.
-- Vollständiger Maus- und Tastaturdurchlauf in DE, EN, FR und ES bei echten
-  Windows-Skalierungen, auch im Vollbild.
+## Upgrading from 0.6.0-alpha.3 or 0.5.0 and rolling back
 
-## Update von 0.6.0-alpha.3 oder 0.5.0 und Rückkehr
-
-1. Alle Instanzen schließen. Den bisherigen Programmordner samt `data`,
-   `portable.flag` und gegebenenfalls `tts/languages` separat sichern.
-   Ohne `portable.flag` liegt das Profil in `%APPDATA%\e-reader`.
-2. Das ZIP in einen neuen, beschreibbaren Ordner entpacken. Eine **Kopie**
-   des bisherigen Profils als `data` neben die neue EXE legen. `portable.flag`
-   beibehalten. Bei Bedarf eigene Sprachmodelle und Stimmen übernehmen.
-3. Originalexport, bearbeitete Kapitel, Lesestellen, Einstellungen, Lesezeichen
-   und Ausspracheregeln mit der bisherigen Installation vergleichen.
-4. Zur Rückkehr die Testfassung schließen und die bisherige EXE mit dem
-   unveränderten Profil starten. Änderungen aus der Testfassung getrennt
-   aufbewahren. 0.5.0 kann beim Speichern neue Lesezeichen entfernen.
+1. Close all instances. Back up the program folder, `data`, `portable.flag`
+   and any `tts/languages` files. Without the flag, back up `%APPDATA%\e-reader`.
+2. Extract the ZIP to a new writable folder. Put a **copy** of the profile in
+   `data` next to the new EXE. Keep `portable.flag` and copy voice files separately.
+3. Check original exports, edited chapters, reading positions, preferences,
+   bookmarks and pronunciation rules against the old installation.
+4. To roll back, close the candidate, save its changes separately and run the
+   old EXE with its untouched profile. Saving in 0.5.0 can remove new bookmarks.

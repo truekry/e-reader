@@ -1,137 +1,92 @@
-# e-reader 1.0.0-rc.1 – Windows x64 (Vorabversion)
+# e-reader 1.0.0-rc.1 for Windows x64
 
-Vorabversion auf dem Weg zu 1.0.0, **keine stabile 1.0-Freigabe**. Enthalten
-sind die Funktionen aus 0.10.0 sowie die folgenden Änderungen. Das Release-ZIP
-enthält weiterhin **keine Sprachmodelle und Stimmen**; diese werden separat
-unter `tts\languages` installiert.
+This is a **release candidate**. It includes the features of 0.10.0 and the
+changes below. Install models and voices separately under `tts\languages`.
+Listening checks with screen readers and speech voices, and checks at high
+Windows display scaling on physical monitors, are still pending.
 
-**Noch offen:** Hörtests mit Screenreader und Vorlesestimmen sowie die
-Bedienung bei echter hoher Windows-Skalierung.
+## Reading and listening
 
-## Neu in 1.0.0-rc.1
+- Toggle **Auto-scroll** in the chapter toolbar in Scroll mode. Use the lower
+  right slider or `Ctrl+Up/Down` to adjust speed (10–300 px/s). Starting
+  read-aloud turns off auto-scroll and switches the control back to volume.
+- Under **Settings → Typography**, turn off **Switch chapters automatically**
+  to stop scrolling, page turns and playback at chapter boundaries. The chapter
+  buttons and `Alt+Left/Right` remain available.
+- Your place stays visible when changing modes repeatedly, resizing the
+  window or changing fonts.
+- **Sleep timer → Stop at chapter end** pauses before an automatic transition
+  without loading the next chapter. **Resume** advances once to the next
+  readable chapter and restores normal continuation. Playback still stops at
+  the end of a selection or book and on a manual chapter change.
+- The timer icon marks the active choice. Cancel in the same menu or replace
+  it with 5, 10, 15, 30 or 60 minutes. Cancel, stop, manual chapter changes,
+  jumps and errors clear the chapter timer. At 360 × 420, the compact control
+  has a localized tooltip and AccessKit name. Use `Alt+Left/Right` or **Contents**
+  for chapters until the window is wide enough for the arrow buttons.
+- Speech skips isolated quotation marks, ellipses and selections containing
+  only punctuation. Dialogue, adjacent sentence positions and pauses are preserved.
 
-- **Auto-Scroll im Kapitel:** Oben in der Scrollansicht ein- und ausschalten.
-  Der Regler unten rechts und Strg+Auf/Ab steuern dann das Tempo (10–300 px/s).
-  Vorlesen beendet Auto-Scroll und schaltet den Regler auf Lautstärke zurück.
-- **Kapitelwechsel:** Unter **Einstellungen → Typografie** lässt sich der
-  automatische Wechsel für Scrollen, Blättern und Vorlesen abschalten.
-  Die Kapitelknöpfe und Alt+Links/Rechts bleiben verfügbar.
-- **Lesestelle:** Beim wiederholten Wechsel zwischen Scrollen, Einzel- und
-  Doppelseite sowie bei Schrift- und Fensteränderungen bleibt die Zielstelle
-  sichtbar.
-- **Oberfläche:** Auswahlrahmen wie bei „Inhalt“, mittiger Zurücksetzen-Knopf,
-  zwei Spalten für Darstellung, Typografie und Ausspracheeinträge bei genügend
-  Platz. Die Boxen in den Einstellungen sind zeilenweise ausgerichtet,
-  auch wenn lange Beschriftungen bei den Tastenkürzeln umbrechen. Das Regal
-  zeigt ein Zahnrad und eigene Knöpfe für Statistik und Sicherungen. Suche,
-  Sortierung und Filter stehen in breiten Fenstern in einer Zeile.
-  Autorennamen lassen sich über die Suche finden; der separate
-  Autorfilter und die Autorensortierung entfallen.
-- **Am Kapitelende stoppen:** Das Zeitmenü des Einschlaftimers bietet
-  zusätzlich **Am Kapitelende stoppen** anstelle einer Minutenwahl. Die aktive
-  Wahl wird am Zeitsymbol gekennzeichnet und lässt sich im selben Menü
-  abbrechen. Die Kapitelwahl pausiert nur vor dem automatischen Kapitelwechsel:
-  Erreicht das Vorlesen das Kapitelende, pausiert es vor dem Wechsel, ohne das
-  nächste Kapitel zu laden; **Fortsetzen** beginnt einmalig im nächsten lesbaren
-  Kapitel. Danach gilt wieder die normale Fortsetzung. Bei Auswahlwiedergabe,
-  am Buchende und bei manuellem Kapitelwechsel stoppt das Vorlesen wie bisher.
-  Die normalen Zeiten (5, 10, 15, 30, 60 Minuten) bleiben erhalten und ersetzen
-  die Kapitelende-Wahl wechselseitig; Abbrechen, Stopp, manueller
-  Kapitelwechsel, Sprung und Fehler heben die Kapitelende-Pause auf. Im
-  360×420-Fenster bei aktiver Wiedergabe erscheint der aktive Kapiteltimer als
-  kompaktes Symbol mit lokalisiertem Tooltip und AccessKit-Namen statt des
-  Kurzlabels; Kapitelwechsel gehen dort per Alt+Links/Rechts oder Inhalt, ab
-  ausreichender Breite erscheinen die Pfeile wieder.
-- **Satzgrenzen und Auswahl:** Isolierte Anführungszeichen in `" ...`-Folgen
-  und Ellipsen werden nicht mehr gesprochen; benachbarte Sätze behalten ihre
-  Positionen und Pausen. Das gilt auch für eine auf reine Satzzeichen
-  angeschnittene Auswahl; normale Auswahl und direkte Rede bleiben erhalten.
-- **Bibliothek und Regal per Tastatur:** Die fokussierte Buchkarte öffnet mit
-  Enter oder Leertaste. Umschalt+F10 oder die Menütaste öffnet bei fokussierter
-  Buchkarte dasselbe Kontextmenü wie der Rechtsklick; Pfeile, Enter, Esc und ein
-  sichtbarer Fokus führen durch Karten, Menüs und Dialoge. Sortierung und Filter
-  sind auch per Tastatur bedienbar.
-- **Suche und Lesezeichen per Tastatur:** In der Suche führt Tab zur
-  Ergebnisliste (Öffnen mit Enter); Treffer sind per Tab fokussierbar und werden
-  mit Enter geöffnet. Unter Inhalt → Lesezeichen sind Umbenennen und Löschen pro
-  Zeile als fokussierbare Symbole erreichbar: Tab bzw. Umschalt+Tab zum Symbol,
-  Enter, Name bestätigen bzw. Löschung bestätigen, Esc bricht ab; der
-  Rechtsklick bleibt.
-- **Lesetext und Bedienhilfen:** Der Lesetext ist über Tab erreichbar; Links,
-  Fußnoten und Bilder lassen sich per Tab fokussieren und mit Enter auslösen,
-  der Bildzoom schließt per Esc. Beim Kapitelwechsel behält der Lesetext
-  den Tastaturfokus auch bei längeren Ladezeiten. Umschalt+F10 oder die Menütaste öffnet bei
-  fokussierter Lesefläche dasselbe Kontextmenü wie ein Rechtsklick.
-- **Auswahl und Kopieren per Tastatur:** Strg+A wählt den Lesetext des
-  Kapitels, Strg+C kopiert die Auswahl. Umschalt+Links/Rechts wählt einzelne
-  Zeichen (auch kombinierte), Strg+Umschalt+Links/Rechts Wörter,
-  Umschalt+Auf/Ab zeilenweise, Umschalt+Pos1/Ende absatzweise und
-  Strg+Umschalt+Pos1/Ende bis Kapitelanfang bzw. -ende. **Auswahl vorlesen**
-  steht im Kontextmenü.
-- **Escape und Verlauf:** Escape schließt zuerst das oberste Menü (z. B. eine
-  Auswahl in den Einstellungen), dann die Einstellungen und kehrt danach zum
-  Dokument zurück. Alt+Umschalt+Pfeile folgen weiter dem Verlauf.
+## Interface and keyboard
 
-## Sichern und Wiederherstellen
+- Selection outlines match **Contents**. Settings has a centered **Reset**
+  button and aligned rows even when shortcut labels wrap. Wide windows show
+  two columns for appearance, typography and pronunciation rules.
+- The shelf has a gear and separate statistics and backup buttons. Search,
+  sorting and filters share a row in wide windows. Search for authors by name;
+  the separate author filter and sort option have been removed.
+- Press `Enter` or `Space` to open a focused book. Use `Shift+F10` or the Menu
+  key on a book or the reading area to open its context menu. Visible focus,
+  arrows, `Enter` and `Esc` support cards, sorting, filters, menus and dialogs.
+- In search, use `Tab` and `Enter` to open the result list and individual hits.
+  Under **Contents → Bookmarks**, use `Tab` or `Shift+Tab` to reach Rename and
+  Delete, `Enter` to activate, then confirm or press `Esc`. Right-click also works.
+- Tab to the reading area, links, footnotes and images. Press `Enter` to
+  activate and `Esc` to close zoom. Text keeps focus during slow chapter changes.
+- `Ctrl+A` selects chapter text and `Ctrl+C` copies it. With `Shift`, use
+  Left/Right for characters (including combined characters), Up/Down for
+  lines and Home/End for paragraphs. Add `Ctrl` to Left/Right for words or
+  Home/End for chapter boundaries. Choose **Read aloud selection** in the menu.
+- `Esc` closes the top menu first, then Settings, returning focus to the
+  document. `Alt+Shift+Left/Right` navigates history.
 
-Die ausführlichen Schritte stehen in `README.md` im
-ZIP und in [docs/EINSCHRAENKUNGEN.md](https://github.com/truekry/e-reader/blob/v1.0.0-rc.1/docs/EINSCHRAENKUNGEN.md).
+## Backup and recovery
 
-1. Vorher alle anderen Instanzen schließen und freien Platz prüfen; die App
-   prüft ihn nicht vorab. Eine Sicherung braucht im Zielordner etwa den
-   doppelten Platz des Profils, eine Wiederherstellung neben dem Datenordner
-   Platz für die entpackten Dateien und das bisherige Profil. Sicherungen
-   außerhalb des Profilordners aufbewahren, am besten auf einem anderen
-   Laufwerk.
-2. **Bibliothek sichern** schreibt `e-reader-backup-<PID>-<…>.zip` mit
-   `library.sqlite3`, `state.json` und – falls vorhanden – `pronunciation.json`.
-   Sprachmodelle und Stimmen unter `tts\languages` sowie fremde Dateien sind
-   **nicht** enthalten.
-3. **Sicherung wiederherstellen** geht nur vom Regal (Buch, Kapiteleditor
-   und laufenden Öffnungsvorgang vorher schließen), fragt nach Bestätigung und
-   ersetzt das aktuelle Profil vollständig. Das ZIP wird vorher vollständig
-   geprüft; die bisherigen Profildateien wandern als
-   `e-reader-previous-<…>` neben den Datenordner, fremde Dateien und `tts`
-   bleiben unangetastet. Meldet die App einen unvollständigen Rücktausch, ist
-   das Profil gesperrt: zuerst den Datenordner, den genannten
-   `e-reader-previous-<…>`-Ordner und etwaige `e-reader-restore-<…>`-Ordner
-   separat sichern und prüfen, nichts blind überschreiben.
-4. **Manuelle Rückkehr:** App schließen, die aktuellen `library.sqlite3`,
-   `state.json` und gegebenenfalls `pronunciation.json` beiseitelegen und die
-   gleichnamigen Dateien aus `e-reader-previous-<…>` zurückkopieren; fremde
-   Dateien und Sprachmodelle bleiben an ihrem Platz. Danach starten und den
-   vorherigen Ordner erst löschen, wenn die Rückkehr geprüft ist. Bei
-   gemeldetem unvollständigem Rücktausch nicht blind zurückkopieren.
+1. Close other instances and check space manually. Allow about twice the profile
+   size for backup and space beside the data folder for extracted files and the
+   old profile during restore. Store backups outside the profile, ideally on
+   another drive.
+2. **Back up library** creates `e-reader-backup-<PID>-<…>.zip` with only
+   `library.sqlite3`, `state.json` and optional `pronunciation.json`. Copy
+   your models and voices separately.
+3. Close the book and editor and wait for pending operations. On the shelf,
+   **Restore backup** asks for confirmation, validates the ZIP and **replaces
+   the entire profile**. The previous files move to `e-reader-previous-<…>`
+   beside the data folder. Unrelated files and `tts` stay in place.
+4. To undo a successful restore, close the app, set aside the current managed
+   files and copy their counterparts back from the previous folder. Restart and
+   check the result before deleting the old folder. **If rollback was incomplete**,
+   the profile is locked. Back up and inspect the data folder, the reported
+   previous folder and any `e-reader-restore-<…>` folders separately first.
 
-## Update ab 0.5.0
+See the [backup limits](https://github.com/truekry/e-reader/blob/main/docs/LIMITATIONS.md)
+and the manual in the ZIP.
 
-1. Alle Instanzen schließen und die bisherige Version samt Profil für die
-   Rückkehr aufbewahren. 0.5.0–0.9.0 haben noch kein Sicherungsmenü: dort den bisherigen
-   Programmordner samt `data`, `portable.flag` und gegebenenfalls
-   `tts\languages` getrennt sichern. Bei 0.10.0 kann zusätzlich **⋯ → Bibliothek
-   sichern** genutzt werden.
-2. Das ZIP in einen neuen, beschreibbaren Ordner entpacken. Eine **Kopie** des
-   bisherigen Profils als `data` neben die neue EXE legen und `portable.flag`
-   beibehalten; das bisherige Profil nicht überschreiben. Eigene Sprachmodelle
-   und Stimmen unter `tts\languages` sind nicht im ZIP enthalten und werden bei
-   Bedarf separat übernommen.
-3. Originalexport, bearbeitete Kapitel, Lesestellen, Einstellungen,
-   Lesezeichen, Ausspracheregeln, Stimmwahl und Leseprofile mit der bisherigen
-   Installation vergleichen. Ein Profil aus 0.10.0 kann ohne Umbau übernommen
-   werden. Für die Wiederherstellung in 1.0.0-rc.1 darf ein ZIP nur
-   `library.sqlite3`, `state.json` und gegebenenfalls `pronunciation.json`
-   enthalten; weitere Einträge werden abgelehnt.
+## Upgrading from 0.5.0–0.10.0 or rolling back
 
-## Rückkehr zu 0.5.0–0.10.0
+Keep the old installation and profile. Version 0.10.0 offers **⋯ → Back up
+library**. For 0.5.0–0.9.0, close all instances and manually back up the
+program folder, `data`, `portable.flag` and `tts\languages`. Without the flag,
+back up `%APPDATA%\e-reader`.
 
-Die 1.0.0-rc.1 schließen und die aufbewahrte frühere Version (0.5.0–0.10.0)
-mit dem unveränderten oder aus der Sicherung bzw. (nach erfolgreicher Wiederherstellung) aus
-`e-reader-previous-<…>` zurückkopierten Profil starten; Änderungen aus der
-Vorabversion getrennt aufbewahren. Vor der Rückkehr das Profil einschließlich
-`data` sichern. 0.5.0–0.9.0 kennen die 0.10-Angaben in `state.json` nicht
-(Favoriten, Organisation, Sammlungen, Lesestatus und Statistik) und können sie
-beim Speichern entfernen; die Tabelle `book_language` in `library.sqlite3`
-bleibt ungenutzt. 0.5.0 kennt zusätzlich keine Lesezeichen und Leseprofile;
-ältere Fassungen können neue Angaben entsprechend verwerfen.
-`pronunciation.json` und eigene Sprachmodelle bleiben von der Rückkehr
-unberührt.
+Extract the ZIP to a new writable folder. Keep `portable.flag`, place a **copy**
+of your profile in `data` beside the EXE and copy voice files separately.
+Profiles from 0.10.0 work directly. A restore ZIP may contain only the files
+listed above. Check original exports, edits, positions, preferences, bookmarks,
+pronunciation, voices and reading profiles against the old installation.
+
+To roll back, close the candidate, save its changes separately and start the
+previous EXE with its original or restored profile. Versions through 0.9.0
+ignore `book_language` and can discard favorites, organization, collections,
+status and statistics. Version 0.5.0 also lacks bookmarks and reading profiles.
+Pronunciation rules and speech models stay separate.

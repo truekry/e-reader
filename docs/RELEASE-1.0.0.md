@@ -1,69 +1,66 @@
-# e-reader 1.0.0 für Windows x64
+# e-reader 1.0.0 for Windows x64
 
-e-reader verbindet eine lokale Bibliothek mit einer anpassbaren Leseansicht
-und optionalem Vorlesen. Die Oberfläche ist auf Deutsch, Englisch, Französisch
-und Spanisch verfügbar.
+The first stable release lets you organize, read, edit and listen to books
+offline. The interface and read-aloud support English, German, French and Spanish.
 
-## Erste Schritte
+[User guide](https://github.com/truekry/e-reader/blob/main/packaging/README-portable.md) ·
+[Install voices](https://github.com/truekry/e-reader/blob/main/packaging/tts/languages/README.md) ·
+[System requirements](https://github.com/truekry/e-reader/blob/main/docs/SYSTEM-REQUIREMENTS.md)
 
-1. `e-reader-1.0.0-windows-x64.zip` vollständig in einen beschreibbaren Ordner
-   entpacken und `e-reader.exe` starten. Voraussetzung: Windows 10 ab 1809
-   oder Windows 11, jeweils x64, mit OpenGL-fähigem Grafiktreiber.
-2. Bücher ins Regal ziehen oder über **Buch importieren** auswählen. Unterstützt werden
-   DRM-freie EPUBs, PDF mit Textebene, DOCX, ODT, TXT, Markdown und HTML.
-3. Ein Cover öffnet das Buch. **Strg+F** sucht im Text, **Strg+B** setzt ein
-   Lesezeichen und **F11** wechselt ins Vollbild. Die ausführliche Anleitung
-   steht in `README.md` im ZIP.
+## Getting started
 
-## Was 1.0 bietet
+1. Download `e-reader-1.0.0-windows-x64.zip` from **Assets**. Extract the entire
+   archive into a writable folder and run `e-reader.exe`. You need Windows 10
+   version 1809 or later or Windows 11 (x64) and an OpenGL graphics driver.
+2. Drag books onto the shelf or choose **Import book**. Supported formats include
+   DRM-free EPUB, PDF with a text layer, DOCX, ODT, TXT, Markdown and HTML.
+3. Click a cover to read. Press `Ctrl+F` to search, `Ctrl+B` to bookmark a
+   passage and `F11` for full screen. The ZIP includes a manual in `README.md`.
 
-- **Bibliothek:** Titel, Autoren, Reihen und Schlagwörter durchsuchen,
-  Favoriten markieren und Bücher in Sammlungen ordnen. Originaldatei und
-  bearbeitete EPUB-Lesefassung separat exportieren.
-- **Lesen:** Scrollansicht, Einzel- und Doppelseite, automatisches Scrollen,
-  einstellbarer Kapitelwechsel, eigene Schrift- und Farbprofile je Buch.
-- **Vorlesen:** Satzmarkierung, Satznavigation, Auswahlwiedergabe,
-  Aussprachewörterbuch und Einschlaftimer mit Minutenwahl oder Kapitelende.
-  Pocket TTS läuft lokal. Benötigt werden AVX2, ein Audiogerät und pro Sprache
-  etwa 220 MB plus Stimmen. Die Sprachdateien sind separat zu installieren;
-  die Anleitung liegt im ZIP unter `tts\languages\README.md`.
+## What's in 1.0
 
-## Änderungen seit 1.0.0-rc.1
+- **Library:** Search by title, author, series or tag. Mark favorites, create
+  collections and export the original file or the edited EPUB separately.
+- **Reading:** Scroll manually or automatically, turn one or two pages at a time
+  and choose whether to continue across chapters. Each book remembers its own
+  fonts, layout and colors.
+- **Read aloud:** Follow the highlighted sentence, move between sentences,
+  listen to a selection, adjust pronunciation and set a sleep timer in minutes
+  or for the end of the chapter. Pocket TTS runs locally. It requires AVX2,
+  an audio device and about 220 MB per language plus voices. Install the model,
+  tokenizer and voices separately using the guide above.
 
-- **Buchdetails** öffnet die Bearbeitung im gesamten Fenster. **Speichern**
-  übernimmt Titel, Autor, Beschreibung und persönliche Organisation gemeinsam.
-- Die Aussprachevorschau zeigt alle vier Sprachen. Die Konfigurationen für
-  Französisch und Spanisch sind im ZIP enthalten. Passende installierte
-  Stimmen werden anhand der Buchsprache vorgeschlagen.
-- Mausrad, Scrollleiste und manuelles Blättern verschieben den Text beim
-  Vorlesen nicht mehr. Die Sperre gilt auch in Pausen und endet mit **Stopp**.
-  Suche und Lesezeichen erlauben weiterhin gezielte Sprünge.
-- Ein zweiter Start mit demselben Datenordner zeigt einen Hinweis und öffnet
-  die Bibliothek kein zweites Mal. Weitere Dateien im offenen Regal importieren.
+## Changes since 1.0.0-rc.1
 
-## Update und Sicherung
+- **Book details** fills the window. Save the title, author, description,
+  tags and collections together.
+- Preview pronunciation in all four languages. The ZIP adds French and Spanish
+  configurations. The reader suggests an installed voice for the book's language.
+- Manual scrolling and page turns stay locked during playback and pauses.
+  Choose **Stop** to move freely. Search and bookmark jumps still work.
+- A second launch using the same data folder displays a notice. Import more
+  books through the window that is already open.
 
-1. Ab 0.10.0 im Regal **Bibliothek sichern** wählen. Das Sicherungs-ZIP
-   enthält `library.sqlite3`, `state.json` und gegebenenfalls
-   `pronunciation.json`. Es enthält keine Sprachmodelle. Bei älteren Versionen
-   den gesamten Datenordner nach dem Beenden manuell sichern.
-2. Alle alten Versionen schließen. Programmordner und Profil für eine Rückkehr
-   aufbewahren. 1.0.0 in einen **neuen Ordner** entpacken.
-3. Im portablen Betrieb eine Kopie von `data` neben die neue EXE legen und
-   `portable.flag` behalten. Wer bislang `%APPDATA%\e-reader` verwendet hat,
-   entfernt vor dem ersten Start die neue `portable.flag`.
-   Eigene Sprachordner unter `tts\languages` separat übernehmen.
-   Die neue Engine und die vier Dateien in `tts\config` beibehalten.
-4. Bücher, Lesestellen und Stimmen prüfen. **Sicherung wiederherstellen**
-   ersetzt das gesamte aktuelle Profil und legt die bisherigen Dateien in
-   `e-reader-previous-…` neben dem Datenordner ab. Für eine Rückkehr zur alten
-   Version das zuvor gesicherte Profil verwenden.
+## Updating and backups
 
-## Bekannte Grenzen
+1. In 0.10.0 or later, choose **Back up library**. The ZIP contains
+   `library.sqlite3`, `state.json` and optional `pronunciation.json`. With
+   earlier versions, close the reader and back up the entire data folder manually.
+2. Close all older versions and keep their program folders and profiles for
+   rollback. Extract 1.0.0 to a **new folder**.
+3. For portable use, copy `data` beside the new EXE and keep `portable.flag`.
+   If you used `%APPDATA%\e-reader`, remove the **new** `portable.flag` before
+   the first launch. Copy your folders under `tts\languages` separately. Keep
+   the new engine and all four configuration files under `tts\config`.
+4. Check your books, positions and voices. **Restore backup replaces the entire
+   current profile.** The previous files move to `e-reader-previous-…` beside
+   the data folder. To roll back, use the older version with its saved profile.
 
-Der Reader setzt Text neu. Festes Seitenlayout, vollständiges CSS, DRM und
-Texterkennung für Scans werden nicht unterstützt. Die Profilsperre gilt
-auf demselben Rechner ab Version 1.0.0. Ältere Versionen vorher schließen.
-Eine Hörprüfung mit Screenreader und Vorlesestimmen sowie die Bedienung bei
-hoher Windows-Skalierung auf einem realen Display stehen noch aus.
-Weitere Hinweise: `docs\EINSCHRAENKUNGEN.md` im ZIP.
+## Known limitations
+
+The reader reflows text. Fixed layouts, full CSS, DRM and OCR for scanned
+pages are unsupported. The profile lock applies on the same computer starting
+with 1.0.0. Close older versions first. Human listening checks for screen readers
+and speech, and tests at high display scaling on physical monitors, are pending.
+See [known limitations](https://github.com/truekry/e-reader/blob/main/docs/LIMITATIONS.md)
+and the [test report](https://github.com/truekry/e-reader/blob/main/docs/TEST-REPORT-1.0.0.md).

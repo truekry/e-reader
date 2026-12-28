@@ -1,49 +1,41 @@
-# e-reader 0.5.0 – Hinweise zur Version
+# e-reader 0.5.0 for Windows x64
 
-Veröffentlicht am 26.12.2026 als `e-reader-0.5.0-windows-x64.zip` für Windows x64.
-Die Einstellungen und Lesepositionen bleiben im bisherigen Schema **1** erhalten.
-Für ein Update den bisherigen `data`-Ordner in den neuen Programmordner kopieren
-und `portable.flag` beibehalten.
+Released on December 26, 2026 as `e-reader-0.5.0-windows-x64.zip`.
+Extract the ZIP into a writable folder and run `e-reader.exe`.
 
-## Neu in 0.5.0
+## What's new
 
-- **Vorlesen mit Pocket TTS:** Lokale englische und deutsche Stimmen werden
-  automatisch erkannt. Wiedergabe mit Pause, Fortsetzen und Stopp, Satzmarkierung
-  und automatischem Mitführen. Das Kapitel scrollt frühzeitig mit und hält den
-  hervorgehobenen Satz nahe der Mitte; manuelles Scrollen pausiert das Mitführen
-  bis zum nächsten Start. Kein automatischer Download.
-- **Einstellungen:** Sprache, Farbschema (System, Hell, Dunkel, OLED) und frei
-  wählbare Hervorhebungsfarbe; installierte Windows-Schriften im Dropdown,
-  eingebettetes Serif als Rückfall. Die Covergröße steht nur noch unter
-  Einstellungen → Typografie.
-- **Vorlesen und Wörterbuch:** Stimmenwahl, Installationsstatus über das
-  eingekreiste i, Testfeld mit Wiedergabe, Ausspracheregeln mit sofortiger
-  Vorschau. Satz-, Zeilen- und Absatzpausen sind getrennt in Millisekunden
-  einstellbar. Trennzeichen wie `***`, `- - -` oder `...` werden als Satzende
-  übersprungen.
-- **Lautstärke:** Regler in den Vorlesen-Einstellungen sowie als zentrierte
-  Einblendung unten rechts im Kapitel (oben Laut, unten Leise).
-- **Tastenkürzel:** Übersichtliche Tastenkappen in den Einstellungen. Zusätzlich
-  zu den Navigationskürzeln: Strg+R startet das Vorlesen, Strg+P pausiert oder
-  setzt fort, Strg+S stoppt, Strg+Pfeil hoch/runter ändert die Lautstärke in
-  5-%-Schritten. Alle Kürzel sind frei belegbar.
-- **Wörterbuch:** Eingabefelder behalten den Fokus, während sich Hinweise zur
-  Eingabe ändern.
+- **Local read-aloud:** Pocket TTS detects installed English and German voices.
+  The reader highlights the current sentence and scrolls ahead to keep it near
+  the center. Scrolling manually suspends tracking until you restart playback.
+- **Appearance:** Choose a language, a theme (System, Light, Dark or OLED),
+  a highlight color and an installed Windows font. The bundled serif font
+  serves as a fallback. Find cover size under **Settings → Typography**.
+- **Voice settings:** Choose a voice, check installation status with the info
+  button and listen to a test sentence. The pronunciation dictionary previews
+  changes immediately and keeps the input focused when hints change. Set
+  sentence, line and paragraph pauses separately in milliseconds. Separators
+  such as `***`, `- - -` and `...` count as sentence endings and are skipped.
+- **Controls:** Use `Ctrl+R` to start, `Ctrl+P` to pause or resume and `Ctrl+S`
+  to stop. `Ctrl+Up/Down` changes volume in 5% steps. Use the volume slider in
+  Settings or at the bottom right of the chapter (louder at the top). You can
+  reassign all shortcuts in Settings.
 
-## Paket und Voraussetzungen
+## Installation and updates
 
-- Enthalten sind nur der Reader, die unveränderte Pocket-TTS-Engine, Lizenztexte,
-  lokale Konfigurationen und Anleitungen. Modelle, Tokenizer und Stimmen sind
-  **nicht** enthalten und müssen nach der Anleitung in `tts/languages/README.md`
-  ergänzt werden. Vorlesen benötigt AVX2. Lesen und Einstellungen funktionieren
-  auch ohne Sprachdateien.
-- Eine bestehende 0.4.1-Installation wird nicht überschrieben. Die frühere
-  Portable-Fassung bleibt als eigenes Archiv erhalten.
+The ZIP includes the reader, the original Pocket TTS engine, local configurations,
+licenses and instructions. For read-aloud you need AVX2 and must install the
+model, tokenizer and voices yourself. See `tts/languages/README.md` in the ZIP
+or the [English voice guide](https://github.com/truekry/e-reader/blob/main/packaging/tts/languages/README.md).
+Reading and settings work without voice files. Nothing downloads automatically.
 
-## Bekannte Grenzen
+Keep the 0.4.1 installation and its archive. Copy the old `data` folder into
+the new program folder and keep `portable.flag`. Settings and reading positions
+continue to use schema 1.
 
-Die ausführlichen maschinellen Prüfergebnisse und die noch subjektiv zu
-beurteilenden Punkte stehen in [VOICE-ABNAHME.md](VOICE-ABNAHME.md). Insbesondere
-wurden erhöhte Windows-Skalierung, Vollbild und ein streng geblockter
-Offline-Netzwerklauf nicht abschließend automatisiert geprüft; dafür wurde keine
-Firewallregel geändert.
+## Verification
+
+See the [speech test report](https://github.com/truekry/e-reader/blob/main/docs/VOICE-TESTS.md)
+for automated results and pending listening checks. Testing at high Windows
+display scaling, in full screen and with network access strictly blocked was
+incomplete. No firewall rules were changed.

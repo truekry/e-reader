@@ -1,159 +1,94 @@
-# e-reader 0.10.0 – Windows x64
+# e-reader 0.10.0 for Windows x64
 
-Zwischenversion für die Bibliothek. Enthalten sind lokale Sicherung und
-Wiederherstellung, Favoriten, Genres, Buchreihen mit Bandnummer, Schlagwörter,
-Sammlungen, Filter, Lesestatus und eine lokale Lesestatistik. Die Funktionen
-aus 0.9.0 bleiben erhalten.
+## Organizing your library
 
-## Neu in 0.10.0
+- On the shelf, **⋯ → More actions** gives access to **Statistics**, **Back up
+  library** and **Restore backup**. Wait for imports, saves and backup operations
+  to finish before using these commands. The app warns about read-only profiles.
+- Right-click a book and choose **Book details → Organization**. Set a favorite,
+  genre, series, volume (0 means unnumbered), language and comma-separated tags.
+  Check existing collections or use **New collection → Add**. **Save organization**
+  keeps progress and opening and completion dates intact. Details also show
+  status, progress, language, series, volume and genre.
+- Combine author, language, status, collection and favorites filters, or choose
+  **Clear filters**. Search also covers series, genre, tags and collections.
+  Sort by **Last read** or **Series**. Series sort alphabetically, volumes
+  numerically and books without a series come last.
+- Books start **Unread**, become **In progress** when opened or advanced and stay
+  **Read** after reaching 99.5%. Covers show a favorite star, progress bar,
+  percentage and last-read date.
 
-- **Regal-Menü:** In der Kopfzeile des Regals öffnet der Knopf **⋯**
-  (**Weitere Aktionen**) das Menü mit **Statistik**, **Bibliothek sichern** und
-  **Sicherung wiederherstellen**. Während laufender Import-, Speicher- oder
-  Sicherungsvorgänge sind die Befehle gesperrt; ein schreibgeschützter
-  Datenordner meldet dies wie bisher.
-- **Organisation über die Buchdetails:** Rechtsklick auf ein Buch →
-  **Buchdetails** zeigt jetzt zusätzlich den Abschnitt **Organisation** mit
-  **Favorit**, **Genre**, **Buchreihe** und **Band**, **Sprache**,
-  **Schlagwörter (durch Komma getrennt)** und **Sammlungen**. Bekannte
-  Sammlungen lassen sich ankreuzen, neue über **Neue Sammlung** und
-  **Hinzufügen** anlegen. **Organisation speichern** übernimmt die Angaben;
-  Lesefortschritt, Öffnungs- und Abschlusszeiten bleiben unverändert. Die
-  Detailansicht zeigt außerdem Status und Prozentwert, Sprache sowie Buchreihe
-  mit Bandnummer und Genre. **Band** 0 bedeutet „ohne Nummer“.
-- **Filter und Suche:** Über der Buchliste filtern **Autor**, **Sprache**,
-  **Status** (**Ungelesen**, **In Bearbeitung**, **Gelesen**), **Sammlung** und
-  die Auswahl **Favoriten**; mehrere Filter wirken zusammen, **Filter
-  zurücksetzen** hebt sie auf. Die Suche berücksichtigt zusätzlich Buchreihe,
-  Genre, Schlagwörter und Sammlungen. Als Sortierung kommen **Buchreihe**
-  (Reihen alphabetisch, Bände numerisch, Bücher ohne Reihe am Ende) und
-  **Zuletzt gelesen** hinzu.
-- **Lesestatus, Fortschritt und Cover:** Der Status wird aus dem Fortschritt
-  abgeleitet: **Ungelesen** ohne Öffnen und ohne Fortschritt, **In Bearbeitung**
-  nach dem ersten Öffnen oder mit Fortschritt. Ab 99,5 % gilt ein Buch dauerhaft
-  als gelesen. Cover zeigen einen Favoritenstern, einen Fortschrittsbalken und
-  darunter Prozentwert und Datum der letzten Nutzung.
-- **Statistik:** **⋯ → Statistik** zeigt **Lesezeit**, **Lesegeschwindigkeit**
-  in Wörter/Min. und **Abgeschlossene Bücher**. Gezählt wird nur, wenn das
-  Fenster aktiv ist und die Lesefläche frei ist, also nicht bei geöffneten
-  Dialogen, Menüs, Einstellungen, Kapiteleditor oder Bildzoom. Jede Eingabe hält
-  die Zählung höchstens 120 Sekunden lang am Laufen; danach endet sie, und der
-  bis zur Grenze liegende aktive Teil wird noch mitgezählt. Erst eine neue
-  Eingabe startet die Zählung wieder; die Wörter des übersprungenen Abschnitts
-  werden dabei nicht nachgezählt. Pausiertes Vorlesen ohne eigene Leseeingabe
-  zählt nicht; wer während der Pause bewusst weiterliest, bringt die Zählung
-  wieder in Gang. Wörter werden nur beim Vorwärtslesen bis höchstens 500 Wörter
-  pro Schritt gezählt; Sprünge über Suche, Inhalt oder Scrollbalken,
-  Rückwärtsbewegungen und ein Kapitelwechsel zählen nicht und werden nicht ab
-  Kapitelanfang neu aufsummiert. Die Geschwindigkeit ist ein gerundeter
-  Durchschnitt und erscheint erst ab einer Minute Lesezeit. Einzelheiten und
-  Grenzen stehen in
-  [docs/EINSCHRAENKUNGEN.md](https://github.com/truekry/e-reader/blob/v0.10.0/docs/EINSCHRAENKUNGEN.md).
-- **Sprache und ältere Bücher:** Neue Importe lesen die Buchsprache aus den
-  EPUB-Metadaten. Bei Büchern aus 0.5.0–0.9.0 wird sie einmalig beim
-  Regal-Abgleich ohne Neuimport nachgetragen; eine bereits eingetragene Sprache
-  hat Vorrang. Bücher ohne Metadatenangabe oder nicht lesbare Bücher bleiben
-  ohne Spracheintrag. Ein in der Bibliothek vorhandenes Datum „Zuletzt gelesen“
-  wird als frühere Öffnung übernommen, auch ohne Sprachmetadaten; solche Bücher
-  starten als **In Bearbeitung** statt **Ungelesen**. Nie geöffnete Bücher
-  bleiben **Ungelesen**. Fortschritt, Lesezeit, Wörter, Lesegeschwindigkeit und
-  Abschluss werden für früheres Lesen nicht geschätzt. Organisation, Sammlungen
-  und Statistik starten für ältere Bücher leer (kein Favorit, keine Sammlung);
-  Titel, Originale, bearbeitete Fassungen, Lesestellen, Lesezeichen,
-  Einstellungen, Stimmen, Leseprofile und Ausspracheregeln bleiben erhalten.
-- **Vorlesen und Darstellung:** Unverändert aus 0.9.0. Sprachmodelle und
-  Stimmen werden weiterhin **nie** mit dem ZIP gebündelt.
+## Statistics and older books
 
-## Sichern und Wiederherstellen
+**⋯ → Statistics** shows reading time, estimated words per minute and finished
+books. Time counts while the window is active and the reading area is clear.
+Menus, dialogs, Settings, chapter editing and image zoom suspend counting.
+Each input counts for up to 120 seconds. New input restarts counting without
+adding skipped words. Paused speech only counts if you actively continue reading.
 
-1. Vorher **alle anderen Instanzen** schließen und ausreichend freien Platz
-   prüfen. Eine Sicherung legt im gewählten Zielordner einen temporären
-   Arbeitsordner und das ZIP an und braucht dort grob den doppelten Platz des
-   Profils; eine Wiederherstellung braucht neben dem Datenordner Platz für die
-   entpackten Dateien und das bisherige Profil. Die App prüft den freien Platz
-   nicht vorab. Die Sicherung außerhalb des Profilordners aufbewahren, am besten
-   auf einem anderen Laufwerk.
-2. **⋯ → Bibliothek sichern** wählt einen Zielordner und schreibt dort
-   `e-reader-backup-<PID>-<…>.zip`. Der aktuelle Zustand wird vorher
-   gespeichert; der Datenordner muss beschreibbar sein.
-3. Das unverschlüsselte ZIP enthält ausschließlich `library.sqlite3` (einen
-   konsistenten SQLite-Schnappschuss mit Originalen, bearbeiteten Fassungen,
-   Metadaten und Covern), `state.json` (alle Einstellungen, Leseprofile,
-   Lesepositionen, Lesezeichen, Stimmen, Hörpositionen, Organisation,
-   Sammlungen und Statistik) und – falls vorhanden – `pronunciation.json` mit
-   den eigenen und bearbeiteten Ausspracheregeln. Sprachmodelle und Stimmen
-   unter `tts\languages` sowie fremde Dateien und Ordner im Profil sind **nicht**
-   enthalten.
-4. **⋯ → Sicherung wiederherstellen** ist nur vom Regal aus möglich; ein
-   geöffnetes Buch, ein Kapiteleditor oder ein laufender Öffnungsvorgang muss
-   vorher geschlossen werden (sonst erscheint „Zum Wiederherstellen zuerst zur
-   Bibliothek zurückkehren.“). Nach der Auswahl des ZIP folgt eine
-   Bestätigung: Das aktuelle Profil wird vollständig durch die Sicherung
-   ersetzt. Vor der Aktivierung wird das Archiv in einen frischen Ordner neben
-   dem Datenordner entpackt und vollständig geprüft; ungültige, fremde,
-   verschlüsselte oder zu große Einträge werden abgelehnt.
-5. Beim Ersetzen werden nur die verwalteten Profildateien getauscht. Fremde
-   Dateien und Ordner (etwa `tts`) bleiben unangetastet. Nach erfolgreichem
-   Tausch enthält der Ordner `e-reader-previous-<…>` neben dem Datenordner das
-   Vorprofil; er wird nicht automatisch gelöscht. Enthält das ZIP kein
-   `pronunciation.json`, wird das bisherige Wörterbuch in diesen vorherigen
-   Ordner verschoben und das wiederhergestellte Profil hat keine
-   Ausspracheregeln. Schlägt der Tausch fehl, versucht die App die
-   ursprünglichen Dateien zurückzubewegen. Bleibt der Rücktausch unvollständig,
-   meldet die App dies mit dem Pfad des betroffenen
-   `e-reader-previous-<…>`-Ordners, sperrt das Profil und schreibt es nicht
-   mehr automatisch. Dann zuerst den Datenordner, den genannten
-   `e-reader-previous-<…>`-Ordner und etwaige `e-reader-restore-<…>`-Ordner
-   separat sichern und prüfen; nichts blind überschreiben.
-6. Nach Erfolg lädt die App den wiederhergestellten Zustand neu (Sprache,
-   Theme, Regal, Wörterbuch) und meldet „Bibliothek wiederhergestellt.“ bzw.
-   beim Sichern „Bibliothek gesichert.“
-7. **Manuelle Rückkehr (nach erfolgreicher Wiederherstellung):**
-   `e-reader-previous-<…>` enthält das Vorprofil. App schließen, im Datenordner
-   die aktuellen `library.sqlite3`, `state.json` und gegebenenfalls
-   `pronunciation.json` beiseitelegen und die gleichnamigen Dateien aus
-   `e-reader-previous-<…>` zurückkopieren; fremde Dateien und Sprachmodelle
-   bleiben an ihrem Platz. Danach die App starten. Den
-   `e-reader-previous-<…>`-Ordner erst löschen, wenn die Rückkehr geprüft ist.
-   Bei gemeldetem unvollständigem Rücktausch nicht blind zurückkopieren, sondern
-   zuerst die betroffenen Ordner separat sichern und prüfen. Die Größenlimits
-   stehen in
-   [docs/EINSCHRAENKUNGEN.md](https://github.com/truekry/e-reader/blob/v0.10.0/docs/EINSCHRAENKUNGEN.md).
+Only forward reading counts, capped at 500 words per step. Search, contents
+and scrollbar jumps, backward movement and chapter changes add no words. The
+reader avoids recounting from the chapter start. The rounded average speed
+appears after one minute. See [limits](https://github.com/truekry/e-reader/blob/main/docs/LIMITATIONS.md).
 
-## Update von 0.9.0, 0.8.0, 0.7.0, 0.6.0 oder 0.5.0
+New imports read the EPUB language. For books from 0.5.0–0.9.0, the library
+fills missing languages once without reimporting. Existing values win. Missing
+or unreadable metadata leaves the language blank. A last-read date counts as
+a prior opening even without language metadata. Unopened books remain unread.
+Organization, collections and statistics start empty. The app makes no
+estimates for past progress, time, words, speed or completion. Reading and
+speech work as in 0.9.0.
 
-1. Alle Instanzen schließen. Frühere Fassungen (0.5.0–0.9.0) haben noch kein
-   Sicherungsmenü: dort den bisherigen Programmordner samt `data`,
-   `portable.flag` und gegebenenfalls `tts\languages` getrennt sichern.
-2. Das ZIP in einen neuen, beschreibbaren Ordner entpacken. Eine **Kopie** des
-   bisherigen Profils als `data` neben die neue EXE legen. `portable.flag`
-   beibehalten. Eigene Sprachmodelle und Stimmen unter `tts\languages` sind
-   nicht im ZIP enthalten und werden bei Bedarf separat übernommen.
-3. Originalexport, bearbeitete Kapitel, Lesestellen, Einstellungen,
-   Lesezeichen, Ausspracheregeln, Stimmwahl und Leseprofile mit der bisherigen
-   Installation vergleichen. Bestehende Bücher werden nicht neu importiert:
-   Sprache wird einmalig aus den EPUB-Metadaten ergänzt, wenn kein eigener
-   Eintrag vorliegt. Ein vorhandenes „Zuletzt gelesen“-Datum gilt als frühere
-   Öffnung (**In Bearbeitung**); nie geöffnete Bücher bleiben **Ungelesen**.
-   Organisation, Sammlungen und Statistik starten leer; Fortschritt, Lesezeit,
-   Wörter, Lesegeschwindigkeit und Abschluss werden für früheres Lesen nicht
-   geschätzt.
-4. Ein Profil aus 0.9.0 kann ohne Umbau übernommen werden. Ein ZIP aus einer
-   manuellen Sicherung älterer Fassungen lässt sich in 0.10.0 nur
-   wiederherstellen, wenn es ausschließlich `library.sqlite3`, `state.json`
-   und gegebenenfalls `pronunciation.json` enthält; weitere Einträge werden
-   abgelehnt.
+## Backing up and restoring
 
-## Rückkehr zu 0.9.0, 0.8.0, 0.7.0, 0.6.0 oder 0.5.0
+1. Close other instances. Check disk space yourself. Allow about twice the
+   profile size at the backup destination for temporary files and the ZIP.
+   Restoring needs room beside the data folder for extracted files and the old
+   profile. Store backups outside the profile, preferably on another drive.
+2. Choose **⋯ → Back up library** and select a folder. The reader saves the
+   current state first, so the profile must be writable. It creates
+   `e-reader-backup-<PID>-<…>.zip`.
+3. The **unencrypted** ZIP contains `library.sqlite3` (a consistent snapshot
+   of originals, edits, metadata and covers), `state.json` (settings, profiles,
+   positions, bookmarks, voice choices, organization, collections and statistics)
+   and, if present, `pronunciation.json` (custom and edited rules). Copy
+   `tts\languages` separately. Unrelated files and folders are excluded.
+4. Close the book and editor and wait for any opening operation. On the shelf,
+   choose **⋯ → Restore backup**, select the ZIP and confirm. **This replaces
+   the entire current profile.** The reader extracts to a new sibling folder
+   and rejects invalid, unexpected, encrypted or oversized entries before
+   activation. The ZIP and database can each be up to 2 GiB and each JSON
+   file up to 16 MiB.
+5. Only managed files move. After a successful restore, `e-reader-previous-<…>`
+   beside the data folder holds the old profile until you remove it. If the
+   backup lacks a dictionary, the previous dictionary stays there and the new
+   profile starts without pronunciation rules. The reader reloads language,
+   theme, library and dictionary and confirms completion.
+6. If replacement fails, the reader tries to put the old files back. **If
+   rollback is incomplete**, the app reports the previous folder, locks the
+   profile and suspends automatic writes. Back up and inspect the data folder,
+   the named `e-reader-previous-<…>` folder and any `e-reader-restore-<…>`
+   folders separately before replacing anything.
+7. **Undoing a successful restore:** Close the app. Set aside the current
+   database and JSON files, then copy their counterparts from the previous
+   folder. Leave unrelated files and speech models in place. Restart and verify
+   the result before deleting the previous folder.
 
-Die 0.10.0-Fassung schließen und die bisherige EXE mit dem unveränderten oder
-aus der Sicherung bzw. (nach erfolgreicher Wiederherstellung) aus
-`e-reader-previous-<…>` zurückkopierten Profil starten;
-Änderungen aus der Testfassung getrennt aufbewahren. Frühere Versionen kennen
-die 0.10-Angaben in `state.json` nicht (Favoriten, Organisation, Sammlungen,
-Lesestatus-Fortschritt und Statistik) und können sie beim Speichern entfernen;
-die Tabelle `book_language` in `library.sqlite3` bleibt ungenutzt. Vor der
-Rückkehr deshalb das 0.10-Profil einschließlich `data` sichern.
-`pronunciation.json` und eigene Sprachmodelle bleiben von der Rückkehr
-unberührt. 0.5.0 kennt zusätzlich keine Lesezeichen und Leseprofile; ältere
-Fassungen können neue Angaben entsprechend verwerfen.
+## Upgrading from 0.5.0–0.9.0 or rolling back
+
+Close all instances and back up the old program folder, `data`, `portable.flag`
+and `tts\languages` manually. Without the flag, back up `%APPDATA%\e-reader`.
+Those versions lack a backup menu. Extract the ZIP into a new writable folder,
+keep `portable.flag`, place a **copy** of the profile in `data` beside the EXE
+and copy voice files separately.
+
+Version 0.9.0 profiles work directly. A manual backup ZIP must contain only the
+two required files and optional dictionary listed above. Check original exports,
+edits, reading positions, preferences, bookmarks, pronunciation, voices and book
+profiles against the old installation.
+
+To roll back, close 0.10.0 and save its data separately. Start the previous EXE
+with its original or restored profile. Older versions ignore `book_language`
+in SQLite and can discard favorites, organization, collections, progress and
+statistics from `state.json`. Version 0.5.0 also lacks bookmarks and reading
+profiles. Pronunciation rules and speech models stay separate.

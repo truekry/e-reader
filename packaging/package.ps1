@@ -92,8 +92,8 @@ try {
 
     Assert-File (Join-Path $iconDir 'e-reader.ico')
     Assert-File (Join-Path $scriptDir 'README-portable.md')
-    Assert-File (Join-Path $docsDir 'SYSTEMVORAUSSETZUNGEN.md')
-    Assert-File (Join-Path $docsDir 'EINSCHRAENKUNGEN.md')
+    Assert-File (Join-Path $docsDir 'SYSTEM-REQUIREMENTS.md')
+    Assert-File (Join-Path $docsDir 'LIMITATIONS.md')
     Assert-File (Join-Path $docsDir "RELEASE-$version.md")
 
     # ------------------------------------------------------------------
@@ -149,8 +149,8 @@ try {
         Copy-Item -LiteralPath (Join-Path $i18nDir $f) -Destination (Join-Path $stageI18n $f)
     }
     Copy-Item -LiteralPath (Join-Path $iconDir 'e-reader.ico') -Destination (Join-Path $stageIcon 'e-reader.ico')
-    Copy-Item -LiteralPath (Join-Path $docsDir 'SYSTEMVORAUSSETZUNGEN.md') -Destination (Join-Path $stageDocs 'SYSTEMVORAUSSETZUNGEN.md')
-    Copy-Item -LiteralPath (Join-Path $docsDir 'EINSCHRAENKUNGEN.md') -Destination (Join-Path $stageDocs 'EINSCHRAENKUNGEN.md')
+    Copy-Item -LiteralPath (Join-Path $docsDir 'SYSTEM-REQUIREMENTS.md') -Destination $stageDocs
+    Copy-Item -LiteralPath (Join-Path $docsDir 'LIMITATIONS.md') -Destination $stageDocs
     Copy-Item -LiteralPath (Join-Path $docsDir "RELEASE-$version.md") -Destination $stageDocs
     $ttsFiles = @('tts/pocket-tts.exe','tts/LICENSE-pocket-tts.txt',
                   'tts/config/english.yaml','tts/config/german.yaml','tts/config/french.yaml',
@@ -312,7 +312,7 @@ try {
         'e-reader.exe', 'portable.flag', 'README.md', 'LICENSES.md',
         'assets/fonts/OFL.txt', 'assets/icon/e-reader.ico',
         'assets/i18n/en.json', 'assets/i18n/de.json', 'assets/i18n/fr.json', 'assets/i18n/es.json',
-        'docs/SYSTEMVORAUSSETZUNGEN.md', 'docs/EINSCHRAENKUNGEN.md', "docs/RELEASE-$version.md"
+        'docs/SYSTEM-REQUIREMENTS.md', 'docs/LIMITATIONS.md', "docs/RELEASE-$version.md"
     ) + $ttsFiles
     foreach ($f in $fontFiles) { $required += "assets/fonts/$f" }
     $zipStream = [System.IO.File]::Open($zipPath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite)
